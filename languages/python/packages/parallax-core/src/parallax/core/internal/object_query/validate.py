@@ -101,7 +101,7 @@ def validate_object_query(
     predicate = interpret(root, result)
     order_terms: list[ResolvedOrderTerm] = []
     for key in clauses.order_by:
-        member = check_attribute_reference(key.attr, model, result)
+        member = check_attribute_reference(key.attr, model, root, result)
         if member is None:
             raise ValueError(f"{key.attr!r} names no declared ordering attribute")
         require_single_scalar(key.attr, member)

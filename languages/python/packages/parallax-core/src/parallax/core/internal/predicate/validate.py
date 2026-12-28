@@ -114,7 +114,6 @@ __all__ = [
     "adopted_operands",
     "canonical_interpretation",
     "check_attribute_reference",
-    "check_member_receiver",
     "check_receiver",
     "effective_set",
     "relationship_direction",
@@ -477,28 +476,16 @@ def resolve_narrow(
     )
 
 
-def check_member_receiver(
-    receiver: EntityIdentity, frame: PredicateFrame, model: Metamodel
+def check_receiver(
+    receiver: EntityIdentity,
+    frame: PredicateFrame,
+    model: Metamodel,
+    *,
+    other_family: PredicateRejectionCode = ATTRIBUTE_OUTSIDE_ACTIVE_POSITION,
 ) -> None:
-    """:func:`check_receiver` for a member read inside a scope: one whose Entity
-    shares no inheritance family with the Entity the scope binds is spelled for
-    another scope."""
-    entity = model.entity(receiver)
-    if (
-        isinstance(frame, EntityFrame)
-        and entity is not None
-        and not frame.position.effective <= _family_set(model, entity)
-    ):
-        raise _outside_scope(
-            f"{receiver.canonical} shares no inheritance family with "
-            f"{frame.entity.identity.canonical}, which the current scope binds"
-        )
-    check_receiver(receiver, frame, model)
-
-
-def check_receiver(receiver: EntityIdentity, frame: PredicateFrame, model: Metamodel) -> None:
     """Refuse a class-scoped subject whose receiver Entity is not applicable at
-    ``frame``'s Entity position, which is the only position it binds against."""
+    ``frame``'s Entity position, which is the only position it binds against.
+    ``other_family`` is the code of a receiver from another inheritance family."""
     if not isinstance(frame, EntityFrame):
         raise _outside_scope(
             f"{receiver.canonical} is an Entity, but the current scope is a bound element"
@@ -506,7 +493,9 @@ def check_receiver(receiver: EntityIdentity, frame: PredicateFrame, model: Metam
     entity = model.entity(receiver)
     if entity is None:
         raise ValueError(f"{receiver.canonical} names no declared entity")
-    _check_attribute_position(model, entity, frame.position)
+    _check_attribute_position(
+        model, entity, frame.entity, frame.position, other_family=other_family
+    )
 
 
 def _judged(
@@ -680,7 +669,7 @@ def _resolve_path(path: str, frame: PredicateFrame, model: Metamodel) -> _Termin
             named = _lookup_entity(model, class_name)
             if named is None:
                 raise _unresolved_reference(model, path, class_name)
-            _check_attribute_position(model, named, position)
+            _check_attribute_position(model, named, entity, position)
             return _walk_entity(path, members, named, None, CURRENT, model)
         case ObjectElementFrame(occurrence=occurrence):
             if class_name is not None:
@@ -808,17 +797,13 @@ def _member_at(
     """The member ``name`` declared by the Entity of ``entity``'s family that is
     applicable at ``position``; disjoint siblings may each declare it, so a
     declaration elsewhere in the family is refused only when none applies."""
-    applicable = _ancestry_member_at(model, position, name)
+    applicable = _ancestry_member_at(model, entity, position, name)
     if applicable is not None:
         return applicable
-    families = inheritance.inheritance_facet_of(model)
-    view = families.entity(entity.identity)
-    root = entity.identity if view is None else view.root
+    root = _family_root(model, entity)
     refusal: UsageError | None = None
     for candidate in model.entities:
-        candidate_view = families.entity(candidate.identity)
-        candidate_root = candidate.identity if candidate_view is None else candidate_view.root
-        if candidate_root != root:
+        if _family_root(model, candidate) != root:
             continue
         local: AttributeMetadata | ValueObjectMetadata | RelationshipDeclaration | None = (
             candidate.attribute(name)
@@ -828,7 +813,7 @@ def _member_at(
         if local is None:
             continue
         try:
-            _check_attribute_position(model, candidate, position)
+            _check_attribute_position(model, candidate, entity, position)
         except UsageError as inapplicable:
             refusal = refusal or inapplicable
             continue
@@ -840,10 +825,13 @@ def _member_at(
     return None
 
 
-def _ancestry_member_at(model: Metamodel, position: PositionScope, name: str) -> _Member | None:
+def _ancestry_member_at(
+    model: Metamodel, entity: CompiledEntity, position: PositionScope, name: str
+) -> _Member | None:
     """The member ``name`` declared by an Entity applicable at ``position``,
-    read from one concrete's precomputed applicable members; ``None`` sends the
-    caller to its family-wide scan, which owns refusals.
+    read from one concrete's precomputed applicable members, or from those of
+    ``entity`` where the position holds no concrete; ``None`` sends the caller
+    to its family-wide scan, which owns refusals.
 
     An applicable Entity's effective set covers every concrete in the position,
     so it lies on any one of those concretes' ancestry, and an ancestry never
@@ -851,7 +839,7 @@ def _ancestry_member_at(model: Metamodel, position: PositionScope, name: str) ->
     """
     families = inheritance.inheritance_facet_of(model)
     concrete = next(iter(position.effective), None)
-    view = None if concrete is None else families.entity(_identity_of(concrete))
+    view = families.entity(entity.identity if concrete is None else _identity_of(concrete))
     local: AttributeMetadata | ValueObjectMetadata | RelationshipDeclaration | None = (
         None
         if view is None
@@ -993,19 +981,10 @@ def effective_set(model: Metamodel, entity: CompiledEntity) -> frozenset[str]:
     return frozenset(identity.canonical for identity in view.concrete_subtypes)
 
 
-def _family_set(model: Metamodel, entity: CompiledEntity) -> frozenset[str]:
-    """The effective concrete-subtype set of ``entity``'s whole inheritance family
-    — every position a `narrow` could bring ``entity``'s members into scope from.
-
-    A standalone Entity's family is itself, so this equals its effective set and
-    the two positional rules stay distinguishable for it.
-    """
-    families = inheritance.inheritance_facet_of(model)
-    view = families.entity(entity.identity)
-    family = None if view is None else families.entity(view.root)
-    if family is None:  # pragma: no cover - the facet covers every accepted Entity
-        return effective_set(model, entity)
-    return frozenset(identity.canonical for identity in family.concrete_subtypes)
+def _family_root(model: Metamodel, entity: CompiledEntity) -> EntityIdentity:
+    """The root of ``entity``'s inheritance family, itself for a standalone Entity."""
+    view = inheritance.inheritance_facet_of(model).entity(entity.identity)
+    return entity.identity if view is None else view.root
 
 
 def resolve_subtype_selection(to: Sequence[str], model: Metamodel) -> frozenset[str]:
@@ -1086,9 +1065,10 @@ def validate_narrow(to: tuple[str, ...], scope: PositionScope, model: Metamodel)
 
 
 def check_attribute_reference(
-    attr_ref: str, model: Metamodel, scope: PositionScope
+    attr_ref: str, model: Metamodel, root: CompiledEntity, scope: PositionScope
 ) -> AttributeMetadata | None:
-    """Resolve one ``Class.attribute`` reference and check it against ``scope``.
+    """Resolve one ``Class.attribute`` reference and check it against ``scope``,
+    a position of the queried ``root``.
 
     Exported so a query clause that addresses an attribute outside any predicate
     — a Sort Key over the result position — meets the same rule the predicate's
@@ -1105,7 +1085,7 @@ def check_attribute_reference(
                 "queried only through its owner (m-value-object contract 5)",
             )
         raise _unresolved_reference(model, attr_ref, class_name)
-    _check_attribute_position(model, entity, scope)
+    _check_attribute_position(model, entity, root, scope)
     position = inheritance.inheritance_facet_of(model).entity(entity.identity)
     attribute = (
         None if position is None else position.applicable_attribute(_attr_name)
@@ -1114,30 +1094,34 @@ def check_attribute_reference(
 
 
 def _check_attribute_position(
-    model: Metamodel, entity: CompiledEntity, scope: PositionScope
+    model: Metamodel,
+    referenced: CompiledEntity,
+    entity: CompiledEntity,
+    scope: PositionScope,
+    *,
+    other_family: PredicateRejectionCode = ATTRIBUTE_OUTSIDE_ACTIVE_POSITION,
 ) -> None:
-    """The positional rule: an attribute reference MUST be applicable to every
-    concrete in the active position.
+    """The positional rule: a reference through ``referenced`` MUST be applicable
+    to every concrete in ``scope``, the active position of ``entity``.
 
-    The subset test is the whole rule and generalizes to a standalone Entity,
-    whose effective set is itself. Only the classification splits, on whether a
-    `narrow` could ever be the remedy: within the reference's own inheritance
-    family it can, and outside it nothing can.
+    A `narrow` can be the remedy only within one inheritance family. The declared
+    roots decide the family, because a position with no composed concrete subtype
+    has an empty effective set, which is a subset of any other.
     """
-    own_effective = effective_set(model, entity)
-    if scope.effective <= own_effective:
-        return
-    if scope.effective <= _family_set(model, entity):
+    if _family_root(model, referenced) != _family_root(model, entity):
+        raise UsageError(
+            other_family,
+            f"{referenced.identity.canonical} shares no inheritance family with "
+            f"{entity.identity.canonical}, the Entity the active position selects from, so no "
+            "narrow makes its members addressable here",
+        )
+    own_effective = effective_set(model, referenced)
+    if not scope.effective <= own_effective:
         raise UsageError(
             SUBTYPE_ATTRIBUTE_OUTSIDE_NARROW_SCOPE,
-            f"{entity.identity.canonical} is not available to every concrete in the active "
+            f"{referenced.identity.canonical} is not available to every concrete in the active "
             f"position {sorted(scope.effective)}; narrow to {sorted(own_effective)} first",
         )
-    raise UsageError(
-        ATTRIBUTE_OUTSIDE_ACTIVE_POSITION,
-        f"{entity.identity.canonical} shares no inheritance family with the active position "
-        f"{sorted(scope.effective)}, so no narrow makes its attributes addressable here",
-    )
 
 
 def relationship_direction(

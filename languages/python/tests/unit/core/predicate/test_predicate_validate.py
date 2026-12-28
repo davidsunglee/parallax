@@ -52,7 +52,6 @@ from parallax.core.internal.predicate import (
     TrueNode,
     validate_predicate,
 )
-from parallax.core.internal.predicate import validate as predicate_validation
 from parallax.core.internal.predicate._resolved import (
     CURRENT,
     ELEMENT,
@@ -144,8 +143,8 @@ _INHERITED_VALUE_OBJECTS = Metamodel(
 )
 
 
-# Disjoint siblings that reuse `detail` with different types, reached through a
-# relationship whose relative paths name the reused member.
+# Siblings that reuse `detail` with different types, reached through a relationship
+# whose relative paths name the reused member. `Voucher` has no concrete descendant.
 _SIBLING_REUSE = Metamodel(
     entities=(
         Entity(
@@ -166,6 +165,11 @@ _SIBLING_REUSE = Metamodel(
             name="CashPayment",
             inheritance=Inheritance(role="concrete-subtype", parent="Payment", tag_value="cash"),
             attributes=(Attribute(name="detail", type="numeric(18,2)", column="cash_detail"),),
+        ),
+        Entity(
+            name="Voucher",
+            inheritance=Inheritance(role="abstract-subtype", parent="Payment"),
+            attributes=(Attribute(name="detail", type="int64", column="voucher_detail"),),
         ),
         Entity(
             name="Holder",
@@ -189,6 +193,14 @@ _SIBLING_REUSE = Metamodel(
                     join=RelationshipJoin(
                         source="paymentId",
                         target=RelationshipTarget(entity="Payment", attribute="id"),
+                    ),
+                ),
+                DefiningRelationship(
+                    name="voucher",
+                    cardinality="many-to-one",
+                    join=RelationshipJoin(
+                        source="paymentId",
+                        target=RelationshipTarget(entity="Voucher", attribute="id"),
                     ),
                 ),
             ),
@@ -512,26 +524,6 @@ def test_a_narrow_to_a_name_the_model_does_not_declare_resolves_to_nothing() -> 
     assert exc.code == "narrow-empty-effective-set"
 
 
-def test_a_positions_family_set_is_its_roots_concrete_set_without_a_metadata_fetch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # An abstract position's own effective set stays narrower than its whole
-    # family's, which the root's compiled view answers.
-    model = formed(_ANIMAL)
-    pet = _root(model, "Pet")
-    own = predicate_validation.effective_set(model, pet)
-
-    def refuse(_model: object, identity: object) -> object:
-        raise AssertionError(f"{identity} was fetched to find its family's set")
-
-    monkeypatch.setattr(type(model), "entity", refuse)
-
-    family = predicate_validation._family_set(model, pet)  # pyright: ignore[reportPrivateUsage]
-
-    assert own == {"parallax.compatibility.Cat", "parallax.compatibility.Dog"}
-    assert family == own | {"parallax.compatibility.WildBoar"}
-
-
 # --------------------------------------------------------------------------- #
 # subtype-attribute-outside-narrow-scope.                                    #
 # --------------------------------------------------------------------------- #
@@ -630,6 +622,17 @@ def test_a_sibling_familys_attribute_is_outside_the_active_position() -> None:
     # either side happens to participate in inheritance at all.
     op = Comparison(op="eq", subject=FieldSubject("Person.name"), value="Ada")
     exc = _rejects(op, _ANIMAL, "Animal")
+    assert exc.code == "attribute-outside-active-position"
+
+
+def test_a_position_with_no_concrete_subtype_reads_its_own_family_alone() -> None:
+    model = _ANIMAL_WITH_A_CHILDLESS_SUBTYPE
+    for own, value in (("Animal.name", "Rex"), ("Ghost.name", "Rex"), ("Dog.barkVolume", 5)):
+        _validate_query("Ghost", model, predicate=_eq(own, value), order_by=(OrderKey(attr=own),))
+    assert _rejects(_eq("Person.name", "Ada"), model, "Ghost").code == (
+        "attribute-outside-active-position"
+    )
+    exc = _query_rejects("Ghost", model, order_by=(OrderKey(attr="Person.name"),))
     assert exc.code == "attribute-outside-active-position"
 
 
@@ -979,6 +982,17 @@ def test_a_reused_sibling_member_resolves_to_the_declaration_applicable_there(
     assert _rejects(broad, _SIBLING_REUSE, "Holder").code == (
         "subtype-attribute-outside-narrow-scope"
     )
+
+
+def test_a_target_with_no_concrete_subtype_reads_its_own_declaration_of_a_reused_member() -> None:
+    resolved = _resolved(
+        "Holder", Presence("exists", "Holder.voucher", _eq("detail", 5)), _SIBLING_REUSE
+    )
+    assert isinstance(resolved, ResolvedPresence)
+    assert isinstance(resolved.where, ResolvedComparison)
+    member = resolved.where.member
+    assert isinstance(member, AttributeMetadata)
+    assert member.identity.entity.name == "Voucher"
 
 
 def test_literal_comparison_over_a_value_object_field() -> None:

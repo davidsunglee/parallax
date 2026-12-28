@@ -12,6 +12,16 @@ from typing import Any, cast
 
 import pytest
 
+from parallax.conformance.dormant_position_models import (
+    DORMANT_POSITION_COLUMNS,
+    Concept,
+    Craft,
+    Gadget,
+    Prototype,
+    Sloop,
+    Widget,
+    Workbench,
+)
 from parallax.core import (
     MANY_TO_ONE,
     ONE_TO_MANY,
@@ -381,6 +391,18 @@ def test_an_ancestor_receiver_inside_a_narrowing_exports_relative() -> None:
             "attribute-outside-active-position",
             id="subtype-test-from-another-family",
         ),
+        pytest.param(
+            Workbench.where(Workbench.prototypes.any(cast("Any", Workbench.id == 1))),
+            DORMANT_POSITION_COLUMNS,
+            "predicate-subject-outside-scope",
+            id="member-of-another-family-where-no-concrete-is-bound",
+        ),
+        pytest.param(
+            Workbench.where(Workbench.concept.exists(cast("Any", Workbench.id == 1))),
+            DORMANT_POSITION_COLUMNS,
+            "predicate-subject-outside-scope",
+            id="member-of-another-family-in-a-match-of-no-concrete",
+        ),
     ],
 )
 def test_a_receiver_outside_the_bound_position_is_refused_by_resolution_and_export(
@@ -391,6 +413,24 @@ def test_a_receiver_outside_the_bound_position_is_refused_by_resolution_and_expo
     with pytest.raises(UsageError) as resolved:
         typed_resolved(query, model)
     assert exported.value.code == resolved.value.code == code
+
+
+@pytest.mark.parametrize(
+    ("query", "path"),
+    [
+        (Workbench.where(Workbench.prototypes.any(Prototype.draft == "x")), "draft"),
+        (Workbench.where(Workbench.prototype.exists(Gadget.label == "x")), "label"),
+        (Workbench.where(Workbench.prototype.exists(cast("Any", Widget.spin == 1))), "spin"),
+        (Workbench.where(Workbench.concepts.any(Craft.label == "x")), "label"),
+        (Workbench.where(Workbench.concept.exists(Concept.sketch == "x")), "sketch"),
+        (Workbench.where(Workbench.concept.exists(cast("Any", Sloop.hull == "x"))), "hull"),
+    ],
+)
+def test_a_target_with_no_concrete_subtype_reads_the_members_of_its_family(
+    query: Any, path: str
+) -> None:
+    (scope,) = _wire_accepts(query, DORMANT_POSITION_COLUMNS).values()
+    assert cast("Any", scope)["where"]["eq"]["path"] == path
 
 
 def test_a_query_over_an_entity_the_serving_model_lacks_has_no_export() -> None:
