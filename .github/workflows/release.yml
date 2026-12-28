@@ -1,4 +1,4 @@
-name: release
+name: release-python
 run-name: ${{ inputs.operation == 'bootstrap' && format('Bootstrap {0} on {1}', inputs.bootstrap-project, inputs.bootstrap-index) || format('Release {0}', github.ref_name) }}
 
 on:
