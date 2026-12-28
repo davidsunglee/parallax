@@ -303,13 +303,23 @@ def _cell_record(
 
 
 def _discover(root: Path) -> tuple[dict[tuple[str, str], list[tuple[int, Path]]], list[str]]:
+    """The records of each cell, under the attempt that its artifact's name states.
+
+    Each artifact is expected in a directory of its own name. One downloaded alone lies in
+    ``root`` itself and is refused: a single cell is never a complete matrix.
+    """
     indexed: dict[tuple[str, str], list[tuple[int, Path]]] = {}
     findings: list[str] = []
     for path in sorted(root.rglob("target.json")):
         try:
             record = _document(path)
-            key = (str(record["target"]), str(record["python"]))
-            indexed.setdefault(key, []).append((int(str(record["run_attempt"])), path))
+            target, python = str(record["target"]), str(record["python"])
+            artifact = path.parent.name
+            prefix = f"wheel-cell-{target}-{python}-"
+            if not artifact.startswith(prefix):
+                raise ValueError(f"directory {artifact!r} is no artifact of {target}/{python}")
+            made = int(artifact.removeprefix(prefix))
+            indexed.setdefault((target, python), []).append((made, path))
         except (OSError, KeyError, ValueError) as error:
             findings.append(f"{path}: {error}")
     return indexed, findings
@@ -369,6 +379,7 @@ def summarize(
             "python": python,
             "source_sha": source_sha,
             "run_id": run["id"],
+            "run_attempt": made,
         }
         try:
             cell = _cell_record(paths[0], identity, jobs, made, attempt, observed_at)

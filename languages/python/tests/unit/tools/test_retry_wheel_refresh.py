@@ -87,25 +87,30 @@ def _passed() -> tuple[str, Document]:
 
 
 class _GitHub:
-    """One run whose attempts end as given; each is seen running once before it completes."""
+    """One run whose attempts end as given.
+
+    A rerun shows late: the run is seen once more as the attempt before it ended, then once
+    as the new attempt running.
+    """
 
     def __init__(self, *attempts: tuple[str, Document]) -> None:
         self.attempts = attempts
         self.current = 1
-        self.running = False
+        self.late: list[tuple[int, str]] = []
         self.reruns = 0
+        self.waits: list[float] = []
 
     def __call__(self, path: str, payload: None = None, method: str = "GET") -> Document | None:
         if (method, path) == ("POST", f"{_RUN}/rerun-failed-jobs"):
             self.reruns += 1
+            self.late = [(self.current, "completed"), (self.current + 1, "in_progress")]
             self.current += 1
-            self.running = True
             return None
         assert method == "GET"
         if path == _RUN:
-            status, self.running = "in_progress" if self.running else "completed", False
-            conclusion = self.attempts[self.current - 1][0] if status == "completed" else None
-            return {"run_attempt": self.current, "status": status, "conclusion": conclusion}
+            attempt, status = self.late.pop(0) if self.late else (self.current, "completed")
+            conclusion = self.attempts[attempt - 1][0] if status == "completed" else None
+            return {"run_attempt": attempt, "status": status, "conclusion": conclusion}
         assert path == f"{_RUN}/attempts/{self.current}/jobs?per_page=100"
         return self.attempts[self.current - 1][1]
 
@@ -115,10 +120,9 @@ def github(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _GitHub]:
     def install(*attempts: tuple[str, Document]) -> _GitHub:
         served = _GitHub(*attempts)
         monkeypatch.setattr(retrying, "gh_api", served)
-        monkeypatch.setattr(retrying.time, "sleep", waits.append)
+        monkeypatch.setattr(retrying.time, "sleep", served.waits.append)
         return served
 
-    waits: list[float] = []
     return install
 
 
@@ -141,6 +145,8 @@ def test_one_tool_run_sees_a_starved_refresh_through_at_most_three_attempts(
     served = github(*attempts)
     assert outcome in retrying.retry("owner/project", "42")
     assert served.reruns == reruns
+    assert len(served.waits) == 2 * reruns
+    assert all(seconds > 0 for seconds in served.waits)
 
 
 def test_an_attempt_someone_else_started_ends_the_retry(github: Callable[..., _GitHub]) -> None:
@@ -172,7 +178,6 @@ def test_a_preparation_that_got_no_runner_is_starved_with_the_wheels_skipped_beh
         {"runner_id": 1000059707},
         {"conclusion": "failure"},
         {"conclusion": "timed_out"},
-        *({field: None} for field in ("steps", "conclusion")),
     ],
 )
 def test_a_job_that_had_a_runner_or_ended_otherwise_is_not_starved(change: Document) -> None:
@@ -182,10 +187,30 @@ def test_a_job_that_had_a_runner_or_ended_otherwise_is_not_starved(change: Docum
     assert not _judge(conclusion, listing)
 
 
-@pytest.mark.parametrize("field", ["steps", "runner_id", "conclusion"])
-def test_a_job_that_lacks_a_field_is_not_starved(field: str) -> None:
+@pytest.mark.parametrize("job", [1, 2, 4], ids=["passed", "starved", "verdict"])
+@pytest.mark.parametrize("field", ["name", "status", "conclusion", "steps", "runner_id"])
+def test_a_job_of_any_kind_that_lacks_a_field_allows_no_rerun(job: int, field: str) -> None:
     conclusion, listing = _starved()
-    del listing["jobs"][2][field]
+    del listing["jobs"][job][field]
+    assert not _judge(conclusion, listing)
+
+
+@pytest.mark.parametrize("job", [1, 2, 4], ids=["passed", "starved", "verdict"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "in_progress"},
+        {"name": None},
+        {"conclusion": None},
+        {"steps": None},
+        {"runner_id": False},
+        {"runner_id": "0"},
+    ],
+    ids=str,
+)
+def test_a_job_that_misstates_a_field_allows_no_rerun(job: int, change: Document) -> None:
+    conclusion, listing = _starved()
+    listing["jobs"][job].update(change)
     assert not _judge(conclusion, listing)
 
 
@@ -222,14 +247,14 @@ def test_the_workflow_follows_the_refresh_alone_and_may_write_nothing_but_action
         }
     }
     (job,) = workflow["jobs"].values()
-    granted = {**workflow["permissions"], **job["permissions"]}
-    assert {scope for scope, access in granted.items() if access != "read"} == {"actions"}
+    assert workflow["permissions"] == {"contents": "read"}
+    assert job["permissions"] == {"contents": "read", "actions": "write"}
 
 
 def test_the_workflow_step_runs_the_failed_jobs_again_through_gh(tmp_path: Path) -> None:
     (job,) = _workflow("wheel-refresh-retry.yml")["jobs"].values()
     step = next(step for step in job["steps"] if "run" in step)
-    assert step["env"]["RUN_ID"] == "${{ github.event.workflow_run.id }}"
+    supplied = {"${{ github.token }}": "job-token", "${{ github.event.workflow_run.id }}": "42"}
     answers: Document = {}
     for number, (conclusion, listing) in enumerate((_starved(), _passed()), start=1):
         run = {"run_attempt": number, "status": "completed", "conclusion": conclusion}
@@ -238,12 +263,13 @@ def test_the_workflow_step_runs_the_failed_jobs_again_through_gh(tmp_path: Path)
     gh = tmp_path / "gh"
     gh.write_text(
         f"#!{sys.executable}\n"
-        "import json, sys\n"
+        "import json, os, sys\n"
         "from pathlib import Path\n"
         "here = Path(__file__).parent\n"
         "reruns = here / 'reruns'\n"
         "command, path, flag, method = sys.argv[1:]\n"
         "assert (command, flag) == ('api', '--method')\n"
+        "assert os.environ['GH_TOKEN'] == 'job-token'\n"
         "if method == 'POST':\n"
         "    with reruns.open('a') as log:\n"
         "        log.write(path + '\\n')\n"
@@ -262,7 +288,7 @@ def test_the_workflow_step_runs_the_failed_jobs_again_through_gh(tmp_path: Path)
             **os.environ,
             "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
             "GITHUB_REPOSITORY": "owner/project",
-            "RUN_ID": "42",
+            **{name: supplied[expression] for name, expression in step["env"].items()},
         },
         capture_output=True,
         text=True,

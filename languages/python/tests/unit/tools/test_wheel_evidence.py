@@ -3,8 +3,10 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,23 @@ _TARGETS = [
 ]
 type Document = dict[str, Any]
 
+_WORKFLOW: Any = yaml.safe_load((REPO / ".github/workflows/wheels.yml").read_text())
+_VERDICT = _WORKFLOW["jobs"]["verdict"]
+_ARTIFACT: str = next(
+    step["with"]["name"]
+    for step in _WORKFLOW["jobs"]["wheel"]["steps"]
+    if "upload-artifact" in step.get("uses", "")
+)
+
+
+def _artifact(target: str, python: str, attempt: int) -> str:
+    """The name under which the workflow retains a cell."""
+    return (
+        _ARTIFACT.replace("${{ matrix.id }}", target)
+        .replace("${{ matrix.python }}", python)
+        .replace("${{ github.run_attempt }}", str(attempt))
+    )
+
 
 def _write(path: Path, document: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -33,7 +52,7 @@ def _write(path: Path, document: object) -> None:
 def _job(target: str, python: str, attempt: int = 2) -> Document:
     return {
         "name": f"build / wheel ({target}, {python})",
-        "id": f"{target}-{python}",
+        "id": f"{target}-{python}-{attempt}",
         "run_id": 42,
         "run_attempt": attempt,
         "runner_id": 1000,
@@ -57,7 +76,7 @@ def _run() -> Document:
 
 
 def _target(root: Path, target: str, python: str, attempt: int = 2) -> Path:
-    directory = root / f"wheel-cell-{target}-{python}-{attempt}"
+    directory = root / _artifact(target, python, attempt)
     wheel = (
         directory
         / "wheelhouse"
@@ -381,14 +400,14 @@ def test_successful_validation_cannot_replace_missing_or_failed_ci_job_evidence(
 
 
 _RERUN = ("target-0", "3.14")
-_VERDICT: Any = yaml.safe_load((REPO / ".github/workflows/wheels.yml").read_text())["jobs"][
-    "verdict"
-]
 
 
 @pytest.fixture
 def rerun(tmp_path: Path) -> tuple[Path, list[Document], Document]:
-    """A run whose second attempt repeated one job, starved in the first, and carried the rest."""
+    """A run whose second attempt repeated one job, starved in the first, and carried the rest.
+
+    A carried job keeps its start and runner, under a new id and creation time.
+    """
     jobs: list[Document] = []
     for target in _TARGETS:
         for python in ("3.14", "3.15"):
@@ -398,12 +417,17 @@ def rerun(tmp_path: Path) -> tuple[Path, list[Document], Document]:
             if cell == _RERUN:
                 first.update(conclusion="cancelled", runner_id=0)
                 second.update(started_at="2026-11-04T12:01:00Z", runner_id=1001)
+            else:
+                second["created_at"] = "2026-11-04T12:00:50Z"
             jobs += [first, second]
     return tmp_path, jobs, _run()
 
 
-def _rerun_job(jobs: list[Document], attempt: int) -> Document:
-    name = f"build / wheel ({_RERUN[0]}, {_RERUN[1]})"
+_CARRIED = ("target-0", "3.15")
+
+
+def _job_of(jobs: list[Document], cell: tuple[str, str], attempt: int) -> Document:
+    name = f"build / wheel ({cell[0]}, {cell[1]})"
     return next(job for job in jobs if job["name"] == name and job["run_attempt"] == attempt)
 
 
@@ -432,23 +456,53 @@ def test_an_older_passing_cell_never_covers_what_a_newer_attempt_did_with_its_jo
 ) -> None:
     root, jobs, _ = rerun
     _target(root, *_RERUN, attempt=1)
-    _rerun_job(jobs, 1).update(conclusion="success", runner_id=1000)
+    _job_of(jobs, _RERUN, 1).update(conclusion="success", runner_id=1000)
     assert _summarize(rerun)["status"] == "passed"
 
-    latest = root / f"wheel-cell-{_RERUN[0]}-{_RERUN[1]}-2"
+    latest = root / _artifact(*_RERUN, 2)
     if newer == "failed":
         record = json.loads((latest / "target.json").read_text())
         _write(latest / "target.json", {**record, "status": "failed"})
     else:
         shutil.rmtree(latest)
     if newer == "failed job":
-        _rerun_job(jobs, 2)["conclusion"] = "failure"
+        _job_of(jobs, _RERUN, 2)["conclusion"] = "failure"
     elif newer == "starved job":
-        _rerun_job(jobs, 2).update(conclusion="cancelled", runner_id=0)
+        _job_of(jobs, _RERUN, 2).update(conclusion="cancelled", runner_id=0)
     summary = _summarize(rerun)
     assert summary["status"] == "failed"
     assert summary["validated_targets"] == 7
     assert [finding.split(":")[0] for finding in summary["findings"]] == ["/".join(_RERUN)]
+
+
+@pytest.mark.parametrize("change", [{"started_at": "2026-11-04T12:01:00Z"}, {"runner_id": 1001}])
+def test_a_job_with_another_start_or_runner_did_not_make_the_carried_cell(
+    rerun: tuple[Path, list[Document], Document], change: Document
+) -> None:
+    _job_of(rerun[1], _CARRIED, 2).update(change)
+    (finding,) = _summarize(rerun)["findings"]
+    assert finding.startswith("/".join(_CARRIED))
+    assert "ran again" in finding
+
+
+def test_a_cell_cannot_claim_a_newer_attempt_than_its_artifact(
+    rerun: tuple[Path, list[Document], Document],
+) -> None:
+    root, jobs, _ = rerun
+    _job_of(jobs, _CARRIED, 2).update(started_at="2026-11-04T12:01:00Z", runner_id=1001)
+    path = root / _artifact(*_CARRIED, 1) / "target.json"
+    _write(path, {**json.loads(path.read_text()), "run_attempt": "2"})
+    (finding,) = _summarize(rerun)["findings"]
+    assert finding == f"{'/'.join(_CARRIED)}: run_attempt is '2'; expected 1"
+
+
+def test_a_cell_downloaded_alone_is_refused_because_no_directory_names_its_artifact(
+    tmp_path: Path,
+) -> None:
+    root = _target(tmp_path, *_CARRIED).rename(tmp_path / "wheel-evidence")
+    summary = _summarize((root, [_job(*_CARRIED)], _run()))
+    assert summary["validated_targets"] == 0
+    assert "directory 'wheel-evidence' is no artifact of target-0/3.15" in summary["findings"][0]
 
 
 def test_the_handoff_holds_only_the_cells_the_verdict_accepted(
@@ -456,9 +510,8 @@ def test_the_handoff_holds_only_the_cells_the_verdict_accepted(
 ) -> None:
     root, _, _ = rerun
     superseded = _target(root, *_RERUN, attempt=1)
-    next(superseded.glob("companions/*.whl")).write_bytes(b"superseded")
-    # Last in name order, so a copy of every cell would deliver its bytes.
-    superseded.rename(root / "wheel-cell-zz")
+    for name in ("wheelhouse/old.whl", "companions/old.whl", "sdists/old.tar.gz"):
+        (superseded / name).write_bytes(b"superseded")
     summary = _summarize(rerun)
     assert summary["status"] == "passed"
 
@@ -471,7 +524,15 @@ def test_the_handoff_holds_only_the_cells_the_verdict_accepted(
         for step in _VERDICT["steps"]
         if step.get("name") == "Assemble validated artifact handoff"
     )
-    subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=checkout, check=True)
+    subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+        cwd=checkout,
+        env={
+            **os.environ,
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        },
+        check=True,
+    )
 
     handoff = reports / "validated-wheels"
     accepted = summary["targets"][0]

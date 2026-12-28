@@ -117,8 +117,13 @@ not substituted for dependent-job admission.
 The in-workflow summary labels elapsed and aggregate runner time as observed,
 since its own job and other jobs may still be running. After completion, refresh
 the same summary with the tool's `--jobs` and `--run` JSON inputs, using GitHub's
-exact attempt records. Completed workflow elapsed is creation to completion;
-execution elapsed starts at `run_started_at`. Aggregate runner time sums job
-execution durations, which overlap and cannot be read as workflow wall time.
-Keep full coverage when comparing timings; scope changes require a separate
-decision.
+exact attempt records. `--run` holds the record of the attempt that `--attempt` names.
+`--jobs` holds one `jobs` array with the jobs of that attempt and of every earlier
+one, because the verdict compares a job that was carried over with its execution.
+`--root` holds each cell's artifact in a directory of the artifact's name. For a run
+of ordinary CI, add `--selection ordinary-ci`.
+
+Completed workflow elapsed is creation to completion; execution elapsed starts at
+`run_started_at`. Aggregate runner time sums job execution durations, which overlap
+and cannot be read as workflow wall time. Keep full coverage when comparing timings;
+scope changes require a separate decision.

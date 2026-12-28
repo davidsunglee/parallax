@@ -179,15 +179,16 @@ jobs:
         shell: bash
         run: |
           manifest=languages/python/reports/wheel-summary/manifest.json
+          evidence=languages/python/reports/wheel-evidence
           handoff=languages/python/reports/validated-wheels
           mkdir -p "$handoff/companions" "$handoff/sdists"
-          cells=$(jq -er '.targets[].evidence_path' "$manifest")
-          while read -r cell; do
-            evidence="languages/python/reports/wheel-evidence/$cell"
-            cp "$evidence"/wheelhouse/*.whl "$handoff/"
-            cp "$evidence"/companions/*.whl "$handoff/companions/"
-            cp "$evidence"/sdists/*.tar.gz "$handoff/sdists/"
-          done <<< "$cells"
+          cells=$(python -c 'import json, sys; print(*(cell["evidence_path"] for cell in json.load(sys.stdin)["targets"]))' < "$manifest")
+          for cell in $cells; do
+            cp "$evidence/$cell"/wheelhouse/*.whl "$handoff/"
+          done
+          # The verdict requires the same companions and sdists of every cell, so any one supplies them.
+          cp "$evidence/$cell"/companions/*.whl "$handoff/companions/"
+          cp "$evidence/$cell"/sdists/*.tar.gz "$handoff/sdists/"
           cp "$manifest" "$handoff/"
       - name: Retain exact validated artifacts for release
         uses: actions/upload-artifact@v7
