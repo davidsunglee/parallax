@@ -315,24 +315,33 @@ def test_mismatched_or_failed_target_never_counts_as_validated(
     assert summary["failed_target_evidence"][0]["reported_target"][field] == value
 
 
-@pytest.mark.parametrize("mutation", ["missing", "duplicate", "unexpected", "corrupt"])
+@pytest.mark.parametrize(
+    "mutation,finding",
+    [
+        ("missing", "expected one target record, found 0"),
+        ("duplicate", "expected one target record, found 2"),
+        ("unexpected", "unexpected target ('outside-matrix', '3.14')"),
+        ("corrupt", "Expecting value"),
+    ],
+)
 def test_missing_duplicate_unexpected_or_unreadable_records_fail_closed(
     matrix: tuple[Path, list[Document], Document],
     mutation: str,
+    finding: str,
 ) -> None:
     root, _, _ = matrix
     path = next(root.rglob("target.json"))
     if mutation == "missing":
         path.unlink()
     elif mutation == "duplicate":
-        _write(root / "duplicate" / "target.json", json.loads(path.read_text()))
+        shutil.copytree(path.parent, root / "again" / path.parent.name)
     elif mutation == "unexpected":
         _target(root, "outside-matrix", "3.14")
     else:
         path.write_text("truncated {")
     summary = _summarize(matrix)
     assert summary["status"] == "failed"
-    assert summary["findings"]
+    assert finding in " ".join(summary["findings"])
 
 
 def test_modified_retained_wheel_is_refused_even_after_validation_passed(
