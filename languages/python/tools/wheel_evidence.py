@@ -18,7 +18,7 @@ from typing import Any, cast
 from interpreter_matrix import WORKSPACE, supported_minors
 from python_workspace import load_workspace
 from validate_source import identities, production_paths
-from wheel_build import TARGETS
+from wheel_build import SELECTIONS, TARGETS
 from wheel_build import targets as current_targets
 
 _DRIVERS = ("binary", "c")
@@ -70,13 +70,20 @@ def _queue(created: object, started: object) -> float | None:
     return _seconds((after - before).total_seconds(), "timestamp interval")
 
 
+def got_no_runner(job: Mapping[str, Any]) -> bool:
+    """Whether the job was cancelled without a runner: its runner id is null, or 0."""
+    return (
+        job.get("conclusion") == "cancelled"
+        and "runner_id" in job
+        and job["runner_id"] in (None, 0)
+    )
+
+
 def job_timings(job: Mapping[str, Any], observed_at: str) -> Document:
     completed = job.get("status") == "completed"
-    conclusion, runner_id = job.get("conclusion"), job.get("runner_id")
+    conclusion = job.get("conclusion")
     # GitHub can stamp a retried job that never acquired a runner with times from both attempts.
-    no_runner = completed and (
-        conclusion == "skipped" or (conclusion == "cancelled" and runner_id is None)
-    )
+    no_runner = completed and (conclusion == "skipped" or got_no_runner(job))
     started = job.get("started_at")
     end = job.get("completed_at") if completed else observed_at
     return {
@@ -84,7 +91,7 @@ def job_timings(job: Mapping[str, Any], observed_at: str) -> Document:
         "name": job.get("name"),
         "status": job.get("status"),
         "conclusion": conclusion,
-        "runner_id": runner_id,
+        "runner_id": job.get("runner_id"),
         "runner_name": job.get("runner_name"),
         "labels": job.get("labels"),
         "created_at": job.get("created_at"),
@@ -231,8 +238,44 @@ def _source_install(directory: Path, version: str) -> Document:
     }
 
 
+def _job(jobs: Sequence[Document], name: str, attempt: int) -> Document:
+    matching = [
+        job
+        for job in jobs
+        if job.get("run_attempt") == attempt and str(job.get("name", "")).split(" / ")[-1] == name
+    ]
+    if len(matching) != 1:
+        raise ValueError(f"expected one CI job named {name!r} in attempt {attempt}")
+    return matching[0]
+
+
+def _successful_job(
+    record: Document, jobs: Sequence[Document], run_id: object, made: int, attempt: int
+) -> Document:
+    """The job as ``attempt`` lists it, required to be the execution that made the cell.
+
+    An attempt that carries a job over lists it with the start and runner of its
+    execution, under its own attempt number.
+    """
+    name = f"wheel ({record['target']}, {record['python']})"
+    job = _job(jobs, name, attempt)
+    if job.get("status") != "completed" or job.get("conclusion") != "success":
+        raise ValueError(f"CI job {name!r} did not complete successfully")
+    if str(job.get("run_id")) != str(run_id):
+        raise ValueError(f"CI job {name!r} has mismatched run_id")
+    maker = _job(jobs, name, made)
+    if any(maker[field] != job[field] for field in ("started_at", "runner_id")):
+        raise ValueError(f"CI job {name!r} ran again after attempt {made} made its cell")
+    return job
+
+
 def _cell_record(
-    path: Path, expected: Mapping[str, object], jobs: Sequence[Document], observed_at: str
+    path: Path,
+    expected: Mapping[str, object],
+    jobs: Sequence[Document],
+    made: int,
+    attempt: int,
+    observed_at: str,
 ) -> Document:
     record = _document(path)
     _identity(record, expected)
@@ -241,16 +284,7 @@ def _cell_record(
     if validation.get("status") != "passed" or validation.get("postgres_version") != version:
         raise ValueError("validation did not pass against the selected PostgreSQL version")
     drivers = {name: _driver_result(name, validation["drivers"][name]) for name in _DRIVERS}
-    name = f"wheel ({record['target']}, {record['python']})"
-    matching = [job for job in jobs if str(job.get("name", "")).split(" / ")[-1] == name]
-    if len(matching) != 1:
-        raise ValueError(f"expected one successful CI job named {name!r}")
-    job = matching[0]
-    if job.get("status") != "completed" or job.get("conclusion") != "success":
-        raise ValueError(f"CI job {name!r} did not complete successfully")
-    for field in ("run_id", "run_attempt"):
-        if str(job.get(field)) != str(expected[field]):
-            raise ValueError(f"CI job {name!r} has mismatched {field}")
+    job = _successful_job(record, jobs, expected["run_id"], made, attempt)
     timings = record.get("timings", {})
     return {
         **record,
@@ -264,18 +298,18 @@ def _cell_record(
             field: _seconds(timings.get(field), field)
             for field in ("setup_seconds", "build_repair_seconds")
         },
-        "ci_job": job_timings(matching[0], observed_at),
+        "ci_job": job_timings(job, observed_at),
     }
 
 
-def _discover(root: Path) -> tuple[dict[tuple[str, str], list[Path]], list[str]]:
-    indexed: dict[tuple[str, str], list[Path]] = {}
+def _discover(root: Path) -> tuple[dict[tuple[str, str], list[tuple[int, Path]]], list[str]]:
+    indexed: dict[tuple[str, str], list[tuple[int, Path]]] = {}
     findings: list[str] = []
     for path in sorted(root.rglob("target.json")):
         try:
             record = _document(path)
             key = (str(record["target"]), str(record["python"]))
-            indexed.setdefault(key, []).append(path)
+            indexed.setdefault(key, []).append((int(str(record["run_attempt"])), path))
         except (OSError, KeyError, ValueError) as error:
             findings.append(f"{path}: {error}")
     return indexed, findings
@@ -310,6 +344,11 @@ def summarize(
     *,
     observed_at: str | None = None,
 ) -> Document:
+    """Judge ``attempt`` from the jobs of it and of every earlier attempt.
+
+    Jobs that an attempt carries over make no cell in it, so each cell is taken from
+    the newest attempt that made one.
+    """
     observed_at = observed_at or datetime.now(UTC).isoformat()
     indexed, findings = _discover(root)
     expected = {
@@ -319,7 +358,9 @@ def summarize(
     cells: list[Document] = []
     failed_evidence: list[Document] = []
     for target, python in sorted(expected):
-        paths = indexed.get((target, python), [])
+        records = indexed.get((target, python), [])
+        made = max((made for made, _ in records), default=attempt)
+        paths = [path for number, path in records if number == made]
         if len(paths) != 1:
             findings.append(f"{target}/{python}: expected one target record, found {len(paths)}")
             continue
@@ -328,10 +369,9 @@ def summarize(
             "python": python,
             "source_sha": source_sha,
             "run_id": run["id"],
-            "run_attempt": attempt,
         }
         try:
-            cell = _cell_record(paths[0], identity, jobs, observed_at)
+            cell = _cell_record(paths[0], identity, jobs, made, attempt, observed_at)
             cell["evidence_path"] = str(Path(cell["evidence_path"]).relative_to(root))
             cells.append(cell)
         except (OSError, KeyError, TypeError, ValueError) as error:
@@ -357,7 +397,9 @@ def summarize(
         "findings": findings,
         "targets": cells,
         "failed_target_evidence": failed_evidence,
-        "execution": execution_timings(jobs, run, observed_at),
+        "execution": execution_timings(
+            [job for job in jobs if job.get("run_attempt") == attempt], run, observed_at
+        ),
     }
 
 
@@ -375,16 +417,19 @@ def _api(path: str) -> Any:
 
 
 def _ci_records(repository: str, run_id: str, attempt: int) -> tuple[Document, list[Document]]:
-    prefix = f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}"
-    run: Document = _api(prefix)
+    prefix = f"repos/{repository}/actions/runs/{run_id}/attempts"
+    run: Document = _api(f"{prefix}/{attempt}")
     jobs: list[Document] = []
-    page = 1
-    while True:
-        found: list[Document] = _api(f"{prefix}/jobs?per_page=100&page={page}")["jobs"]
-        jobs.extend(found)
-        if len(found) < 100:
-            return run, jobs
-        page += 1
+    for number in range(1, attempt + 1):
+        page = 1
+        while True:
+            path = f"{prefix}/{number}/jobs?per_page=100&page={page}"
+            found: list[Document] = _api(path)["jobs"]
+            jobs.extend(found)
+            if len(found) < 100:
+                break
+            page += 1
+    return run, jobs
 
 
 def render(summary: Document) -> str:
@@ -447,6 +492,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--targets", type=Path, default=TARGETS)
+    parser.add_argument("--selection", choices=SELECTIONS, default="all")
     parser.add_argument("--jobs", type=Path)
     parser.add_argument("--run", type=Path)
     args = parser.parse_args(argv)
@@ -458,7 +504,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "findings": [],
     }
     try:
-        targets = current_targets(args.targets)
+        targets = current_targets(args.targets, args.selection)
         if not targets:
             raise ValueError("target declaration names no current target")
         if len({target["id"] for target in targets}) != len(targets):

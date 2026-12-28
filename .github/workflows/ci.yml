@@ -53,6 +53,7 @@ jobs:
     uses: ./.github/workflows/wheels.yml
     with:
       validate: ${{ needs.wheel-relevance.outputs.required == 'true' }}
+      selection: ordinary-ci
     permissions:
       contents: read
       actions: read

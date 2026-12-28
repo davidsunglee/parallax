@@ -13,6 +13,11 @@ on:
         type: string
         required: false
         default: ""
+      selection:
+        description: Targets to build and require; ordinary-ci leaves out those that wheel_targets.json marks
+        type: string
+        required: false
+        default: all
     outputs:
       artifact:
         description: Exact wheels and manifest; consume these bytes without rebuilding
@@ -40,11 +45,13 @@ jobs:
         with:
           python-version: "3.15"
       - uses: astral-sh/setup-uv@v7
-      - name: Select complete matrix and latest PostgreSQL 18
+      - name: Select the matrix and latest PostgreSQL 18
         id: matrix
+        env:
+          SELECTION: ${{ inputs.selection }}
         shell: bash
         run: |
-          matrix=$(python languages/python/tools/wheel_build.py --matrix)
+          matrix=$(python languages/python/tools/wheel_build.py --matrix --selection "$SELECTION")
           postgres=$(python languages/python/tools/wheel_build.py --newest-postgres)
           source=$(git rev-parse HEAD)
           printf '%s\n' "matrix=$matrix" "postgres=$postgres" "source=$source" >> "$GITHUB_OUTPUT"
@@ -143,15 +150,16 @@ jobs:
           python-version: "3.15"
       - uses: actions/download-artifact@v8
         with:
-          pattern: wheel-cell-*-${{ github.run_attempt }}
+          pattern: wheel-cell-*
           path: languages/python/reports/wheel-evidence
-      - name: Require every target and retain comparable evidence
+      - name: Require every selected target and retain comparable evidence
         env:
+          SELECTION: ${{ inputs.selection }}
           GITHUB_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.prepare.outputs.source }}
         shell: bash
         run: |
-          python languages/python/tools/wheel_evidence.py --root languages/python/reports/wheel-evidence --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --source-sha "$SOURCE_SHA" --output languages/python/reports/wheel-summary
+          python languages/python/tools/wheel_evidence.py --root languages/python/reports/wheel-evidence --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --source-sha "$SOURCE_SHA" --selection "$SELECTION" --output languages/python/reports/wheel-summary
       - name: Show wheel evidence
         if: always()
         shell: bash
@@ -170,14 +178,17 @@ jobs:
       - name: Assemble validated artifact handoff
         shell: bash
         run: |
-          mkdir -p languages/python/reports/validated-wheels
-          cp languages/python/reports/wheel-evidence/*/wheelhouse/*.whl languages/python/reports/validated-wheels/
-          first=$(find languages/python/reports/wheel-evidence -type d -name companions | sort | head -1)
-          mkdir -p languages/python/reports/validated-wheels/companions
-          cp "$first"/*.whl languages/python/reports/validated-wheels/companions/
-          mkdir -p languages/python/reports/validated-wheels/sdists
-          cp "$(dirname "$first")"/sdists/*.tar.gz languages/python/reports/validated-wheels/sdists/
-          cp languages/python/reports/wheel-summary/manifest.json languages/python/reports/validated-wheels/
+          manifest=languages/python/reports/wheel-summary/manifest.json
+          handoff=languages/python/reports/validated-wheels
+          mkdir -p "$handoff/companions" "$handoff/sdists"
+          cells=$(jq -er '.targets[].evidence_path' "$manifest")
+          while read -r cell; do
+            evidence="languages/python/reports/wheel-evidence/$cell"
+            cp "$evidence"/wheelhouse/*.whl "$handoff/"
+            cp "$evidence"/companions/*.whl "$handoff/companions/"
+            cp "$evidence"/sdists/*.tar.gz "$handoff/sdists/"
+          done <<< "$cells"
+          cp "$manifest" "$handoff/"
       - name: Retain exact validated artifacts for release
         uses: actions/upload-artifact@v7
         with:

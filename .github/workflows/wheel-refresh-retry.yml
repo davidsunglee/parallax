@@ -1,0 +1,32 @@
+name: retry adapter wheel refresh
+
+on:
+  workflow_run:
+    workflows: [refresh adapter wheel proof]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  # One run sees every attempt through, so only the first attempt's failure starts it.
+  retry:
+    if: github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    # Waits for two attempts, each up to a wheel job's 120 minutes and the wait for a runner.
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - name: Run starved jobs again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python languages/python/tools/retry_wheel_refresh.py --repository "$GITHUB_REPOSITORY" --run-id "$RUN_ID"

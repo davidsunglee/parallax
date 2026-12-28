@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 import wheel_evidence as evidence
 from interpreter_matrix import WORKSPACE
 from python_workspace import load_workspace
+from wheel_build import REPO
 
 _SOURCE = "a" * 40
 _OBSERVED = "2026-11-04T12:10:00+00:00"
@@ -26,12 +30,13 @@ def _write(path: Path, document: object) -> None:
     path.write_text(json.dumps(document), encoding="utf-8")
 
 
-def _job(target: str, python: str) -> Document:
+def _job(target: str, python: str, attempt: int = 2) -> Document:
     return {
         "name": f"build / wheel ({target}, {python})",
         "id": f"{target}-{python}",
         "run_id": 42,
-        "run_attempt": 2,
+        "run_attempt": attempt,
+        "runner_id": 1000,
         "created_at": "2026-11-04T12:00:05Z",
         "started_at": "2026-11-04T12:00:10Z",
         "completed_at": "2026-11-04T12:02:10Z",
@@ -51,13 +56,15 @@ def _run() -> Document:
     }
 
 
-def _target(root: Path, target: str, python: str) -> Path:
-    directory = root / f"{target}-{python}"
+def _target(root: Path, target: str, python: str, attempt: int = 2) -> Path:
+    directory = root / f"wheel-cell-{target}-{python}-{attempt}"
     wheel = (
-        directory / "wheelhouse" / f"parallax_postgres-0.1.0-cp{python.replace('.', '')}-native.whl"
+        directory
+        / "wheelhouse"
+        / f"parallax_postgres-0.1.0-cp{python.replace('.', '')}-{target}.whl"
     )
     wheel.parent.mkdir(parents=True)
-    wheel.write_bytes(f"{target}/{python} candidate".encode())
+    wheel.write_bytes(f"{target}/{python} candidate of attempt {attempt}".encode())
     _write(
         directory / "target.json",
         {
@@ -65,7 +72,7 @@ def _target(root: Path, target: str, python: str) -> Path:
             "python": python,
             "source_sha": _SOURCE,
             "run_id": "42",
-            "run_attempt": 2,
+            "run_attempt": str(attempt),
             "status": "passed",
             "postgres_version": "18.6",
             "timings": {"setup_seconds": 10.5, "build_repair_seconds": 30.25},
@@ -209,16 +216,19 @@ def test_a_run_stamped_as_started_before_its_creation_has_unknown_queue_time() -
     assert timing["workflow_execution_observed_seconds"] == 181
 
 
-@pytest.mark.parametrize("conclusion", ["skipped", "cancelled"])
+@pytest.mark.parametrize(
+    ("conclusion", "runner_id"), [("skipped", None), ("cancelled", None), ("cancelled", 0)]
+)
 def test_job_without_a_runner_has_zero_runner_time_despite_synthetic_reversed_timestamps(
     matrix: tuple[Path, list[Document], Document],
     conclusion: str,
+    runner_id: int | None,
 ) -> None:
     _, jobs, _ = matrix
     unassigned = {
         **_job("bootstrap", "3.15"),
         "conclusion": conclusion,
-        "runner_id": None,
+        "runner_id": runner_id,
         "started_at": "2026-11-04T12:00:10Z",
         "completed_at": "2026-11-04T12:00:09Z",
     }
@@ -370,7 +380,144 @@ def test_successful_validation_cannot_replace_missing_or_failed_ci_job_evidence(
     assert _summarize(matrix)["status"] == "failed"
 
 
-def _cli(tmp_path: Path, declaration: list[Document]) -> tuple[int, Document, Path]:
+_RERUN = ("target-0", "3.14")
+_VERDICT: Any = yaml.safe_load((REPO / ".github/workflows/wheels.yml").read_text())["jobs"][
+    "verdict"
+]
+
+
+@pytest.fixture
+def rerun(tmp_path: Path) -> tuple[Path, list[Document], Document]:
+    """A run whose second attempt repeated one job, starved in the first, and carried the rest."""
+    jobs: list[Document] = []
+    for target in _TARGETS:
+        for python in ("3.14", "3.15"):
+            cell = (target["id"], python)
+            _target(tmp_path, *cell, attempt=2 if cell == _RERUN else 1)
+            first, second = _job(*cell, attempt=1), _job(*cell, attempt=2)
+            if cell == _RERUN:
+                first.update(conclusion="cancelled", runner_id=0)
+                second.update(started_at="2026-11-04T12:01:00Z", runner_id=1001)
+            jobs += [first, second]
+    return tmp_path, jobs, _run()
+
+
+def _rerun_job(jobs: list[Document], attempt: int) -> Document:
+    name = f"build / wheel ({_RERUN[0]}, {_RERUN[1]})"
+    return next(job for job in jobs if job["name"] == name and job["run_attempt"] == attempt)
+
+
+def test_a_rerun_of_failed_jobs_passes_on_cells_that_state_the_attempt_that_made_them(
+    rerun: tuple[Path, list[Document], Document],
+) -> None:
+    download = next(
+        step for step in _VERDICT["steps"] if "download-artifact" in step.get("uses", "")
+    )
+    retained = [path.name for path in rerun[0].iterdir()]
+    assert fnmatch.filter(retained, download["with"]["pattern"]) == retained
+    summary = _summarize(rerun)
+    assert summary["findings"] == []
+    assert summary["status"] == "passed"
+    assert {
+        (cell["target"], cell["python"])
+        for cell in summary["targets"]
+        if cell["run_attempt"] != "1"
+    } == {_RERUN}
+    assert len(summary["execution"]["jobs"]) == 8
+
+
+@pytest.mark.parametrize("newer", ["failed", "no cell", "failed job", "starved job"])
+def test_an_older_passing_cell_never_covers_what_a_newer_attempt_did_with_its_job(
+    rerun: tuple[Path, list[Document], Document], newer: str
+) -> None:
+    root, jobs, _ = rerun
+    _target(root, *_RERUN, attempt=1)
+    _rerun_job(jobs, 1).update(conclusion="success", runner_id=1000)
+    assert _summarize(rerun)["status"] == "passed"
+
+    latest = root / f"wheel-cell-{_RERUN[0]}-{_RERUN[1]}-2"
+    if newer == "failed":
+        record = json.loads((latest / "target.json").read_text())
+        _write(latest / "target.json", {**record, "status": "failed"})
+    else:
+        shutil.rmtree(latest)
+    if newer == "failed job":
+        _rerun_job(jobs, 2)["conclusion"] = "failure"
+    elif newer == "starved job":
+        _rerun_job(jobs, 2).update(conclusion="cancelled", runner_id=0)
+    summary = _summarize(rerun)
+    assert summary["status"] == "failed"
+    assert summary["validated_targets"] == 7
+    assert [finding.split(":")[0] for finding in summary["findings"]] == ["/".join(_RERUN)]
+
+
+def test_the_handoff_holds_only_the_cells_the_verdict_accepted(
+    rerun: tuple[Path, list[Document], Document], tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    root, _, _ = rerun
+    superseded = _target(root, *_RERUN, attempt=1)
+    next(superseded.glob("companions/*.whl")).write_bytes(b"superseded")
+    # Last in name order, so a copy of every cell would deliver its bytes.
+    superseded.rename(root / "wheel-cell-zz")
+    summary = _summarize(rerun)
+    assert summary["status"] == "passed"
+
+    checkout = tmp_path_factory.mktemp("checkout")
+    reports = checkout / "languages/python/reports"
+    shutil.copytree(root, reports / "wheel-evidence")
+    evidence.write_summary(reports / "wheel-summary", summary)
+    step = next(
+        step
+        for step in _VERDICT["steps"]
+        if step.get("name") == "Assemble validated artifact handoff"
+    )
+    subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=checkout, check=True)
+
+    handoff = reports / "validated-wheels"
+    accepted = summary["targets"][0]
+    expected = {
+        *((cell["wheel"]["filename"], cell["wheel"]["sha256"]) for cell in summary["targets"]),
+        *((item["filename"], item["sha256"]) for item in accepted["companions"]),
+        *((item["filename"], item["sha256"]) for item in accepted["source_install"]["sdists"]),
+    }
+    delivered = {
+        (path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+        for pattern in ("*.whl", "companions/*.whl", "sdists/*.tar.gz")
+        for path in handoff.glob(pattern)
+    }
+    assert delivered == expected
+    assert json.loads((handoff / "manifest.json").read_text()) == summary
+
+
+def test_cli_reads_the_jobs_of_every_attempt_up_to_its_own(
+    rerun: tuple[Path, list[Document], Document],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    root, jobs, run = rerun
+    prefix = "repos/owner/repo/actions/runs/42/attempts"
+    answers: dict[str, Document] = {f"{prefix}/2": run}
+    for attempt in (1, 2):
+        answers[f"{prefix}/{attempt}/jobs?per_page=100&page=1"] = {
+            "jobs": [job for job in jobs if job["run_attempt"] == attempt]
+        }
+    monkeypatch.setattr(evidence, "_api", answers.__getitem__)
+    directory = tmp_path_factory.mktemp("cli")
+    _write(directory / "targets.json", _TARGETS)
+    arguments = {
+        "--root": root,
+        "--repository": "owner/repo",
+        "--run-id": "42",
+        "--attempt": "2",
+        "--source-sha": _SOURCE,
+        "--output": directory / "summary",
+        "--targets": directory / "targets.json",
+    }
+    argv = [str(part) for argument in arguments.items() for part in argument]
+    assert evidence.main(argv) == 0
+
+
+def _cli(tmp_path: Path, declaration: list[Document], *extra: str) -> tuple[int, Document, Path]:
     root = tmp_path / "targets"
     root.mkdir()
     targets, jobs, run = (tmp_path / f"{name}.json" for name in ("matrix", "jobs", "run"))
@@ -398,6 +545,7 @@ def _cli(tmp_path: Path, declaration: list[Document]) -> tuple[int, Document, Pa
             str(jobs),
             "--run",
             str(run),
+            *extra,
         ]
     )
     return status, json.loads((output / "manifest.json").read_text()), output
@@ -414,6 +562,16 @@ def test_cli_expects_no_evidence_from_a_retired_target(tmp_path: Path) -> None:
     _, summary, _ = _cli(tmp_path, [*_TARGETS, {"id": "retired", "retired": "0.2"}])
     assert summary["expected_targets"] == 8
     assert not any("retired" in finding for finding in summary["findings"])
+
+
+def test_cli_leaves_out_a_marked_target_only_when_asked_for_ordinary_ci(tmp_path: Path) -> None:
+    declaration: list[Document] = [*_TARGETS, {"id": "marked", "ordinary-ci": False}]
+    for name in ("default", "ordinary"):
+        (tmp_path / name).mkdir()
+    _, every, _ = _cli(tmp_path / "default", declaration)
+    _, ordinary, _ = _cli(tmp_path / "ordinary", declaration, "--selection", "ordinary-ci")
+    assert (every["expected_targets"], ordinary["expected_targets"]) == (10, 8)
+    assert not any("marked" in finding for finding in ordinary["findings"])
 
 
 def test_cli_refuses_a_declaration_with_no_current_target(tmp_path: Path) -> None:
