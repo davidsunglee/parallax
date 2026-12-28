@@ -32,7 +32,9 @@ pub struct Failure {
 
 pub struct Workflow {
     pub document: Value,
-    /// The outputs of each job that succeeded.
+    /// Which attempt of the run this is, from 1.
+    attempt: u32,
+    /// The outputs of each job that succeeded, in this attempt or an earlier one.
     passed: BTreeMap<String, Values>,
 }
 
@@ -66,10 +68,12 @@ fn outputs(written: &str) -> Values {
     let mut outputs = Values::new();
     while let Some(line) = lines.next() {
         let (name, value) = if let Some((name, delimiter)) = line.split_once("<<") {
-            let value: Vec<&str> = lines
-                .by_ref()
-                .take_while(|line| *line != delimiter)
-                .collect();
+            let length = lines
+                .clone()
+                .position(|line| line == delimiter)
+                .unwrap_or_else(|| panic!("no line `{delimiter}` ends `{name}`"));
+            let value: Vec<&str> = lines.by_ref().take(length).collect();
+            lines.next();
             (name, value.join("\n"))
         } else {
             let (name, value) = line.split_once('=').unwrap();
@@ -97,6 +101,7 @@ impl Workflow {
     pub fn read(text: &str) -> Self {
         Self {
             document: serde_json::to_value(parse_yaml(text).unwrap()).unwrap(),
+            attempt: 1,
             passed: BTreeMap::new(),
         }
     }
@@ -111,9 +116,16 @@ impl Workflow {
         self
     }
 
+    /// Starts the next attempt of the run. A job that is not run in it keeps the
+    /// outputs it has.
+    pub fn run_again(&mut self) {
+        self.attempt += 1;
+    }
+
     /// Runs the commands of `job` as GitHub does: each step after the one before
     /// it succeeded, and none unless every job that `job` needs did.
     pub fn run(&mut self, job: &str, host: &Host) -> Result<(), Failure> {
+        self.passed.remove(job);
         let stated = &self.document["jobs"][job];
         holds_only(
             stated,
@@ -127,6 +139,7 @@ impl Workflow {
             ],
         );
         let mut values = Values::from([
+            ("github.run_attempt".to_owned(), self.attempt.to_string()),
             ("github.sha".to_owned(), host.commit.clone()),
             ("github.token".to_owned(), "token".to_owned()),
         ]);

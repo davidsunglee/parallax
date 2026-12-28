@@ -22,9 +22,13 @@ impl Repository {
         repository
     }
 
+    /// Runs `git` here, without the repository or the configuration that the
+    /// environment of this process may name.
     fn git(&self, arguments: &[&str]) {
         let status = Command::new("git")
             .current_dir(&self.0)
+            .env_clear()
+            .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
             .args(arguments)
             .status()
             .expect("git runs");

@@ -1,6 +1,5 @@
 //! A new application that depends on the crates as a service does.
 
-use std::collections::BTreeSet;
 use std::env;
 use std::error::Error;
 use std::fs;
@@ -17,6 +16,8 @@ use crate::workspace::cargo;
 /// The test that holds the guide's first program, relative to the workspace root.
 const GUIDE: &str = "tests/api/db/tests/guide.rs";
 const FIRST_PROGRAM: &str = "first-read";
+/// The name of the application's own package.
+const NAME: &str = "shop";
 
 static WRITTEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -28,10 +29,12 @@ struct Lockfile {
     package: Vec<Locked>,
 }
 
+/// One package of a lockfile.
 #[derive(Deserialize)]
-struct Locked {
+pub(crate) struct Locked {
+    pub(crate) name: String,
     /// A package named by its path has none.
-    source: Option<String>,
+    pub(crate) source: Option<String>,
 }
 
 impl Application {
@@ -64,7 +67,7 @@ impl Application {
         let Self(directory) = &application;
         fs::create_dir(directory.join("src"))?;
         let manifest = format!(
-            "[package]\nname = \"shop\"\nedition = \"2024\"\n\n[dependencies]\n{}\n",
+            "[package]\nname = \"{NAME}\"\nedition = \"2024\"\n\n[dependencies]\n{}\n",
             dependencies.join("\n")
         );
         fs::write(directory.join("Cargo.toml"), manifest)?;
@@ -115,29 +118,33 @@ impl Application {
         Ok(String::from_utf8(output.stdout)?)
     }
 
-    /// Downloads what the application depends on, for the other methods to use:
-    /// they work without the network.
+    /// Downloads what the application depends on for this host. The other methods
+    /// work without the network.
     ///
     /// # Errors
     ///
     /// When Cargo does not find all of it.
     pub fn fetch(&self) -> Result<(), Box<dyn Error>> {
-        self.cargo(&["fetch"]).map(drop)
+        self.cargo(&["fetch", "--target", "host-tuple"]).map(drop)
     }
 
-    /// The Git sources the application's lockfile names, each with the commit
-    /// Cargo took from it.
+    /// The packages the application is locked to that are no registry's, without
+    /// its own.
     ///
     /// # Errors
     ///
     /// When the lockfile cannot be read.
-    pub(crate) fn git_sources(&self) -> Result<BTreeSet<String>, Box<dyn Error>> {
+    pub(crate) fn unregistered(&self) -> Result<Vec<Locked>, Box<dyn Error>> {
         let lockfile: Lockfile = toml::from_str(&fs::read_to_string(self.0.join("Cargo.lock"))?)?;
         Ok(lockfile
             .package
             .into_iter()
-            .filter_map(|package| package.source)
-            .filter(|source| source.starts_with("git+"))
+            .filter(|Locked { name, source }| {
+                let registered = source
+                    .as_ref()
+                    .is_some_and(|source| source.starts_with("registry+"));
+                name != NAME && !registered
+            })
             .collect())
     }
 

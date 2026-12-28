@@ -4,6 +4,7 @@
 mod workflow;
 
 use std::collections::BTreeMap;
+use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,10 @@ The first \"release\" of $HOME.
 ## 0.1.0
 ```
 
+> ## 0.1.0
+>
+> - ## What was asked for
+
 ### Upgrading
 
 See [the guide](https://example.com/guide).
@@ -46,6 +51,10 @@ The first \"release\" of $HOME.
 ```text
 ## 0.1.0
 ```
+
+> ## 0.1.0
+>
+> - ## What was asked for
 
 ### Upgrading
 
@@ -62,7 +71,7 @@ const GH: &str = r#"
 case "$1 $2" in
   "api "*/workflows/*) answer=runs ;;
   "api "*/matching-refs/*) answer=tags ;;
-  "release create") exit 0 ;;
+  "release create") answer=created ;;
 esac
 cat "${0%/*}/$answer"
 exit "$(cat "${0%/*}/$answer.status")"
@@ -157,7 +166,11 @@ impl Release {
 
     /// Runs the workflow up to the release, and answers its first failure.
     fn cut(&self) -> Result<(), Failure> {
-        let mut workflow = workflow();
+        self.cut_in(&mut workflow())
+    }
+
+    /// Runs the jobs up to the release in the present attempt of `workflow`.
+    fn cut_in(&self, workflow: &mut Workflow) -> Result<(), Failure> {
         let checked = workflow.run("check", &self.0);
         let published = workflow.run("publish", &self.0);
         checked.and(published)
@@ -177,6 +190,11 @@ impl Release {
     }
 }
 
+fn program(path: &Path, script: &str) {
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// A host whose programs are the workflow's tools. Its `cargo` runs the
 /// workspace's own commands and does nothing else.
 fn host(directory: &Path, checkout: PathBuf, commit: String) -> Host {
@@ -186,17 +204,21 @@ fn host(directory: &Path, checkout: PathBuf, commit: String) -> Host {
         "[ \"$1\" = xtask ] || exit 0\nshift\nexec {:?} \"$@\"\n",
         env!("CARGO_BIN_EXE_xtask-under-test"),
     );
-    for (program, script) in [
+    for (name, script) in [
         ("cargo", &*xtask),
         ("gh", GH),
         ("just", JUST),
         ("rustup", ""),
     ] {
-        let path = programs.join(program);
-        fs::write(&path, format!("{LOGGED}{script}")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        program(&programs.join(name), &format!("{LOGGED}{script}"));
     }
-    for status in ["just.status", "runs.status", "tags.status"] {
+    fs::write(programs.join("created"), "").unwrap();
+    for status in [
+        "created.status",
+        "just.status",
+        "runs.status",
+        "tags.status",
+    ] {
         fs::write(programs.join(status), "0").unwrap();
     }
     Host {
@@ -211,6 +233,9 @@ fn host(directory: &Path, checkout: PathBuf, commit: String) -> Host {
                 "GITHUB_SERVER_URL",
                 format!("file://{}", directory.display()),
             ),
+            // Refuses every connection. What a build needs beside the Git
+            // repositories was downloaded for the workspace.
+            ("CARGO_HTTP_PROXY", "http://127.0.0.1:9".to_owned()),
         ],
     }
 }
@@ -239,6 +264,26 @@ fn a_commit_that_passes_the_checks_is_released_under_its_version_with_its_notes(
              --title|Parallax Rust 0.1.0|--notes|{SECTION}\n"
         )
     );
+}
+
+#[test]
+fn a_release_that_failed_is_created_only_after_its_checks_run_again() {
+    let release = Release::new("again");
+    let mut workflow = workflow();
+    release.state("created.status", "1");
+    let failed = release.cut_in(&mut workflow).unwrap_err();
+    assert_eq!(failed.step, "Create the release and its tag");
+    release.state("created.status", "0");
+    release.state("log", "");
+
+    workflow.run_again();
+    let alone = workflow.run("publish", &release.0).unwrap_err();
+    assert_eq!(alone.step, "Require the checks of this attempt");
+    assert_eq!(release.log(), "");
+
+    workflow.run_again();
+    release.cut_in(&mut workflow).unwrap();
+    assert!(release.log().contains("gh|release|create|rust-v0.1.0|"));
 }
 
 #[test]
@@ -306,6 +351,17 @@ fn a_version_without_one_section_of_notes_of_its_own_is_not_released() {
             NOTES.replace("https://example.com/guide", "guide/README.md"),
             "`guide/README.md`",
         ),
+        (
+            NOTES.replace(
+                "[the guide](https://example.com/guide)",
+                "<a href=\"guide/README.md\">the guide</a>",
+            ),
+            "hold HTML",
+        ),
+        (
+            NOTES.replace("### Upgrading", "<img src=\"guide.png\">"),
+            "hold HTML",
+        ),
     ] {
         release.state("notes", &notes);
 
@@ -324,22 +380,32 @@ fn a_version_that_has_a_tag_is_not_released_again() {
 #[test]
 fn an_answer_github_did_not_give_is_no_permission() {
     let release = Release::new("answers");
-    let run_without_conclusion = r#"{"workflow_runs": [{"id": 7}]}"#;
+    let mut of_no_branch = run(8, COMMIT, "push", "main", "completed", &json!("failure"));
+    of_no_branch.as_object_mut().unwrap().remove("head_branch");
+    let of_no_branch = runs(&[passed(7), of_no_branch]);
     for (question, usual, unusable) in [
         (
             "runs",
             runs(&[passed(7)]),
-            ["", "{}", run_without_conclusion],
+            [
+                ("", "answered something else"),
+                ("{}", "missing field `workflow_runs`"),
+                (&*of_no_branch, "missing field `head_branch`"),
+            ],
         ),
         (
             "tags",
             tags(&[]),
-            ["", "{}", r#"[{"name": "rust-v0.1.0"}]"#],
+            [
+                ("", "answered something else"),
+                (r#"[{"name": "rust-v0.1.0"}]"#, "missing field `ref`"),
+                (r#"[{"ref": ""}]"#, "GitHub answered ``"),
+            ],
         ),
     ] {
-        for answer in unusable {
+        for (answer, reason) in unusable {
             release.state(question, answer);
-            release.is_refused(CHECK, "answered something else");
+            release.is_refused(CHECK, reason);
         }
 
         release.state(question, &usual);
@@ -369,17 +435,17 @@ fn only_the_job_that_releases_may_write_and_one_release_runs_at_a_time() {
         .map(|(job, stated)| (&**job, &stated["permissions"]))
         .chain([("every job", &document["permissions"])])
         .collect();
-    let writes: Vec<(&str, &str)> = stated
+    let beyond_reading: Vec<(&str, &str, &Value)> = stated
         .iter()
         .flat_map(|(job, permissions)| {
             let permissions = permissions.as_object().expect("each scope is stated");
             permissions
                 .iter()
                 .filter(|(_, access)| *access != "read")
-                .map(|(scope, _)| (*job, &**scope))
+                .map(|(scope, access)| (*job, &**scope, access))
         })
         .collect();
-    assert_eq!(writes, [("publish", "contents")]);
+    assert_eq!(beyond_reading, [("publish", "contents", &json!("write"))]);
     assert_eq!(document["on"], json!({"workflow_dispatch": null}));
     assert_eq!(
         document["concurrency"],
@@ -400,20 +466,24 @@ impl Source {
     }
 
     /// Runs `git` on the repository, whose commits differ only by what they
-    /// hold.
+    /// hold. Neither the environment of this process nor the host's
+    /// configuration reaches it: they could name another index, sign or run
+    /// hooks.
     fn git(&self, arguments: &[&str]) -> String {
-        let date = "2026-01-01T00:00:00Z";
         let output = Command::new("git")
             .current_dir(root())
+            .env_clear()
+            .envs(env::var_os("PATH").map(|path| ("PATH", path)))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_DIR", &self.0)
-            .env("GIT_AUTHOR_DATE", date)
-            .env("GIT_COMMITTER_DATE", date)
-            .args([
-                "-c",
-                "user.name=Release test",
-                "-c",
-                "user.email=release@example.invalid",
-            ])
+            .envs(["AUTHOR", "COMMITTER"].into_iter().flat_map(|role| {
+                [
+                    ("NAME", "Release test"),
+                    ("EMAIL", "release@example.invalid"),
+                    ("DATE", "2026-01-01T00:00:00Z"),
+                ]
+                .map(|(what, value)| (format!("GIT_{role}_{what}"), value))
+            }))
             .args(arguments)
             .output()
             .unwrap();
@@ -444,10 +514,10 @@ const SOURCES: [&str; 4] = [
     "core/schemas",
 ];
 
-/// The workflow once the release `tag` exists.
+/// The workflow whose first attempt created the release `tag`.
 fn released(tag: &str) -> Workflow {
     workflow()
-        .after("check", &[("tag", tag)])
+        .after("check", &[("attempt", "1"), ("tag", tag)])
         .after("publish", &[])
 }
 
@@ -464,16 +534,19 @@ fn a_tag_is_verified_only_once_it_is_released() {
 }
 
 #[test]
-fn an_application_builds_from_the_released_tag() {
+fn a_verification_that_failed_runs_again_alone_and_builds_from_the_tag() {
     let directory = directory("verified");
     let source = Source::new(&directory);
     let commit = source.commit("Release", &SOURCES);
+    let host = host(&directory, root(), commit);
+    let mut workflow = released("rust-v0.1.0");
+    workflow.run("verify", &host).unwrap_err();
     source.git(&["tag", "rust-v0.1.0"]);
     source.commit("Go on", &SOURCES);
 
-    released("rust-v0.1.0")
-        .run("verify", &host(&directory, root(), commit))
-        .unwrap();
+    workflow.run_again();
+
+    workflow.run("verify", &host).unwrap();
 }
 
 #[test]
@@ -538,6 +611,45 @@ fn an_application_that_resolves_the_tag_to_another_commit_is_not_verified() {
         )
         .unwrap_err();
 
-    let expected = format!("?tag=rust-v0.1.0#{resolved}\"}} rather than to {OTHER}");
-    assert!(refusal.reason.contains(&expected), "{}", refusal.reason);
+    for expected in [
+        format!("?tag=rust-v0.1.0#{resolved}, "),
+        format!("?tag=rust-v0.1.0#{OTHER}\n"),
+    ] {
+        assert!(refusal.reason.contains(&expected), "{}", refusal.reason);
+    }
+}
+
+#[test]
+fn an_application_that_takes_one_crate_from_elsewhere_is_not_verified() {
+    let directory = directory("mixed");
+    let source = Source::new(&directory);
+    let commit = source.commit("Release", &SOURCES);
+    source.git(&["tag", "rust-v0.1.0"]);
+    let mut host = host(&directory, root(), commit);
+    let configuration = directory.join("config.toml");
+    let patch = format!(
+        "[patch.\"file://{}\"]\nparallax-macros = {{ path = {:?} }}\n",
+        source.0.display(),
+        root().join("languages/rust/crates/parallax-macros"),
+    );
+    fs::write(&configuration, patch).unwrap();
+    let cargo = env::var("CARGO").unwrap();
+    let configured = host.programs.join("configured-cargo");
+    program(
+        &configured,
+        &format!("#!/bin/sh\nexec {cargo:?} --config {configuration:?} \"$@\"\n"),
+    );
+    host.variables
+        .push(("CARGO", configured.to_str().unwrap().to_owned()));
+
+    let refusal = released("rust-v0.1.0").run("verify", &host).unwrap_err();
+
+    assert_eq!(refusal.step, "Build an application from the tag");
+    assert!(
+        refusal
+            .reason
+            .contains("xtask: parallax-macros from a path rather than from git+"),
+        "{}",
+        refusal.reason
+    );
 }

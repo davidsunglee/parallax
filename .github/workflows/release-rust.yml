@@ -22,6 +22,7 @@ jobs:
       actions: read
       contents: read
     outputs:
+      attempt: ${{ github.run_attempt }}
       tag: ${{ steps.release.outputs.tag }}
       title: ${{ steps.release.outputs.title }}
       notes: ${{ steps.release.outputs.notes }}
@@ -59,6 +60,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # GitHub gives a job that runs again alone the outputs of an earlier check.
+      - name: Require the checks of this attempt
+        env:
+          ATTEMPT: ${{ github.run_attempt }}
+          CHECKED: ${{ needs.check.outputs.attempt }}
+        run: test "$CHECKED" = "$ATTEMPT"
       - name: Create the release and its tag
         env:
           GH_TOKEN: ${{ github.token }}

@@ -23,6 +23,8 @@ pub(crate) struct Heading {
     pub(crate) level: HeadingLevel,
     pub(crate) range: Range<usize>,
     pub(crate) text: String,
+    /// Whether a quote, a list or a footnote holds it.
+    pub(crate) nested: bool,
 }
 
 pub(crate) struct Code<'p> {
@@ -50,7 +52,14 @@ impl<'p> Contents<'p> {
         let events =
             Parser::new_with_broken_link_callback(page, Options::ENABLE_FOOTNOTES, Some(undefined));
         let mut heading: Option<Heading> = None;
+        let mut enclosing = 0;
         for (event, range) in events.into_offset_iter() {
+            let nested = enclosing > 0;
+            match event {
+                Event::Start(_) => enclosing += 1,
+                Event::End(_) => enclosing -= 1,
+                _ => {}
+            }
             match event {
                 Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
                     contents.html.push(range.start);
@@ -85,6 +94,7 @@ impl<'p> Contents<'p> {
                         level,
                         range,
                         text: String::new(),
+                        nested,
                     });
                 }
                 Event::End(TagEnd::Heading(_)) => contents.headings.extend(heading.take()),

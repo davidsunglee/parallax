@@ -163,9 +163,10 @@ anything, with a `cargo fetch` before the build.
 
 `tests/unit/dbfree/tests/release_workflow.rs` runs the commands of
 [release-rust.yml](../../.github/workflows/release-rust.yml) as the workflow file states
-them, with a `gh` that answers from files and Git repositories on the host. It is a unit
-test and not one of the distribution surface, because the workflow runs that surface.
-What an action does, and the installation of tools, is taken as done.
+them, with a `gh` that answers from files and Git repositories on the host. Cargo reaches no
+registry there, and needs only what building the workspace downloaded. It is a unit test
+and not one of the distribution surface, because the workflow runs that surface. What
+an action does, and the installation of tools, is taken as done.
 
 ## Scheduling classes
 

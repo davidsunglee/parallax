@@ -22,7 +22,7 @@ In one pull request:
 3. In the [release notes](releases.md), rename `## Unreleased` to the version, as in
    `## 0.2.0`. Write for an application's developer: what changes, and what to do about it.
    Links have to be whole URLs, because GitHub shows the section on a page of its own. Point
-   them at the new tag.
+   them at the new tag. HTML is refused.
 
 Merge it, and wait until CI has passed on `main`.
 
@@ -34,32 +34,44 @@ Dispatch the [workflow](../../../.github/workflows/release-rust.yml) on `main`:
 gh workflow run release-rust.yml --ref main
 ```
 
-It releases the commit that `main` is at when you dispatch it. A later push changes nothing.
-The workflow has three jobs:
-
-1. `check` requires that CI passed for the push of this commit to `main`, that the version has
-   notes, and that its tag does not exist. Then it runs `just rust-test-distribution`.
-2. `publish` creates the release, and GitHub creates the tag at the commit.
-3. `verify` requires the tag at that commit, and builds the guide's first application from it.
-   The application uses the third-party versions of the workspace's lockfile, so a failure is
-   about the tag and not about what another crate released that day.
+It releases the commit that `main` is at when you dispatch it, and only if CI passed for the
+push of that commit. A later push changes nothing. After the release, the workflow builds the
+guide's first application from the new tag. The application uses the third-party versions of the
+workspace's lockfile, so a failure is about the tag and not about what another crate released
+that day.
 
 ## When it fails
 
 **`check` failed.** Nothing was released. If CI is still running, wait and dispatch again. If
 something has to change, merge the fix and dispatch again.
 
-**`publish` failed.** Look for the release on GitHub. If it is not there, run the failed jobs
-again. If it is there, `verify` never ran, so do its work by hand, on the released commit:
+**`publish` failed.** Look for the release on GitHub.
+
+If it is not there, nothing was released. Run all jobs again, with `gh run rerun <run-id>`.
+The failed jobs alone are not enough: `publish` refuses to work with the checks of an
+earlier attempt.
+
+If it is there, `verify` never ran, so do its work by hand. Take the commit from the run and
+not from the tag, because the tag is what you check:
 
 ```bash
-cargo xtask build-release https://github.com/davidsunglee/parallax rust-v<version> "$(git rev-parse HEAD)"
+commit=$(gh run view <run-id> --json headSha --jq .headSha)
+git fetch origin "$commit"
+git switch --detach "$commit"
+git ls-remote https://github.com/davidsunglee/parallax refs/tags/rust-v<version> | grep "^$commit"
+cd languages/rust
+cargo xtask build-release https://github.com/davidsunglee/parallax rust-v<version> "$commit"
 ```
+
+The line with `git ls-remote` has to print the tag, and the last one has to succeed. If one
+does not, go on as when `verify` failed.
 
 **`verify` failed.** The tag is published, and applications may already use it. Read what
 failed:
 
-- The network or the runner: run the failed jobs again. That repeats `verify` alone.
+- The network or the runner: run the failed jobs again, with
+  `gh run rerun <run-id> --failed`. That repeats `verify` alone. All jobs together would be
+  refused, because the tag exists.
 - The tag is at another commit, or the application does not build: say so in the notes of the
   GitHub release, fix the cause, and release a new patch version.
 

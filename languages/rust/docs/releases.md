@@ -50,8 +50,10 @@ a Python service.
 
 **Parallax does not create or change your tables.** You create them and migrate them with a
 tool of your choice. When the service starts, Parallax checks your structs against each
-other, but not against the tables. If a table does not fit, the first read or write that
-uses it fails.
+other, but not against the tables. A difference shows only when a read or a write runs
+into it. If a text column is too short, for example, reads still work, and a write fails
+only when someone saves a longer text. So a first read that works does not prove that your
+tables fit.
 
 **A replica may be down when your service starts.** This matters only if you add a reader:
 
@@ -78,11 +80,16 @@ one through a `ServingModel`:
 
 - A read or a transaction keeps the edition it started with until it ends. Work that starts
   later uses the new one. A transaction that runs again takes the edition of that moment.
-- Results and errors say which edition they used.
+- To see which edition was used, call `edition()` on what `find`, `page` or `stream` gives
+  you, or on the context of a transaction. A single object, as `.one()` returns it, does not
+  say. An error from Parallax does, unless the work failed before it had an edition.
 - Publishing changes no table. Until the last work on the old edition ends, the tables have
   to fit both. The same is true while old and new versions of your service run side by side.
-- Parallax refuses an edition that moves a table to another place or changes how keys are
-  generated. Restart the service for such a change.
+- Parallax refuses a new edition that moves something both editions have: the table of an
+  entity, or a key sequence. It also refuses one that changes how such a sequence hands out
+  keys. For these changes, stop the service, change the database, and start again with the
+  new model. An entity or a sequence that only one of the editions has is no reason to
+  refuse.
 
 [Composition and publication](https://github.com/davidsunglee/parallax/blob/rust-v0.1.0/languages/rust/spec/declarations.md#composition-and-publication)
 has the exact rules.
@@ -91,8 +98,7 @@ has the exact rules.
 
 Parallax for Rust cannot yet
 
-- compare two versions of a model, or write the SQL that takes your tables from one to the
-  other;
+- tell you what a change of your model means for your tables, or write the SQL for it;
 - change or delete all rows that match a condition in one statement. Read the objects first
   and write each of them.
 

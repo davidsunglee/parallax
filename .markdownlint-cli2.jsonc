@@ -15,6 +15,7 @@
     "**/node_modules/**",
     ".humanlayer/**",
     "reference-harness/**",
-    "**/.venv/**"
+    "**/.venv/**",
+    "languages/*/target/**"
   ]
 }

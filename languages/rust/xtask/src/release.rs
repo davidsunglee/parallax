@@ -1,7 +1,6 @@
 //! `check-release` and `build-release`: what has to hold before a commit is
 //! released, and what an application gets from the tag afterwards.
 
-use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs;
 use std::process::{Command, ExitCode};
@@ -10,7 +9,7 @@ use pulldown_cmark::HeadingLevel;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::application::Application;
+use crate::application::{Application, Locked};
 use crate::guide::links::is_external;
 use crate::guide::markdown::Contents;
 use crate::workspace::Workspace;
@@ -42,7 +41,7 @@ struct Runs {
 struct Run {
     id: u64,
     event: String,
-    head_branch: Option<String>,
+    head_branch: String,
     head_sha: String,
     status: String,
     /// `null` until the run completes.
@@ -73,7 +72,7 @@ fn section<'n>(notes: &'n str, version: &str) -> Result<&'n str, String> {
     let headings: Vec<_> = contents
         .headings
         .iter()
-        .filter(|heading| heading.level <= HeadingLevel::H2)
+        .filter(|heading| !heading.nested && heading.level <= HeadingLevel::H2)
         .collect();
     let named: Vec<usize> = (0..headings.len())
         .filter(|&at| headings[at].text == version)
@@ -91,8 +90,14 @@ fn section<'n>(notes: &'n str, version: &str) -> Result<&'n str, String> {
     if section.is_empty() {
         return Err(format!("{NOTES} says nothing of `{version}`"));
     }
+    let contents = Contents::of(section);
+    if !contents.html.is_empty() {
+        return Err(format!(
+            "the notes of `{version}` hold HTML, whose links are not checked; write Markdown"
+        ));
+    }
     // GitHub shows the section on a page of its own.
-    match Contents::of(section)
+    match contents
         .links
         .iter()
         .find(|(_, _, link)| !is_external(link))
@@ -123,11 +128,7 @@ fn require_ci(repository: &str, commit: &str) -> Result<(), Box<dyn Error>> {
     let run = runs
         .workflow_runs
         .into_iter()
-        .filter(|run| {
-            run.event == "push"
-                && run.head_branch.as_deref() == Some("main")
-                && run.head_sha == commit
-        })
+        .filter(|run| run.event == "push" && run.head_branch == "main" && run.head_sha == commit)
         .max_by_key(|run| run.id)
         .ok_or_else(|| format!("CI never ran for a push of {commit} to main"))?;
     match (&*run.status, run.conclusion.as_deref()) {
@@ -144,11 +145,14 @@ fn require_ci(repository: &str, commit: &str) -> Result<(), Box<dyn Error>> {
 fn require_unused(repository: &str, tag: &str) -> Result<(), Box<dyn Error>> {
     let references: Vec<Reference> =
         github(&format!("repos/{repository}/git/matching-refs/tags/{tag}"))?;
-    if references
-        .iter()
-        .any(|reference| reference.name == format!("refs/tags/{tag}"))
-    {
-        return Err(format!("the tag `{tag}` exists already").into());
+    let asked = format!("refs/tags/{tag}");
+    for Reference { name } in references {
+        if name == asked {
+            return Err(format!("the tag `{tag}` exists already").into());
+        }
+        if !name.starts_with(&asked) {
+            return Err(format!("asked for `{asked}`, GitHub answered `{name}`").into());
+        }
     }
     Ok(())
 }
@@ -181,17 +185,25 @@ pub fn check(repository: &str, commit: &str) -> Result<ExitCode, Box<dyn Error>>
 ///
 /// # Errors
 ///
-/// When Cargo takes any of the crates from another commit than `commit`, or the
-/// application does not build.
+/// When Cargo takes any of the crates from elsewhere than `commit` of `tag`, or
+/// the application does not build.
 pub fn build(url: &str, tag: &str, commit: &str) -> Result<ExitCode, Box<dyn Error>> {
     let workspace = Workspace::load()?;
     let application = Application::of_the_guide(workspace.root(), |name| {
         format!("{name} = {{ git = {url:?}, tag = {tag:?} }}")
     })?;
     application.fetch()?;
-    let sources = application.git_sources()?;
-    if sources != BTreeSet::from([format!("git+{url}?tag={tag}#{commit}")]) {
-        return Err(format!("`{tag}` resolves to {sources:?} rather than to {commit}").into());
+    let released = format!("git+{url}?tag={tag}#{commit}");
+    let others: Vec<String> = application
+        .unregistered()?
+        .into_iter()
+        .filter(|package| package.source.as_ref() != Some(&released))
+        .map(|Locked { name, source }| {
+            format!("{name} from {}", source.as_deref().unwrap_or("a path"))
+        })
+        .collect();
+    if !others.is_empty() {
+        return Err(format!("{} rather than from {released}", others.join(", ")).into());
     }
     application.build(workspace.root())?;
     println!("The guide's first application builds from `{tag}`, at {commit}.");
