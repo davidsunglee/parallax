@@ -7,7 +7,6 @@ case's wire expectations.
 from __future__ import annotations
 
 import datetime as dt
-import uuid
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any, Final, cast
@@ -15,14 +14,11 @@ from typing import Any, Final, cast
 import pytest
 from pydantic import ValidationError
 
-from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
-from parallax.conformance.engine import load_case_metamodel, load_case_setup_metamodel
+from parallax.conformance.engine import load_case_metamodel
 from parallax.conformance.forms import Form
 from parallax.conformance.read_models import (
     Balance,
-    Magazine,
-    Publication,
     ScalarThing,
 )
 from parallax.conformance.stories import WRITE_STORIES, WRITE_STORIES_BY_ID, WriteStory
@@ -34,7 +30,7 @@ from parallax.conformance.vo_models import (
     Destination,
     Shipment,
 )
-from parallax.conformance.write_models import SequenceAccount
+from parallax.core import ObjectQuery
 from parallax.core._execution._unit_work import instructions
 from parallax.core._execution._unit_work.preparation import WIRE
 from parallax.core.internal.base import INFINITY, TemporalBound, UsageError
@@ -59,7 +55,7 @@ from tests._support.api_trials import pairs_driven_by, trials
 from tests._support.bind_positions import assert_document_nulls
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
-from tests._support.corpus import case_document, case_fixtures, compare_binds
+from tests._support.corpus import case_document, compare_binds, same_wire_value
 from tests._support.db_port import (
     BeginCall,
     CommitCall,
@@ -72,9 +68,12 @@ from tests._support.db_port import (
 )
 from tests._support.document_reads import fold_mapping_rows
 from tests._support.errors import raises_code
+from tests._support.query_probes import authored_target
 from tests._support.root_ownership import own_root
 from tests._support.sweep_goldens import write_golden_statements
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
+from tests.api._scenario_trace import TracedDatabase, reset_for
+from tests.api._typed_write_runner import write_keyed, write_where
 
 _RESERVE: Final = POSTGRES.reserve_sequence()
 
@@ -693,89 +692,25 @@ def test_a_complete_document_still_constructs() -> None:
 # input the corpus's own rejected lane grades with the case's own rule, and no   #
 # statement of its own reaches the database.                                    #
 # --------------------------------------------------------------------------- #
-REFUSED_WRITES: dict[tuple[str, Form], tuple[str, Callable[[TxnContext], object]]] = {
-    ("m-pk-gen-024", "wire"): (
-        "account",
-        lambda tx: tx.wire.amend(
-            tx.wire.find(Account.where(Account.id == 1)).result(),
-            {"id": 1, "balance": {"increment": 5}},
-        ),
+REFUSED_TARGETS: dict[str, ObjectQuery[Any, Any]] = {
+    "m-predicate-write-047": Account.where(Account.balance < Decimal("200.00")),
+    "m-predicate-write-048": Balance.where(Balance.acct_num == "A-1"),
+    "m-predicate-write-049": Position.where(Position.acct_num == "A-1"),
+    "m-unit-work-069": ScalarThing.where(ScalarThing.id == 1),
+}
+
+
+def _wire_target_amendment(tx: TxnContext, write: Mapping[str, Any]) -> object:
+    return tx.wire.amend_if(write["entity"], write["row"], version=write["ifVersion"])
+
+
+REFUSED_WIRE_WRITES: dict[str, Callable[[TxnContext, Mapping[str, Any]], object]] = {
+    "m-pk-gen-024": lambda tx, write: tx.wire.amend(
+        tx.wire.find(Account.where(Account.id == write["row"]["id"])).result(), write["row"]
     ),
-    ("m-predicate-write-047", "typed"): (
-        "account",
-        lambda tx: tx.amend_where(
-            Account.where(Account.balance < Decimal("200.00")),
-            Account.balance.set(Decimal("0.00")),
-        ),
-    ),
-    ("m-predicate-write-048", "typed"): (
-        "balance",
-        lambda tx: tx.delete_where(Balance.where(Balance.acct_num == "A-1")),
-    ),
-    ("m-predicate-write-049", "typed"): (
-        "position",
-        lambda tx: tx.replace_where(
-            Position.where(Position.acct_num == "A-1"),
-            Position(id=1, acct_num="A-1", value=Decimal("0.00")),
-        ),
-    ),
-    ("m-unit-work-066", "typed"): (
-        "scalars",
-        lambda tx: tx.insert(
-            ScalarThing(
-                id=2,
-                f32=1.5,
-                f64=2.25,
-                payload=bytes.fromhex("01020304"),
-                local_time=dt.time(12, 34, 56),
-                external_id=uuid.UUID("123e4567-e89b-12d3-a456-426614174000"),
-            )
-        ),
-    ),
-    ("m-unit-work-067", "typed"): (
-        "scalars",
-        lambda tx: tx.amend(tx.find(ScalarThing.where(ScalarThing.id == 1)).result()),
-    ),
-    ("m-unit-work-068", "typed"): (
-        "read-only-inheritance",
-        lambda tx: tx.amend_if(Magazine, Magazine.title.set("Spring issue"), key=1, version=1),
-    ),
-    ("m-unit-work-096", "wire"): (
-        "read-only-inheritance",
-        lambda tx: tx.wire.amend_if("Magazine", {"title": "Spring issue"}, version=1),
-    ),
-    ("m-unit-work-097", "typed"): (
-        "read-only-inheritance",
-        lambda tx: tx.amend_if(Magazine, Magazine.title.set("Spring issue"), key=None, version=1),
-    ),
-    ("m-unit-work-069", "typed"): (
-        "scalars",
-        lambda tx: tx.amend_where(ScalarThing.where(ScalarThing.id == 1), ScalarThing.f64.set(3.5)),
-    ),
-    ("m-unit-work-070", "typed"): (
-        "read-only-inheritance",
-        lambda tx: tx.insert(Publication(id=2, title="Annual report")),
-    ),
-    ("m-unit-work-090", "typed"): (
-        "buffered-sequence-layout-twin-columns",
-        lambda tx: tx.amend_if(
-            SequenceAccount, SequenceAccount.balance.set(5), key=None, version=1
-        ),
-    ),
-    ("m-unit-work-098", "wire"): (
-        "account",
-        lambda tx: tx.wire.amend_if(
-            "Account",
-            {"id": "bad-key", "balance": "99999999999999999999.00"},
-            version=1,
-        ),
-    ),
-    ("m-unit-work-099", "wire"): (
-        "account",
-        lambda tx: tx.wire.insert(
-            "Account", {"id": 7, "owner": "Newton", "balance": "5.00", "version": 1}
-        ),
-    ),
+    "m-unit-work-096": _wire_target_amendment,
+    "m-unit-work-098": _wire_target_amendment,
+    "m-unit-work-099": lambda tx, write: tx.wire.insert("Account", write),
 }
 
 # The keyed amendments naming no revision: the value each amends is one a read of
@@ -793,22 +728,27 @@ def test_the_public_write_refuses_the_corpus_input(
     case_id: str, form: Form, profile_run: Any
 ) -> None:
     case = corpus_case(case_id)
-    model, write = REFUSED_WRITES[case_id, form]
-    profile_run.reset(load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
-    observed = LifecycleObservation()
-    db = own_root(
-        Database.connect(
-            profile_run.port,
-            MODELS[model],
-            lifecycle_provider=observed.provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
-    with raises_code(UsageError, case_document(case)["then"]["rejectedRule"]):
-        db.transact(write)
-    assert not observed.writes
-    assert observed.database_calls == _ARRANGING_READS.get(case_id, 0)
+    model = reset_for(case, profile_run)
+    db = TracedDatabase(profile_run.port, model)
+    document = case_document(case)
+    write = document["when"]["write"]
+
+    def refused(tx: TxnContext) -> object:
+        if form == "wire":
+            return REFUSED_WIRE_WRITES[case_id](tx, write)
+        if "target" not in write:
+            return write_keyed(tx, model, write)
+        query = REFUSED_TARGETS[case_id]
+        assert same_wire_value(authored_target(query), write["target"])
+        return write_where(tx, model, write, query)
+
+    with raises_code(UsageError, document["then"]["rejectedRule"]):
+        db.transact(refused)
+    assert not db.observation.writes
+    assert db.observation.database_calls == _ARRANGING_READS.get(case_id, 0)
 
 
 def test_every_refused_write_is_driven() -> None:
-    assert set(REFUSED_WRITES) == pairs_driven_by(_REFUSAL_DRIVER)
+    stated = {(case_id, "typed") for case_id in REFUSED_TARGETS}
+    stated |= {(case_id, "wire") for case_id in REFUSED_WIRE_WRITES}
+    assert stated <= pairs_driven_by(_REFUSAL_DRIVER)

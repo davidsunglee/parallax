@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast, get_args
+from typing import Any, cast
 
 import pytest
 
@@ -27,15 +27,20 @@ from parallax.core.internal.inheritance import WIRE_TYPE_KEY, inheritance_facet_
 from parallax.core.internal.metamodel import EntityIdentity, Metamodel
 from parallax.core.internal.relationship import relationship_facet_of
 from parallax.core.internal.wire import decode_wire
-from parallax.snapshot import ScopedDatabase, SharingScope, connect
+from parallax.snapshot import ScopedDatabase, connect
 from tests._support.api_trials import trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
-from tests._support.corpus import CollectionKinds, case_document, case_fixtures, compare_graph
+from tests._support.corpus import (
+    CollectionKinds,
+    case_document,
+    case_fixtures,
+    compare_graph,
+    same_wire_value,
+)
 from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
-
-_SHARING_SCOPES: tuple[SharingScope, ...] = get_args(SharingScope.__value__)
+from tests.api._scenario_trace import SHARING_SCOPES
 
 _QUERIES: Mapping[str, Callable[[], ObjectQuery[Any, Any]]] = {
     "m-snapshot-read-056": lambda: (
@@ -161,8 +166,8 @@ def test_a_back_reference_reads_alike_at_every_sharing_scope(
     target = case_entity(corpus_model, authored["target"]).identity
     (include,) = authored["includes"]
     path = [segment["rel"].rsplit(".", 1)[-1] for segment in include["segments"]]
-    assert _SHARING_SCOPES, "no Sharing Scope to read at"
-    for scope in _SHARING_SCOPES:
+    assert SHARING_SCOPES, "no Sharing Scope to read at"
+    for scope in SHARING_SCOPES:
         observed = LifecycleObservation()
         db = own_root(
             connect(
@@ -175,7 +180,7 @@ def test_a_back_reference_reads_alike_at_every_sharing_scope(
             published = db.wire.find(authored, sharing_scope=scope)
         else:
             query = _query(case.case_id)
-            assert canonical_document(query, model) == authored
+            assert same_wire_value(canonical_document(query, model), authored)
             snapshot = db.find(query, sharing_scope=scope)
             native, published = snapshot.results(), snapshot.wire()
         # A Wire value serializes as it stands, so a carrier no document holds fails here.

@@ -15,8 +15,6 @@ from typing import Any, cast
 
 import pytest
 
-from parallax.conformance import engine
-from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.animal_owner import ANIMAL_MODEL as ANIMAL_OWNER_MODEL
 from parallax.conformance.animal_owner import Person as AnimalOwnerPerson
 from parallax.conformance.class_models import MODELS as CLASS_MODELS
@@ -70,17 +68,15 @@ from parallax.core.internal.base import InvalidValueError, UsageError
 from parallax.core.internal.entity._authored_resolver import object_query_node
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.object_query import LATEST, deserialize
-from parallax.snapshot import connect
 from tests._support import inheritance_models as im
 from tests._support import snapshot_models as sm
 from tests._support import value_object_models as vm
 from tests._support.api_trials import exercises, pairs_driven_by, trials
-from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
-from tests._support.corpus import case_document, case_fixtures
+from tests._support.corpus import case_document, same_wire_value
 from tests._support.errors import raises_code
 from tests._support.query_probes import authored_document, canonical_document, typed_resolved
-from tests._support.root_ownership import own_root
+from tests.api._scenario_trace import TracedDatabase, reset_for
 
 # case id -> the idiomatic query that must canonicalize to the case's own document.
 BUILDERS: dict[str, Callable[[], ObjectQuery[Any, Any]]] = {
@@ -317,7 +313,7 @@ def _case_query(case_id: str) -> dict[str, Any]:
 @pytest.mark.parametrize("case_id", sorted(BUILDERS), ids=sorted(BUILDERS))
 def test_the_idiomatic_query_builds_the_corpus_object_query(case_id: str) -> None:
     model = CLASS_MODELS[Path(corpus_case(case_id).model).stem]
-    assert canonical_document(BUILDERS[case_id](), model) == _case_query(case_id)
+    assert same_wire_value(canonical_document(BUILDERS[case_id](), model), _case_query(case_id))
 
 
 @pytest.mark.parametrize("story", PAGE_STORIES, ids=lambda story: story.case_id)
@@ -480,37 +476,22 @@ _FIND_REFUSAL_DRIVER = "test_object_query_no_drift.py::test_find_refuses_the_cor
 )
 def test_find_refuses_the_corpus_query(case_id: str, profile_run: Any) -> None:
     case = corpus_case(case_id)
-    profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
-    observed = LifecycleObservation()
-    db = own_root(
-        connect(
-            profile_run.port,
-            REJECTED_MODELS[case_id],
-            lifecycle_provider=observed.provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
+    reset_for(case, profile_run)
+    db = TracedDatabase(profile_run.port, REJECTED_MODELS[case_id])
     document = case_document(case)
     query = REJECTED_BUILDERS[case_id]()
-    assert authored_document(query, REJECTED_MODELS[case_id]) == document["when"]["objectQuery"]
+    assert same_wire_value(
+        authored_document(query, REJECTED_MODELS[case_id]), document["when"]["objectQuery"]
+    )
     with raises_code(UsageError, document["then"]["rejectedRule"]):
         db.find(query)
-    assert observed.database_calls == 0
+    assert db.observation.database_calls == 0
 
 
 @exercises("m-object-query-011")
 def test_a_sorted_read_refuses_the_corpus_keys_naming_one_attribute_twice(profile_run: Any) -> None:
     case = corpus_case("m-object-query-011")
-    profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
-    observed = LifecycleObservation()
-    db = own_root(
-        connect(
-            profile_run.port,
-            ORDERS_MODEL,
-            lifecycle_provider=observed.provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
+    db = TracedDatabase(profile_run.port, reset_for(case, profile_run))
     keys = (Order.qty.desc(), Order.name.asc(), Order.qty.asc().nulls_first())
     unsorted = Order.where(Order.all)
     document = case_document(case)
@@ -520,7 +501,7 @@ def test_a_sorted_read_refuses_the_corpus_keys_naming_one_attribute_twice(profil
     ]
     with raises_code(UsageError, document["then"]["rejectedRule"]):
         db.find(unsorted.order_by(*keys))
-    assert observed.database_calls == 0
+    assert db.observation.database_calls == 0
 
 
 def test_every_rejected_query_builder_is_run_by_find() -> None:

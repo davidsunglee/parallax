@@ -35,7 +35,11 @@ from parallax.core.internal.entity._model import class_index, model_of
 from parallax.core.internal.execution import prepare_model
 from parallax.core.internal.metamodel import EntityIdentity
 from parallax.core.internal.object_query import ObjectQueryNode, object_query
-from parallax.core.internal.object_query._fluent import ObjectQuery, typed_read_query
+from parallax.core.internal.object_query._fluent import (
+    ObjectQuery,
+    mutation_selection,
+    typed_read_query,
+)
 from parallax.core.internal.object_query._resolved import ResolvedObjectQuery
 from parallax.core.internal.object_query.serde import serialize
 from parallax.core.internal.predicate import (
@@ -56,6 +60,7 @@ from tests._support.bindings import TEST_BINDING
 
 __all__ = [
     "authored_document",
+    "authored_target",
     "canonical_document",
     "canonical_query",
     "predicate_document",
@@ -98,6 +103,15 @@ def authored_document(query: ObjectQuery[Any, Any], model: DomainModel) -> dict[
             ),
         )
     )
+
+
+def authored_target(query: ObjectQuery[Any, Any]) -> dict[str, object]:
+    """The target of a write by Predicate that ``query`` states, as authored."""
+    selection = mutation_selection(query)
+    return {
+        "entity": selection.target.canonical,
+        "predicate": serialize_predicate(_authored_node(selection.predicate)),
+    }
 
 
 def _authored_node(authored: AuthoredPredicate) -> PredicateNode:

@@ -71,9 +71,7 @@ class Traveler(
 ):
     """Mirror of ``models/document-layout.yaml``'s document-mapped Entity.
 
-    The only mirrored class whose header selects a layout, so it is the only one
-    proving the whole Relational Document Layout path from the class frontend: the
-    header keyword resolves the Structured Column's default name, the descriptor
+    The header keyword resolves the Structured Column's default name, the descriptor
     re-exports it at ``layout.document.column``, and the accepted Metamodel it forms
     equals the one the YAML forms. Nothing else about the declaration changes — every
     member is spelled exactly as a `Columns` mirror spells it, which is the property

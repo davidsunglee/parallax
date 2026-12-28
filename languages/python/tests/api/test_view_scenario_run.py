@@ -29,7 +29,13 @@ from parallax.snapshot import WireChanges, WireEntity, WireTransactionView, conn
 from tests._support.api_trials import require_complete, trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
-from tests._support.corpus import case_document, case_fixtures, compare_rows, instance_row
+from tests._support.corpus import (
+    case_document,
+    case_fixtures,
+    compare_rows,
+    instance_row,
+    same_wire_value,
+)
 from tests._support.db_port import Read, ScriptedAdapter, Transact
 from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
@@ -93,7 +99,7 @@ def _grade_found(case: case_format.Case, form: Form, index: int, observation: ru
     if form == "typed":
         query = cast("ObjectQuery[Any, Any]", runner.TYPED_CALLS[case.case_id][index])
         served = MODELS[Path(case.model).stem]
-        assert canonical_document(query, served) == step["objectQuery"], case.case_id
+        assert same_wire_value(canonical_document(query, served), step["objectQuery"]), case.case_id
         rows = [instance_row(node) for node in observation.snapshot.results()]
     else:
         rows = wire_rows(case, step, observation.snapshot)

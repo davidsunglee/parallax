@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from parallax.conformance import case_format
 from parallax.conformance._lanes.scenario import is_flush_failure
@@ -24,7 +24,7 @@ from parallax.core.internal.metamodel import EntityIdentity, Multiplicity, Occur
 from parallax.core.internal.wire import WireValue, decode_wire
 from parallax.snapshot import ScopedDatabase, TxnContext
 
-__all__ = ["clock_of", "member_value", "perform", "served_class"]
+__all__ = ["clock_of", "perform", "served_class", "units_of", "write_keyed", "write_where"]
 
 type _Document = Mapping[str, Any]
 
@@ -37,14 +37,6 @@ def served_class(model: DomainModel, entity: str) -> Any:
     served = index.class_of(EntityIdentity(namespace, name))
     assert served is not None, entity
     return served
-
-
-def member_value(cls: Any, name: str, literal: object) -> object:
-    """The Python value a caller states for ``literal`` at the member ``cls`` declares
-    as ``name``."""
-    names = wire_names_of(cls)
-    py_name = names.name_to_py[name]
-    return _native(names.members[py_name], names.vo_classes.get(py_name), literal)
 
 
 def _native(member: Any, value_object: Any, literal: object) -> object:
@@ -75,50 +67,59 @@ def _occurrence(occurrence: OccurrenceMetadata, value_object: Any, document: _Do
 
 def _values(cls: Any, row: _Document) -> dict[str, Any]:
     """``row`` as the keywords ``cls`` takes for it."""
-    names = wire_names_of(cls).name_to_py
-    return {names[name]: member_value(cls, name, literal) for name, literal in row.items()}
+    names = wire_names_of(cls)
+    return {
+        (py_name := names.name_to_py[name]): _native(
+            names.members[py_name], names.vo_classes.get(py_name), literal
+        )
+        for name, literal in row.items()
+    }
 
 
-def clock_of(case: case_format.Case) -> ScriptedClock | None:
-    """The clock ``case``'s transactions commit under: the instant each one states, or
-    ``None`` where the case states none."""
-    stated = [
-        dt.datetime.fromisoformat(next(iter(instants)))
-        for unit in _units(case)
-        if (instants := _instants_of(unit))
-    ]
-    return ScriptedClock(stated) if stated else None
+type Unit = Sequence[tuple[int, _Document]]
+"""The steps one transaction performs, each with its index."""
 
 
-type _Unit = Sequence[tuple[int, _Document]]
-
-
-def _units(case: case_format.Case) -> list[_Unit]:
+def units_of(case: case_format.Case) -> list[Unit]:
     """The steps of ``case`` by the transaction they share: those of one ``uow``
-    label, or one step alone."""
+    label, or one step alone. An entry of a sequence is a step writing each row it
+    states."""
     when = cast("dict[str, Any]", case.document["when"])
-    steps = cast(
-        "list[_Document]", when["scenario"] if "scenario" in when else when["writeSequence"]
+    steps: list[_Document] = (
+        when["scenario"]
+        if "scenario" in when
+        else [
+            {"write": [{**entry, "row": row} for row in entry.get("rows") or [entry["row"]]]}
+            for entry in when["writeSequence"]
+        ]
     )
     grouped = itertools.groupby(enumerate(steps), key=lambda step: step[1].get("uow", step[0]))
     return [list(unit) for _, unit in grouped]
 
 
-def _instants_of(unit: _Unit) -> list[str]:
-    return [mutation["at"] for _, step in unit for mutation in _mutations(step) if "at" in mutation]
-
-
-def _mutations(step: _Document) -> list[_Document]:
-    """The write instructions of ``step``, one for each row it states."""
-    if "mutation" in step:
-        return [{**step, "row": row} for row in step.get("rows") or [step["row"]]]
+def _writes(step: _Document) -> list[_Document]:
     write = step.get("write", [])
     return cast("list[_Document]", write if isinstance(write, list) else [write])
 
 
-def perform(case: case_format.Case, db: ScopedDatabase) -> Mapping[int, tuple[Entity, Entity]]:
-    """Every step of ``case`` in authored order through the public Typed calls, and the
-    source and copy of each ``mutate`` step by its index.
+def clock_of(units: Iterable[Unit]) -> ScriptedClock | None:
+    """The clock ``units`` commit under: the instant each one states, or ``None``
+    where none does."""
+    instants = [
+        [write["at"] for _, step in unit for write in _writes(step) if "at" in write]
+        for unit in units
+    ]
+    stated = [dt.datetime.fromisoformat(at[0]) for at in instants if at]
+    return ScriptedClock(stated) if stated else None
+
+
+type Performed = tuple[Entity, Entity] | None
+"""What a performed step leaves to grade: the source and copy of a ``mutate``."""
+
+
+def perform(case: case_format.Case, units: Iterable[Unit], db: ScopedDatabase) -> list[Performed]:
+    """Perform ``units``, the steps of ``case``, through the public Typed calls, and
+    answer each step in the order performed.
 
     The steps of one ``uow`` label share a transaction, and any other write has one of
     its own. A keyed write is handed the value its ``on`` names, or what a read just
@@ -128,9 +129,9 @@ def perform(case: case_format.Case, db: ScopedDatabase) -> Mapping[int, tuple[En
     is what observes how each unit ended.
     """
     performance = _Performance(case, db)
-    for unit in _units(case):
+    for unit in units:
         performance.unit(unit)
-    return performance.copies
+    return performance.performed
 
 
 class _Performance:
@@ -140,19 +141,19 @@ class _Performance:
         self._case = case
         self._db = db
         self._model = MODELS[Path(case.model).stem]
-        self._queries: Iterator[ObjectQuery[Any, Any]] = iter(WRITES[case.case_id])
+        self._queries = iter(WRITES[case.case_id])
         self._sources: dict[int | str, Entity] = {}
-        self.copies: dict[int, tuple[Entity, Entity]] = {}
+        self.performed: list[Performed] = []
 
-    def unit(self, unit: _Unit) -> None:
+    def unit(self, unit: Unit) -> None:
         index, first = unit[0]
-        if "uow" not in first and not _mutations(first):
-            self._step(self._db, index, first)
+        if "uow" not in first and "write" not in first:
+            self.performed.append(self._step(self._db, index, first))
             return
 
         def body(tx: TxnContext) -> None:
             for index, step in unit:
-                self._step(tx, index, step)
+                self.performed.append(self._step(tx, index, step))
 
         try:
             with absorbing_rollback():
@@ -170,7 +171,7 @@ class _Performance:
         fate = fates.get(step.get("uow"), {"outcome": "committed"})
         return fate["outcome"] == "rolledBack" and "flushFailure" not in fate
 
-    def _step(self, surface: ScopedDatabase | TxnContext, index: int, step: _Document) -> None:
+    def _step(self, surface: ScopedDatabase | TxnContext, index: int, step: _Document) -> Performed:
         if "objectQuery" in step:
             found = surface.find(next(self._queries)).results()
             if len(found) == 1:
@@ -179,9 +180,9 @@ class _Performance:
             source = self._sources[step["on"]]
             copy = source.edit(**_values(type(source), step.get("set", {})))
             self._sources[index] = copy
-            self.copies[index] = (source, copy)
+            return source, copy
         else:
-            for position, mutation in enumerate(_mutations(step)):
+            for position, mutation in enumerate(_writes(step)):
                 try:
                     left = self._write(cast("TxnContext", surface), mutation)
                 except ParallaxError as refusal:
@@ -190,51 +191,58 @@ class _Performance:
                 else:
                     if left is not None:
                         self._sources[f"/scenario/{index}/write/{position}"] = left
-
-    def _write(self, tx: TxnContext, mutation: _Document) -> Entity | None:
-        """Make the one call ``mutation`` states, and answer what an insertion left."""
-        if "target" in mutation:
-            self._write_where(tx, mutation)
-            return None
-        cls = served_class(self._model, mutation["entity"])
-        values = _values(cls, mutation["row"])
-        window = _instants(mutation, valid_from="validFrom", until="until")
-        if _verb(mutation) == "insert":
-            return cast("Entity", tx.insert(cls(**values), **window))
-        (key_name,) = wire_names_of(cls).pk_py
-        key = values.pop(key_name)
-        if "ifVersion" in mutation:
-            _write_target(tx, cls, mutation, key, values, version=mutation["ifVersion"])
-        elif "ifTxStart" in mutation:
-            revision = _instants(mutation, tx_start="ifTxStart")
-            _write_target(tx, cls, mutation, key, values, **revision, **window)
-        else:
-            source = (
-                self._sources[mutation["on"]]
-                if "on" in mutation
-                else tx.find(cls.where(getattr(cls, key_name) == key)).result()
-            )
-            _write_source(tx, source, mutation, values)
         return None
 
-    def _write_where(self, tx: TxnContext, mutation: _Document) -> None:
-        query = next(self._queries)
-        cls = served_class(self._model, mutation["target"]["entity"])
-        match _verb(mutation):
-            case "amend":
-                stated = {
-                    assigned["attr"].rpartition(".")[2]: assigned["value"]
-                    for assigned in mutation["assignments"]
-                }
-                tx.amend_where(query, *_assignments(cls, _values(cls, stated)))
-            case "replace":
-                # An instance states its key whether or not the row does, and a
-                # replacement by Predicate neither addresses nor writes it.
-                (key_name,) = wire_names_of(cls).pk_py
-                stated = {key_name: 0} | _values(cls, mutation["row"])
-                tx.replace_where(query, cls(**stated))
-            case verb:
-                raise ValueError(f"no case this runner performs states a {verb} by Predicate")
+    def _write(self, tx: TxnContext, mutation: _Document) -> Entity | None:
+        if "target" in mutation:
+            write_where(tx, self._model, mutation, next(self._queries))
+            return None
+        source = self._sources[mutation["on"]] if "on" in mutation else None
+        return write_keyed(tx, self._model, mutation, source)
+
+
+def write_where(
+    tx: TxnContext, model: DomainModel, mutation: _Document, query: ObjectQuery[Any, Any]
+) -> None:
+    """Make the one call ``mutation`` states over the rows ``query`` selects."""
+    cls = served_class(model, mutation["target"]["entity"])
+    match _verb(mutation):
+        case "amend":
+            stated = {
+                assigned["attr"].rpartition(".")[2]: assigned["value"]
+                for assigned in mutation["assignments"]
+            }
+            tx.amend_where(query, *_assignments(cls, _values(cls, stated)))
+        case "replace":
+            # An instance states its key whether or not the row does, and a
+            # replacement by Predicate neither addresses nor writes it.
+            (key_name,) = wire_names_of(cls).pk_py
+            tx.replace_where(query, cls(**({key_name: 0} | _values(cls, mutation["row"]))))
+        case "delete":
+            tx.delete_where(query)
+        case verb:
+            raise ValueError(f"no case states a {verb} by Predicate")
+
+
+def write_keyed(
+    tx: TxnContext, model: DomainModel, mutation: _Document, source: Entity | None = None
+) -> Entity | None:
+    """Make the one call ``mutation`` states for its row, and answer what an insertion
+    left. A write of a value is handed ``source``, or without one what a read of the
+    row's key answers."""
+    cls = served_class(model, mutation["entity"])
+    values = _values(cls, mutation["row"])
+    if _verb(mutation) == "insert":
+        return cast("Entity", tx.insert(cls(**values), **_instants(mutation, "validFrom", "until")))
+    (key_name,) = wire_names_of(cls).pk_py
+    key = values.pop(key_name)
+    if {"ifVersion", "ifTxStart"} & mutation.keys():
+        _write_target(tx, cls, mutation, key, values)
+    else:
+        if source is None:
+            source = cast("Entity", tx.find(cls.where(getattr(cls, key_name) == key)).result())
+        _write_source(tx, source, mutation, values)
+    return None
 
 
 def _verb(mutation: _Document) -> str:
@@ -243,29 +251,27 @@ def _verb(mutation: _Document) -> str:
 
 
 def _write_target(
-    tx: TxnContext,
-    cls: Any,
-    mutation: _Document,
-    key: object,
-    values: Mapping[str, object],
-    **revision: Any,
+    tx: TxnContext, cls: Any, mutation: _Document, key: object, values: Mapping[str, object]
 ) -> None:
+    stated = _instants(mutation, "validFrom", "until", "ifTxStart")
+    if "ifVersion" in mutation:
+        stated["version"] = mutation["ifVersion"]
     match _verb(mutation):
         case "amend":
-            tx.amend_if(cls, *_assignments(cls, values), key=key, **revision)
+            tx.amend_if(cls, *_assignments(cls, values), key=key, **stated)
         case "replace":
             (key_name,) = wire_names_of(cls).pk_py
-            tx.replace_if(cls(**{key_name: key}, **values), **revision)
+            tx.replace_if(cls(**{key_name: key}, **values), **stated)
         case "terminate":
-            tx.terminate_if(cls, key=key, **revision)
+            tx.terminate_if(cls, key=key, **stated)
         case verb:
-            raise ValueError(f"no case this runner performs states a {verb} by its key")
+            raise ValueError(f"no case states a {verb} by its key")
 
 
 def _write_source(
     tx: TxnContext, source: Entity, mutation: _Document, values: Mapping[str, object]
 ) -> None:
-    window = _instants(mutation, until="until")
+    window = _instants(mutation, "until")
     match _verb(mutation):
         case "amend":
             tx.amend(source, *_assignments(type(source), values), **window)
@@ -283,10 +289,17 @@ def _assignments(cls: Any, values: Mapping[str, object]) -> list[Any]:
     return [getattr(cls, name).set(value) for name, value in values.items()]
 
 
-def _instants(mutation: _Document, **keywords: str) -> dict[str, Any]:
-    """The instants ``mutation`` states under the names ``keywords`` map from."""
+_KEYWORDS: Final[Mapping[str, str]] = {
+    "validFrom": "valid_from",
+    "until": "until",
+    "ifTxStart": "tx_start",
+}
+
+
+def _instants(mutation: _Document, *names: str) -> dict[str, Any]:
+    """Those of the instants ``names`` that ``mutation`` states, by their keyword."""
     return {
-        keyword: dt.datetime.fromisoformat(mutation[name])
-        for keyword, name in keywords.items()
+        _KEYWORDS[name]: dt.datetime.fromisoformat(mutation[name])
+        for name in names
         if name in mutation
     }

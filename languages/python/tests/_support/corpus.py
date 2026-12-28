@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, cast
 
 if TYPE_CHECKING:
-    from parallax.core.internal.entity import Entity
+    from parallax.core.internal.entity import Entity, ValueObject
     from parallax.core.internal.inheritance import InheritanceEntityView
     from parallax.core.internal.metamodel import (
         EntityIdentity,
@@ -91,22 +91,36 @@ def _to_instant(value: object) -> object:
     return parsed if parsed.tzinfo is not None else value
 
 
+def same_wire_value(observed: object, expected: object) -> bool:
+    """Wire equality where a boolean matches only a boolean, at any depth."""
+    if isinstance(observed, bool) or isinstance(expected, bool):
+        return observed is expected
+    if isinstance(observed, list) and isinstance(expected, list):
+        items, golden = cast("list[object]", observed), cast("list[object]", expected)
+        return len(items) == len(golden) and all(map(same_wire_value, items, golden, strict=True))
+    if isinstance(observed, dict) and isinstance(expected, dict):
+        fields, golden = cast("dict[str, object]", observed), cast("dict[str, object]", expected)
+        return fields.keys() == golden.keys() and all(
+            same_wire_value(value, golden[key]) for key, value in fields.items()
+        )
+    return observed == expected
+
+
 def _scalar_equal(observed: object, expected: object) -> bool:
     """Exact wire equality, with exact-Decimal and instant fallbacks.
 
-    Exact ``==`` decides every string / date / uuid / bytes / bool value (so this
-    never loosens a comparison that already holds); only a residual difference in
-    an admitted second spelling reconciles — the wire-rendered ``decimal`` string
-    ``"99.99"`` against the authored number ``99.99`` in Decimal space, and the
-    canonical ``...Z`` instant against the authored ``...+00:00`` one as the
-    moment both name. ``bool`` is never numeric (``True`` never equals ``1``).
+    :func:`same_wire_value` decides first, and alone for a boolean or a whole
+    document; only a residual scalar difference in an admitted second spelling
+    reconciles — the wire-rendered ``decimal`` string ``"99.99"`` against the
+    authored number ``99.99`` in Decimal space, and the canonical ``...Z`` instant
+    against the authored ``...+00:00`` one as the moment both name.
     """
     from decimal import Decimal
 
-    if isinstance(observed, bool) or isinstance(expected, bool):
-        return observed is expected
-    if observed == expected:
+    if same_wire_value(observed, expected):
         return True
+    if isinstance(observed, bool | list | dict) or isinstance(expected, bool | list | dict):
+        return False
     left, right = _to_decimal(observed), _to_decimal(expected)
     if isinstance(left, Decimal) and isinstance(right, Decimal):
         return left == right
@@ -176,13 +190,11 @@ def _wire_value(value: object) -> object:
     from parallax.core.internal.base import TemporalBound
     from parallax.core.internal.db_port import StructuredDocument
     from parallax.core.internal.entity import ValueObject
-    from parallax.core.internal.entity._declaration import shape_of
 
     if isinstance(value, StructuredDocument):
         return wire_value_deep(value.document)
     if isinstance(value, ValueObject):
-        names = shape_of(type(value)).py_to_name
-        return {name: _wire_value(getattr(value, py_name)) for py_name, name in names.items()}
+        return {name: _wire_value(held) for name, held in value_object_members(value).items()}
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Mapping):
@@ -258,6 +270,18 @@ def instance_document(instance: Entity) -> dict[str, Any]:
 
     names = wire_names_of(type(instance)).py_to_name
     return {name: getattr(instance, py_name) for py_name, name in names.items()}
+
+
+def value_object_members(value: ValueObject) -> dict[str, object]:
+    """The members ``value`` holds under their canonical names. An absent member
+    answers ``None``, which a document spells by leaving out its key."""
+    from parallax.core.internal.entity._declaration import shape_of
+
+    return {
+        name: held
+        for py_name, name in shape_of(type(value)).py_to_name.items()
+        if (held := getattr(value, py_name)) is not None
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -550,6 +574,6 @@ def compare_stored_data_issues(observed: object, expected: object) -> None:
     so the absent-versus-empty distinction never arises: the harness compares the
     two absences directly.
     """
-    assert observed == expected, (
+    assert same_wire_value(observed, expected), (
         f"stored-data classification mismatch:\n  observed: {observed!r}\n  expected: {expected!r}"
     )

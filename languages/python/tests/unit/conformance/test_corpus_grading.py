@@ -203,7 +203,16 @@ def test_rows_compare_as_a_multiset_but_streamed_rows_stay_ordered() -> None:
 
 
 @pytest.mark.parametrize(
-    ("observed", "expected"), [(True, 1), (1, True), (False, 0), (0, False), (True, 1.0)]
+    ("observed", "expected"),
+    [
+        (True, 1),
+        (1, True),
+        (False, 0),
+        (0, False),
+        (True, 1.0),
+        ([0, 0], [False, False]),
+        ({"flags": [1]}, {"flags": [True]}),
+    ],
 )
 def test_a_boolean_never_equals_a_number_in_the_row_grade(
     observed: object, expected: object

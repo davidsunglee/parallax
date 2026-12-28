@@ -90,10 +90,8 @@ class Sample(
     table="sample",
     namespace=_NS,
 ):
-    """Mirror of ``models/document-codec.yaml``: the only corpus model whose Value
-    Object reaches every row of the portable leaf encoding table, so it is also the
-    only one that proves a `Decimal`, `bytes`, `time`, `timestamp`, or `uuid` leaf is
-    declarable INSIDE an occurrence rather than only as an Entity Attribute."""
+    """Mirror of ``models/document-codec.yaml``, whose Value Object reaches every row
+    of the portable leaf encoding table."""
 
     id: Attr[int] = attr(primary_key=True)
     label: Attr[str] = attr(max_length=64)

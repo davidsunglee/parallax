@@ -100,6 +100,7 @@ from tests._support.corpus import (
 from tests._support.errors import raises_code
 from tests._support.root_ownership import own_root
 from tests.api._scenario_trace import (
+    SHARING_SCOPES,
     TracedDatabase,
     TracedUnit,
     grade_edited_copy,
@@ -160,6 +161,9 @@ def test_story_runs_through_the_shipped_surface(story: WriteStory, profile_run: 
 
     case = corpus_case(story.case_id)
     document = case_document(case)
+    requested = case_format.transaction_keywords(case).get("concurrency", OMITTED)
+    units = [entry for entry in db.entries if isinstance(entry, TracedUnit)]
+    assert all(unit.concurrency == requested for unit in units), story.case_id
     if "scenario" in document["when"]:
         grade_scenario(story.case_id, db)
     else:
@@ -1485,36 +1489,38 @@ def _milestones_in_order(graphs: list[dict[str, Any]]) -> dict[str, list[object]
 )
 def test_page_story_runs_through_the_shipped_surface(story: PageStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
-    db = TracedDatabase(profile_run.port, meta)
     query = story.build()
-    if story.concurrency is None:
-        page = db.page(query, size=story.size, offset=story.offset)
-    else:
-        page = db.transact(
-            lambda tx: tx.page(query, size=story.size, offset=story.offset),
-            concurrency=story.concurrency,
-        )
-
     case = corpus_case(story.case_id)
+    model = engine.load_case_metamodel(case)
     then = case_document(case)["then"]
-    compare_graph(
-        _projected_graph(story.case_id, page),
-        then["graph"] if "graph" in then else _milestones_in_order(then["graphs"]),
-        CollectionKinds(engine.load_case_metamodel(case), ordered_roots=True),
-    )
-    if "graphs" in then:
-        model = engine.load_case_metamodel(case)
-        assert [
-            ActualWireProjection(model).pin(pin_of(root))
-            for root in cast("list[Entity]", page.results())
-        ] == [
-            group["pin"]
-            for group in then["graphs"]
-            for nodes in group["graph"].values()
-            for _ in nodes
-        ]
-    assert page.has_next is then["page"]["hasNext"], story.case_id
-    _assert_database_calls(case, db)
+    for scope in SHARING_SCOPES:
+        db = TracedDatabase(profile_run.port, meta)
+
+        def read(reader: ScopedDatabase | TxnContext, scope: SharingScope = scope) -> Any:
+            return reader.page(query, size=story.size, offset=story.offset, sharing_scope=scope)
+
+        page = (
+            read(db)
+            if story.concurrency is None
+            else db.transact(read, concurrency=story.concurrency)
+        )
+        compare_graph(
+            _projected_graph(story.case_id, page),
+            then["graph"] if "graph" in then else _milestones_in_order(then["graphs"]),
+            CollectionKinds(model, ordered_roots=True),
+        )
+        if "graphs" in then:
+            assert [
+                ActualWireProjection(model).pin(pin_of(root))
+                for root in cast("list[Entity]", page.results())
+            ] == [
+                group["pin"]
+                for group in then["graphs"]
+                for nodes in group["graph"].values()
+                for _ in nodes
+            ]
+        assert page.has_next is then["page"]["hasNext"], story.case_id
+        _assert_database_calls(case, db)
 
 
 def test_every_read_story_mirrors_an_active_case_exactly_once() -> None:

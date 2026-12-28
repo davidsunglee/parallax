@@ -280,8 +280,8 @@ def transaction_time_only_target_replacement_gates_on_the_callers_milestone(
             tx_start=dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
         )
 
-    db.transact(insert)
-    db.transact(replace)
+    db.transact(insert, concurrency="optimistic")
+    db.transact(replace, concurrency="optimistic")
 
 
 def transaction_time_only_target_termination_gates_on_the_callers_milestone(
@@ -293,8 +293,8 @@ def transaction_time_only_target_termination_gates_on_the_callers_milestone(
     def terminate(tx: TxnContext) -> None:
         tx.terminate_if(Balance, key=1, tx_start=dt.datetime(2024, 1, 1, tzinfo=dt.UTC))
 
-    db.transact(insert)
-    db.transact(terminate)
+    db.transact(insert, concurrency="optimistic")
+    db.transact(terminate, concurrency="optimistic")
 
 
 def versioned_update_advances_the_version_ungated_in_locking_mode(db: ScopedDatabase) -> None:
@@ -309,21 +309,21 @@ def target_amendment_gates_on_the_callers_version(db: ScopedDatabase) -> None:
     def fn(tx: TxnContext) -> None:
         tx.amend_if(Account, Account.balance.set(Decimal("250.00")), key=2, version=1)
 
-    db.transact(fn)
+    db.transact(fn, concurrency="optimistic")
 
 
 def target_replacement_states_every_writable_member(db: ScopedDatabase) -> None:
     def fn(tx: TxnContext) -> None:
         tx.replace_if(Account(id=3, owner="Hopper", balance=Decimal("12.00")), version=1)
 
-    db.transact(fn)
+    db.transact(fn, concurrency="optimistic")
 
 
 def target_deletion_gates_on_the_callers_version(db: ScopedDatabase) -> None:
     def fn(tx: TxnContext) -> None:
         tx.delete_if(Account, key=2, version=1)
 
-    db.transact(fn)
+    db.transact(fn, concurrency="optimistic")
 
 
 def locking_target_deletion_reads_its_row_under_the_shared_lock(db: ScopedDatabase) -> None:
@@ -455,7 +455,7 @@ def bitemporal_target_amendment_gates_on_the_callers_milestone(db: ScopedDatabas
             tx_start=dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
         )
 
-    db.transact(insert)
+    db.transact(insert, concurrency="optimistic")
     db.transact(patch, concurrency="optimistic")
 
 
@@ -473,7 +473,7 @@ def bitemporal_target_replacement_acquires_its_start_under_locking(db: ScopedDat
             tx_start=dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
         )
 
-    db.transact(insert)
+    db.transact(insert, concurrency="locking")
     db.transact(replace, concurrency="locking")
 
 

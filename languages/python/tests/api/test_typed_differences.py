@@ -11,15 +11,11 @@ import datetime as dt
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
-from parallax.conformance import engine
-from parallax.conformance._lifecycle_observation import LifecycleObservation
-from parallax.conformance.class_models import MODELS
 from parallax.conformance.dormant_position_models import Concept, Prototype, Sloop, Widget
 from parallax.conformance.predicate_models import Basket
 from parallax.conformance.read_models import (
@@ -42,18 +38,17 @@ from parallax.conformance.vo_models import (
     ContactGeo,
     ContactPoint,
     Customer,
+    Shipment,
 )
 from parallax.core import Attr, DomainModel, EditError, Entity, ObjectQuery, attr
 from parallax.core.internal.base import InvalidValueError, UsageError
 from parallax.core.internal.entity import AttributeAssignment
-from parallax.snapshot import Database, ScopedDatabase
+from parallax.snapshot import ScopedDatabase
 from tests._support import snapshot_models as sm
-from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
-from tests._support.corpus import case_fixtures
 from tests._support.errors import raises_code
 from tests._support.query_probes import canonical_document, predicate_document
-from tests._support.root_ownership import own_root
+from tests.api._scenario_trace import TracedDatabase, reset_for
 
 _ITEM = ColumnsCollectionTwinItem
 _INSTANT = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
@@ -66,18 +61,9 @@ _ADDRESS = ContactAddress(
 
 @contextmanager
 def _without_database_calls(case_id: str, profile_run: Any) -> Generator[ScopedDatabase]:
-    case = corpus_case(case_id)
-    profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
-    observed = LifecycleObservation()
-    yield own_root(
-        Database.connect(
-            profile_run.port,
-            MODELS[Path(case.model).stem],
-            lifecycle_provider=observed.provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
-    assert observed.database_calls == 0
+    db = TracedDatabase(profile_run.port, reset_for(corpus_case(case_id), profile_run))
+    yield db
+    assert db.observation.database_calls == 0
 
 
 def _constructed(cls: type[Any], **members: object) -> Callable[[], object]:
@@ -349,7 +335,7 @@ def test_a_native_value_outside_its_type_is_refused_as_a_value() -> None:
     with raises_code(EditError, "edit-rejected"):
         _ITEM.counts.set(cast("Any", (5, "6")))
     with raises_code(EditError, "edit-rejected"):
-        Customer.address.set(cast("Any", {"street": 1, "city": "Oslo"}))
+        Shipment.destination.set(cast("Any", {"street": 1, "city": "Oslo"}))
 
 
 def test_a_native_integer_is_a_numeric_value() -> None:

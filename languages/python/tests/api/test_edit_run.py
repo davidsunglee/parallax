@@ -19,7 +19,7 @@ from parallax.snapshot import ScopedDatabase, TxnContext, connect, pin_of
 from tests._support.api_trials import trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
-from tests._support.corpus import case_fixtures
+from tests._support.corpus import case_fixtures, same_wire_value
 from tests._support.db_port import Read, ScriptedAdapter, Transact
 from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
@@ -106,7 +106,7 @@ def test_read_edit_case(case: case_format.Case, profile_run: Any) -> None:
     db, observed = _recorded(profile_run.port)
     authored = _read_query(case)
     query = Note.where(Note.id == authored["predicate"]["eq"]["value"])
-    assert canonical_document(query, NOTE_MODEL) == authored
+    assert same_wire_value(canonical_document(query, NOTE_MODEL), authored)
     root = db.find(query).result()
     source = edit_runner.follow_path(root, case)
     target = source.target

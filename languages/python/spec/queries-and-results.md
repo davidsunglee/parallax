@@ -23,8 +23,8 @@ Predicates compose with parenthesized `&`, `|`, and `~`; Python `and`, `or`,
 like equality. `case_insensitive=` also requires an exact boolean.
 `None` is refused as a comparison, range, string, or membership operand;
 `.is_null()` / `.is_not_null()` are the null spellings and require a nullable
-leaf. Membership takes one exact built-in list or tuple, copies it, and
-preserves order and duplicates. Other iterables and subclasses are refused.
+leaf. Membership is annotated for a list; at runtime it takes any iterable,
+copies the items it yields, and preserves order and duplicates.
 
 Attribute `.set(...)` validates an assignment immediately and raises `EditError`
 on refusal. It exists only on the expressions of top-level Entity members —
@@ -66,9 +66,10 @@ instead.
 A member names the Entity that declares it, namespace included, whichever class it
 is read from, and the binding spells that member for the scope it is used in. A
 Typed query therefore states neither an ambiguous local name nor an inherited
-member of a subtype, and a member of an enclosing scope is refused inside a
-quantifier as `attribute-outside-active-position`, for naming an Entity the bound
-object is not.
+member of a subtype. Where a scope binds a related Entity, a member of an Entity
+the bound object is not, such as the enclosing one, is refused as
+`attribute-outside-active-position`. Where it binds an element, every Entity
+member is refused as `predicate-subject-outside-scope`.
 
 Dotted access past a relationship keeps the Python member names it was written
 with, offers every candidate operation, and is resolved by the serving model's

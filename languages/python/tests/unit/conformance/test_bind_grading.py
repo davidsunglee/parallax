@@ -353,6 +353,12 @@ def test_a_shared_document_column_array_types_each_row_by_its_own_tag() -> None:
             [{"tags": [None]}],
             id="a-merged-collection-emptied",
         ),
+        pytest.param([[0, 0]], [[False, False]], id="numbers-against-booleans"),
+        pytest.param(
+            [StructuredDocument({"tags": [{"flag": 1}]})],
+            [{"tags": [{"flag": True}]}],
+            id="a-nested-number-against-a-boolean",
+        ),
     ],
 )
 def test_compare_binds_alone_refuses_a_bind_the_golden_does_not_state(

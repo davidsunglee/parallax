@@ -11,7 +11,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, cast, get_args
 
 from parallax.conformance import case_format, engine
 from parallax.conformance._lanes import scenario as scenario_lane
@@ -31,7 +31,6 @@ from parallax.core.execution_lifecycle import (
 from parallax.core.internal.base import ConflictError, ParallaxError
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import IsolationLevel
-from parallax.core.internal.entity._declaration import wire_names_of
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.execution import RetryPolicy
 from parallax.snapshot import (
@@ -53,13 +52,14 @@ from tests._support.corpus import (
     compare_rows,
     instance_document,
     instance_row,
+    same_wire_value,
 )
 from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
 from tests._support.sweep_goldens import entry_binds
-from tests.api._typed_write_runner import member_value, served_class
 
 __all__ = [
+    "SHARING_SCOPES",
     "TracedDatabase",
     "TracedUnit",
     "grade_edited_copy",
@@ -74,6 +74,9 @@ __all__ = [
 ]
 
 type _Step = Mapping[str, Any]
+
+SHARING_SCOPES: Final[tuple[SharingScope, ...]] = get_args(SharingScope.__value__)
+"""Every Sharing Scope a graph read is graded at."""
 
 
 @dataclasses.dataclass(slots=True)
@@ -260,13 +263,12 @@ def grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
     assert call.verb == "find", (case.case_id, index, call.verb)
     assert call.error is None, (case.case_id, index)
     served = MODELS[Path(case.model).stem]
-    assert canonical_document(call.query, served) == step["objectQuery"], (case.case_id, index)
+    assert same_wire_value(canonical_document(call.query, served), step["objectQuery"]), (
+        case.case_id,
+        index,
+    )
     if "expectRows" in step:
-        cls = served_class(served, step["objectQuery"]["target"])
-        compare_rows(
-            [instance_row(node) for node in call.snapshot.results()],
-            [_carried_row(cls, row) for row in step["expectRows"]],
-        )
+        compare_rows([instance_row(node) for node in call.snapshot.results()], step["expectRows"])
     if "expectGraph" in step:
         model = engine.load_case_metamodel(case)
         observed = scenario_lane.read_step_graph(
@@ -285,27 +287,11 @@ def grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
         )
 
 
-def _carried_row(cls: type[Entity], row: _Step) -> dict[str, Any]:
-    """``row`` with each Value Object it states as the instance a caller reads, whose
-    absent members answer ``None``."""
-    names = wire_names_of(cls)
-    occurrences = {
-        column: names.py_to_name[py_name]
-        for column, py_name in names.column_to_py.items()
-        if py_name in names.vo_classes
-    }
-    return {
-        column: member_value(cls, occurrences[column], stated) if column in occurrences else stated
-        for column, stated in row.items()
-    }
-
-
 def _grade_target(case: case_format.Case, authored: _Step, call: TracedCall) -> None:
     """Hold the query a set-based verb was given to the target ``authored`` states."""
     document = canonical_document(call.query, MODELS[Path(case.model).stem])
-    assert {"entity": document["target"], "predicate": document["predicate"]} == authored[
-        "target"
-    ], case.case_id
+    target = {"entity": document["target"], "predicate": document["predicate"]}
+    assert same_wire_value(target, authored["target"]), case.case_id
 
 
 def grade_scenario(case_id: str, db: TracedDatabase) -> None:
@@ -401,7 +387,7 @@ def _grade_writes(case: case_format.Case, index: int, step: _Step, calls: list[T
             _grade_target(case, mutation, call)
     if "expectAffectedRows" in step:
         (call,) = calls
-        assert call.result == step["expectAffectedRows"], (case.case_id, index)
+        assert same_wire_value(call.result, step["expectAffectedRows"]), (case.case_id, index)
 
 
 def _verb(mutation: _Step) -> str:
@@ -436,13 +422,9 @@ def grade_edited_copy(source: Entity, copy: Entity, mutate: _Step) -> None:
     """Hold ``copy`` to a distinct value holding what ``mutate`` assigns over what
     ``source`` holds, and to the rows the step states."""
     assert copy is not source
-    cls = type(source)
-    assigned = {
-        name: member_value(cls, name, literal) for name, literal in mutate.get("set", {}).items()
-    }
-    compare_rows([instance_document(copy)], [instance_document(source) | assigned])
+    compare_rows([instance_document(copy)], [instance_document(source) | mutate.get("set", {})])
     if "expectRows" in mutate:
-        compare_rows([instance_row(copy)], [_carried_row(cls, row) for row in mutate["expectRows"]])
+        compare_rows([instance_row(copy)], mutate["expectRows"])
 
 
 def _ending(root: RecordedRoot) -> str:

@@ -18,6 +18,9 @@ _ROOT = Path(__file__).resolve().parents[3]
 _CORE = _ROOT / "core"
 _BINDINGS = _ROOT / "languages"
 _LANGUAGES = [entrypoint.stem for entrypoint in binding_entrypoints(_BINDINGS)]
+_PARTITIONED = [
+    language for language in _LANGUAGES if (_BINDINGS / language / PARTITION_FILE).is_file()
+]
 _SLICE = "slice-snapshot-1"
 _COVERED = {"typed": "exercised", "wire": "already-covered"}
 
@@ -526,12 +529,14 @@ def test_a_case_whose_features_cannot_be_read_is_named(
 
 @pytest.fixture
 def committed(tmp_path: Path) -> Path:
-    """The committed core, under copies of the partition and specification of every binding."""
+    """The committed core, under copies of every binding's specification and partition,
+    which a binding that does not claim the suite commits none of."""
     (tmp_path / "core").symlink_to(_CORE)
     for language in _LANGUAGES:
         source, copy = _BINDINGS / language, tmp_path / "languages" / language
         shutil.copytree(source / "spec", copy / "spec")
-        shutil.copy(source / PARTITION_FILE, copy / PARTITION_FILE)
+        if language in _PARTITIONED:
+            shutil.copy(source / PARTITION_FILE, copy / PARTITION_FILE)
     return tmp_path
 
 
@@ -541,7 +546,7 @@ def test_every_committed_partition_exercises_what_its_suite_owes(
     assert main([str(committed)]) == 0, capsys.readouterr().err
 
 
-@pytest.mark.parametrize("language", _LANGUAGES)
+@pytest.mark.parametrize("language", _PARTITIONED)
 def test_a_binding_whose_typed_runs_are_withdrawn_owes_them(
     language: str, committed: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -557,7 +562,7 @@ def test_a_binding_whose_typed_runs_are_withdrawn_owes_them(
     assert "it owes a run in typed\n" in error
 
 
-@pytest.mark.parametrize("language", _LANGUAGES)
+@pytest.mark.parametrize("language", _PARTITIONED)
 def test_a_binding_without_its_partition_is_refused(
     language: str, committed: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

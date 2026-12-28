@@ -89,6 +89,7 @@ from tests._support.corpus import (
     compare_graph,
     compare_rows,
     compare_stored_data_issues,
+    same_wire_value,
 )
 from tests._support.db_port import ConnectsAsItself, body_outcome
 from tests._support.document_reads import fold_mapping_rows
@@ -821,8 +822,9 @@ def test_every_graph_story_read_projects_like_a_direct_wire_twin(
     # A different predicate or include shape over the same fixture can answer the
     # same rows at the same cost, so each query is compared in canonical form.
     model = MODELS[story.model]
-    assert [canonical_document(query, model) for query in db.queries] == _authored_object_queries(
-        story.case_id
+    assert same_wire_value(
+        [canonical_document(query, model) for query in db.queries],
+        _authored_object_queries(story.case_id),
     )
 
     for captured, (step_index, query, authored) in zip(db.reads, authored_reads, strict=True):
@@ -858,8 +860,9 @@ def test_the_supplemental_read_only_pin_story_refuses_at_the_verb() -> None:
     with pytest.raises(UsageError, match="transaction-time-pin-read-only"):
         graph_stories.a_finite_transaction_time_pinned_view_is_read_only(db)
     case_id = "m-temporal-write-092"
-    assert [canonical_document(query, model) for query in db.queries] == _authored_object_queries(
-        case_id
+    assert same_wire_value(
+        [canonical_document(query, model) for query in db.queries],
+        _authored_object_queries(case_id),
     )
     [(step_index, query, authored)] = _authored_reads(corpus_case(case_id))
     assert len(db.reads) == 1

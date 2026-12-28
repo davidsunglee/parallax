@@ -45,6 +45,7 @@ def _corpus(stem: str) -> Metamodel:
 def _leaf(left: ValueObjectAttributeMetadata, right: ValueObjectAttributeMetadata) -> None:
     assert left.identity == right.identity
     assert left.type == right.type
+    assert left.multiplicity is right.multiplicity
     assert left.nullable == right.nullable
 
 
@@ -64,6 +65,7 @@ def _occurrence(
 def _entity(left: CompiledEntity, right: CompiledEntity) -> None:
     assert left.identity == right.identity
     assert left.declared_container == right.declared_container
+    assert left.declared_layout == right.declared_layout
     assert left.declared_persistence == right.declared_persistence
     assert list(left.declared_attributes) == list(right.declared_attributes)
     assert list(left.declared_relationships) == list(right.declared_relationships)
