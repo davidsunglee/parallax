@@ -1,5 +1,5 @@
-"""The Usage Guide lifecycle story's Provider, which treats a reported Handler
-failure as its own defect."""
+"""The lifecycle story's Provider, which treats a reported Handler failure as its
+own defect."""
 
 from __future__ import annotations
 

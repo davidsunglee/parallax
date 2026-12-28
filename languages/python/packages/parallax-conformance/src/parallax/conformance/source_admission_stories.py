@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -14,7 +13,6 @@ from parallax.snapshot import TxnContext, connect
 __all__ = [
     "ReviewedWriteReport",
     "a_reviewed_value_is_written_under_the_version_its_review_saw",
-    "source_admission_snippet",
 ]
 
 _TARGET_ID = 2
@@ -62,14 +60,3 @@ def a_reviewed_value_is_written_under_the_version_its_review_saw(
 
         refused = db.transact(credit)
         return ReviewedWriteReport(refused, db.find(query).result().balance)
-
-
-def source_admission_snippet() -> str:
-    """The story's own source — the Usage Guide snippet that cannot drift."""
-    return "\n\n\n".join(
-        inspect.getsource(part).rstrip("\n")
-        for part in (
-            ReviewedWriteReport,
-            a_reviewed_value_is_written_under_the_version_its_review_saw,
-        )
-    )

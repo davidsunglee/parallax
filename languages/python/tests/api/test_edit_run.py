@@ -162,7 +162,6 @@ def test_changes_builds_a_native_many_occurrence_assignment() -> None:
     marks = cast("tuple[NoteMark, ...]", authored["marks"])
 
     assert tuple(mark.model_dump() for mark in marks) == ({"kind": "x", "weight": 1},)
-    assert edit_runner.snippet(case) == 'note.edit(marks=(NoteMark(kind="x", weight=1),))'
 
 
 @pytest.mark.parametrize(

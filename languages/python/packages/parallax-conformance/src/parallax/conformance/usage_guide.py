@@ -21,21 +21,16 @@ class GuideError(ValueError):
 
 
 def snippet_sources(
-    examples: Iterable[api_suite.Example] = api_suite.EXAMPLES,
     recipes: Iterable[api_suite.Recipe] = api_suite.RECIPES,
 ) -> dict[str, str]:
-    """Every markable snippet by source ID: examples by corpus-case ID, recipes by recipe ID."""
+    """Every markable snippet by its recipe ID."""
     sources: dict[str, str] = {}
-    keyed = [
-        *((example.case_id, example.snippet) for example in examples),
-        *((recipe.recipe_id, recipe.snippet) for recipe in recipes),
-    ]
-    for source_id, snippet in keyed:
-        if not re.fullmatch(_SOURCE_ID, source_id):
-            raise GuideError(f"snippet source ID cannot be named by a marker: {source_id!r}")
-        if source_id in sources:
-            raise GuideError(f"duplicate snippet source ID: {source_id}")
-        sources[source_id] = snippet.rstrip("\n")
+    for recipe in recipes:
+        if not re.fullmatch(_SOURCE_ID, recipe.recipe_id):
+            raise GuideError(f"snippet source ID cannot be named by a marker: {recipe.recipe_id!r}")
+        if recipe.recipe_id in sources:
+            raise GuideError(f"duplicate snippet source ID: {recipe.recipe_id}")
+        sources[recipe.recipe_id] = recipe.snippet.rstrip("\n")
     return sources
 
 

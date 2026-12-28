@@ -19,10 +19,9 @@ Transaction-Time interval, every Valid-Time slice, and the payload carried
 forward under both storage layouts — through both representations and both
 effective strategies.
 
-Like `test_stale_web_edit.py`, these are standalone Docker-backed proofs rather
-than case-keyed `api_suite.EXAMPLES` entries: each is the developer choreography
-of reads and writes inside one transaction, not a case's own authored
-observation. Each `Database` connects with a
+Like `test_stale_web_edit.py`, these are standalone Docker-backed proofs: each is
+the developer choreography of reads and writes inside one transaction, not a
+case's own authored observation. Each `Database` connects with a
 :class:`~parallax.conformance.scripted_clock.ScriptedClock`, so every
 Transaction-Time instant is known in advance.
 """

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -12,7 +11,6 @@ from parallax.snapshot import ReadOnlyTxnContext, connect
 
 __all__ = [
     "ReadOnlyReport",
-    "read_only_snippet",
     "reads_run_in_one_read_only_transaction_at_a_chosen_isolation",
 ]
 
@@ -67,11 +65,3 @@ def reads_run_in_one_read_only_transaction_at_a_chosen_isolation(
             )
 
         return db.read_only(report, isolation="repeatable_read")
-
-
-def read_only_snippet() -> str:
-    """The story's own source — the Usage Guide snippet that cannot drift."""
-    return "\n\n\n".join(
-        inspect.getsource(part).rstrip("\n")
-        for part in (ReadOnlyReport, reads_run_in_one_read_only_transaction_at_a_chosen_isolation)
-    )

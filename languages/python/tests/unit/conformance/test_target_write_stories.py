@@ -1,8 +1,7 @@
-"""The Usage Guide's target write stories, over a fake port.
+"""The target write stories, over a fake port.
 
-Each story is documentation that runs: its source IS the guide's snippet, and
-`tests/api/test_target_write_stories.py` executes it against real Postgres. This
-is the database-free half — the same call over a scripted port — so a deletion
+`tests/api/test_target_write_stories.py` executes each story against real Postgres.
+This is the database-free half — the same call over a scripted port — so a deletion
 failure other than its precondition that started counting as a refusal fails on
 the first run of the fast suite.
 """

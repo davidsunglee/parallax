@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -15,8 +14,6 @@ __all__ = [
     "ClosingReport",
     "an_unversioned_wallet_is_written_through_a_read_of_the_writing_transaction",
     "reviewed_accounts_are_deleted_under_the_versions_their_review_saw",
-    "reviewed_deletion_snippet",
-    "unversioned_write_snippet",
 ]
 
 
@@ -93,23 +90,3 @@ def an_unversioned_wallet_is_written_through_a_read_of_the_writing_transaction(
 
         db.transact(top_up)
         return db.find(query).result().balance
-
-
-def reviewed_deletion_snippet() -> str:
-    """The reviewed-deletion story's own source — the Usage Guide snippet that
-    cannot drift."""
-    return "\n\n\n".join(
-        inspect.getsource(part).rstrip("\n")
-        for part in (
-            ClosingReport,
-            reviewed_accounts_are_deleted_under_the_versions_their_review_saw,
-        )
-    )
-
-
-def unversioned_write_snippet() -> str:
-    """The unversioned-write story's own source — the Usage Guide snippet that
-    cannot drift."""
-    return inspect.getsource(
-        an_unversioned_wallet_is_written_through_a_read_of_the_writing_transaction
-    ).rstrip("\n")

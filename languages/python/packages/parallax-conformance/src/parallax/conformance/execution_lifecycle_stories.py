@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -26,7 +25,6 @@ __all__ = [
     "JoinedShapeHandler",
     "JoinedShapeProvider",
     "a_joined_unit_of_work_is_observed_inside_the_outer_attempt",
-    "joined_lifecycle_snippet",
 ]
 
 _TARGET_ID = 2
@@ -126,21 +124,4 @@ def a_joined_unit_of_work_is_observed_inside_the_outer_attempt(
         # call was made — activity 2 here — never the outer invocation itself.
         joined_parent_is_the_attempt=handler.joined_parents == [2],
         balance=committed.balance,
-    )
-
-
-def joined_lifecycle_snippet() -> str:
-    """The story's own source — the Usage Guide snippet that cannot drift.
-
-    The Handler, the Provider, and the call are one story: a snippet showing the
-    call alone would document the seam without showing what an application puts
-    behind it.
-    """
-    return "\n\n\n".join(
-        inspect.getsource(part).rstrip("\n")
-        for part in (
-            JoinedShapeHandler,
-            JoinedShapeProvider,
-            a_joined_unit_of_work_is_observed_inside_the_outer_attempt,
-        )
     )

@@ -1,5 +1,5 @@
 """The target write family through the shipped public surface
-(`spec/execution.md`), against a real Postgres: the usage guide's own stories,
+(`spec/execution.md`), against a real Postgres: stories
 in which versions a read-only review saw condition later deletions, and a row
 with no revision is written through a read of the writing transaction.
 """

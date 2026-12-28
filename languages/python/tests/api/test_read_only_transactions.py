@@ -1,5 +1,5 @@
 """Read-only transactions through the shipped public surface (`spec/execution.md`),
-against a real Postgres: the usage guide's own read-only story, and the access
+against a real Postgres: the read-only story, and the access
 mode each entrypoint requests reaching the native transaction — a read-only
 callback runs in a transaction the database itself keeps read-only, and a
 writable one runs read/write even where the session defaults to read-only.

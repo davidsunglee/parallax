@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -21,8 +20,6 @@ __all__ = [
     "ResolvedRetryPolicies",
     "a_root_default_is_overridden_per_call_and_a_join_inherits_the_override",
     "a_tuned_retry_policy_is_inherited_until_a_call_replaces_it_whole",
-    "retry_policy_snippet",
-    "root_options_snippet",
 ]
 
 _TARGET_ID = 2
@@ -133,29 +130,3 @@ def a_tuned_retry_policy_is_inherited_until_a_call_replaces_it_whole(
             )
 
         return db.transact(outer, retry=RetryPolicy(max_retries=1))
-
-
-def root_options_snippet() -> str:
-    """The story's own source — the Usage Guide snippet that cannot drift.
-
-    The record the story answers and the call are one story: a snippet showing
-    the call alone would leave the reader to guess what it returns.
-    """
-    return "\n\n\n".join(
-        inspect.getsource(part).rstrip("\n")
-        for part in (
-            ResolvedOptions,
-            a_root_default_is_overridden_per_call_and_a_join_inherits_the_override,
-        )
-    )
-
-
-def retry_policy_snippet() -> str:
-    """The Retry Policy story's own source, with the record it answers."""
-    return "\n\n\n".join(
-        inspect.getsource(part).rstrip("\n")
-        for part in (
-            ResolvedRetryPolicies,
-            a_tuned_retry_policy_is_inherited_until_a_call_replaces_it_whole,
-        )
-    )

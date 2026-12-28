@@ -1,6 +1,6 @@
 """`TxnOptions` through the shipped public surface (`spec/execution.md`): the connect
 and constructor keywords a root is configured with, the transaction keywords
-that override them, `TxnContext.options`, the usage guide's own root-options
+that override them, `TxnContext.options`, the root-options
 story, and — against a real Postgres — that the level a root resolves is the
 level a transaction runs at even where the database's own configured default is
 stronger, while a standalone read or stream under a configured root opens no

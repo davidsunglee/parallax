@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
@@ -25,9 +24,7 @@ __all__ = [
     "observe",
     "probe",
     "runs",
-    "snippet",
     "source_origin",
-    "title",
 ]
 
 type Editable = Note | NoteTag
@@ -267,44 +264,3 @@ def grade(case: case_format.Case, observation: Observation, dialect_name: str) -
             f"databaseCalls: expected {expected_calls}, observed {observation.database_calls}"
         )
     return tuple(mismatches)
-
-
-def _target_expression(case: case_format.Case) -> str:
-    path = _source(case).get("path")
-    if not isinstance(path, str):
-        return "note"
-    segments = path.split(".")
-    return ".".join(["note", *segments[segments.index("Note") + 1 :]])
-
-
-def snippet(case: case_format.Case) -> str:
-    """Render the one-line idiomatic edit expression stated by the case."""
-    arguments = ", ".join(_argument(name, value) for name, value in changes(case).items())
-    return f"{_target_expression(case)}.edit({arguments})"
-
-
-def _argument(name: str, value: object) -> str:
-    if name == "marks":
-        marks = cast("tuple[NoteMark, ...]", value)
-        elements = ", ".join(
-            f'NoteMark(kind="{mark.kind}", weight={mark.weight!r})' for mark in marks
-        )
-        return f"marks=({elements},)"
-    rendered = json.dumps(value) if isinstance(value, str) else repr(value)
-    return f"{name}={rendered}"
-
-
-def title(case: case_format.Case) -> str:
-    """Render a title from target kind, branch, source origin, and presence witness."""
-    kind = "Value Object" if _source(case).get("path") else "Entity"
-    branch = "changed" if changes(case) else "change-free"
-    origin = str(_source(case)["origin"])
-    then = cast("Mapping[str, object]", case.document["then"])
-    result = cast("Mapping[str, object]", then["result"])
-    members = cast("Mapping[str, object]", result["members"])
-    presence = (
-        " preserving explicit-null weight"
-        if "weight" in members and members["weight"] is None
-        else ""
-    )
-    return f"{kind} {branch} edit from a {origin} source{presence}"

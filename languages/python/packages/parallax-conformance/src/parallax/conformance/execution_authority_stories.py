@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -13,7 +12,6 @@ from parallax.snapshot import TxnContext, connect
 __all__ = [
     "AuthorityPrincipal",
     "ScopedAuthorityShape",
-    "scoped_authority_snippet",
     "scopes_capture_authority_and_share_the_root_lifetime",
 ]
 
@@ -74,16 +72,4 @@ def scopes_capture_authority_and_share_the_root_lifetime[Authorization](
         principal_balance=principal_balance,
         joined_same_transaction=joined_same_transaction,
         options=options,
-    )
-
-
-def scoped_authority_snippet() -> str:
-    """Render the exact public story executed by the API suite."""
-    return "\n\n\n".join(
-        inspect.getsource(part).rstrip("\n")
-        for part in (
-            AuthorityPrincipal,
-            ScopedAuthorityShape,
-            scopes_capture_authority_and_share_the_root_lifetime,
-        )
     )

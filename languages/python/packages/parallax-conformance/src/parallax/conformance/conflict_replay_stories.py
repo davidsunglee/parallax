@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 import threading
 from dataclasses import dataclass
 from decimal import Decimal
@@ -14,7 +13,6 @@ from parallax.snapshot import ScopedDatabase, TxnContext, connect
 __all__ = [
     "CreditReport",
     "a_credit_overtaken_by_another_writer_is_replayed_from_a_fresh_read",
-    "conflict_replay_snippet",
 ]
 
 _TARGET_ID = 2
@@ -67,15 +65,3 @@ def another_writer_sets_the_balance(db: ScopedDatabase, balance: Decimal) -> Non
     writer = threading.Thread(target=db.transact, args=(write,))
     writer.start()
     writer.join()
-
-
-def conflict_replay_snippet() -> str:
-    """The story's own source — the Usage Guide snippet that cannot drift."""
-    return "\n\n\n".join(
-        inspect.getsource(part).rstrip("\n")
-        for part in (
-            CreditReport,
-            a_credit_overtaken_by_another_writer_is_replayed_from_a_fresh_read,
-            another_writer_sets_the_balance,
-        )
-    )

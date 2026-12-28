@@ -1,5 +1,5 @@
 """Current-attempt source admission through the shipped public surface
-(`spec/execution.md`), against a real Postgres: the usage guide's own story, in
+(`spec/execution.md`), against a real Postgres: a story in
 which a value a read-only transaction published licenses no later source write
 and states its version through `amend_if` instead.
 """

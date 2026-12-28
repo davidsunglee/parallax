@@ -1,5 +1,5 @@
 """Recoverable-conflict replay through the shipped public surface
-(`spec/execution.md`), against a real Postgres: the usage guide's own story, in
+(`spec/execution.md`), against a real Postgres: a story in
 which a credit another writer overtook is replayed from a fresh read, and
 writers contending for one row, every one of which commits within the default
 retry bound.

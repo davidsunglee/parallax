@@ -128,7 +128,6 @@ def test_a_case_allocating_ahead_of_its_insert_is_unreachable_in_both_forms() ->
     ] == ["typed", "wire"]
 
 
-def test_example_and_recipe_ids_are_unique() -> None:
-    ids = [example.case_id for example in api_suite.EXAMPLES]
-    ids.extend(recipe.recipe_id for recipe in api_suite.RECIPES)
+def test_recipe_ids_are_unique() -> None:
+    ids = [recipe.recipe_id for recipe in api_suite.RECIPES]
     assert len(set(ids)) == len(ids)

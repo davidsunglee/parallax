@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from parallax.conformance import api_suite, usage_guide
-from parallax.conformance.api_suite import Example, Recipe
+from parallax.conformance.api_suite import Recipe
 from parallax.conformance.usage_guide import GuideError
 
 _SOURCES = {"m-a-001": "first()", "a-recipe": "second()\nthird()"}
@@ -90,34 +90,22 @@ def test_expand_refuses_invalid_markers(text: str, message: str) -> None:
         usage_guide.expand(text, _SOURCES, origin="page.md")
 
 
-def test_snippet_sources_key_examples_by_case_and_recipes_by_recipe_id() -> None:
+def test_snippet_sources_key_each_recipe_by_its_id() -> None:
     sources = usage_guide.snippet_sources(
-        [Example("m-a-001", "t", "first()\n")], [Recipe("a-recipe", "t", "second()\n")]
+        [Recipe("m-a-001", "t", "first()\n"), Recipe("a-recipe", "t", "second()\n")]
     )
 
     assert sources == {"m-a-001": "first()", "a-recipe": "second()"}
 
 
-@pytest.mark.parametrize(
-    ("examples", "recipes"),
-    [
-        pytest.param(
-            [Example("m-a-001", "t", "s"), Example("m-a-001", "u", "s")], [], id="examples"
-        ),
-        pytest.param([], [Recipe("a", "t", "s"), Recipe("a", "u", "s")], id="recipes"),
-        pytest.param([Example("m-a-001", "t", "s")], [Recipe("m-a-001", "t", "s")], id="across"),
-    ],
-)
-def test_snippet_sources_refuse_a_duplicate_id(
-    examples: list[Example], recipes: list[Recipe]
-) -> None:
+def test_snippet_sources_refuse_a_duplicate_id() -> None:
     with pytest.raises(GuideError, match="duplicate snippet source ID"):
-        usage_guide.snippet_sources(examples, recipes)
+        usage_guide.snippet_sources([Recipe("a", "t", "s"), Recipe("a", "u", "s")])
 
 
 def test_snippet_sources_refuse_an_id_no_marker_can_name() -> None:
     with pytest.raises(GuideError, match="cannot be named by a marker"):
-        usage_guide.snippet_sources([], [Recipe("Stream Results", "t", "s")])
+        usage_guide.snippet_sources([Recipe("Stream Results", "t", "s")])
 
 
 def _repo(root: Path, files: dict[str, str]) -> None:
