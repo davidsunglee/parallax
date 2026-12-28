@@ -417,6 +417,9 @@ crates share the version, license, repository and readme that the
 [workspace manifest](../Cargo.toml) states, and an application's tools read them from
 Cargo's metadata.
 
+The packaged crates support PostgreSQL from 18.6 up to, but not including, 19. The
+tests run on 18.6, and nothing checks the version of an application's server.
+
 A release is served by no registry and attaches no `.crate` archive. A tag is an exact
 pin, which is enough while each service chooses its own version. A registry would add
 version ranges, and with them an index to host and a version requirement on every

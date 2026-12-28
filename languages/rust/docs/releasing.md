@@ -22,7 +22,8 @@ In one pull request:
 3. In the [release notes](releases.md), rename `## Unreleased` to the version, as in
    `## 0.2.0`. Write for an application's developer: what changes, and what to do about it.
    Links have to be whole URLs, because GitHub shows the section on a page of its own. Point
-   them at the new tag. HTML is refused.
+   them at the new tag. HTML is refused. Keep each paragraph and each list item on one line,
+   because GitHub shows every line break of a release's notes.
 
 Merge it, and wait until CI has passed on `main`.
 
