@@ -813,7 +813,7 @@ def _member_at(
         if local is None:
             continue
         try:
-            _check_attribute_position(model, candidate, entity, position)
+            _check_narrowed_position(model, candidate, position)
         except UsageError as inapplicable:
             refusal = refusal or inapplicable
             continue
@@ -1115,6 +1115,13 @@ def _check_attribute_position(
             f"{entity.identity.canonical}, the Entity the active position selects from, so no "
             "narrow makes its members addressable here",
         )
+    _check_narrowed_position(model, referenced, scope)
+
+
+def _check_narrowed_position(
+    model: Metamodel, referenced: CompiledEntity, scope: PositionScope
+) -> None:
+    """The positional rule within one inheritance family, where a `narrow` is the remedy."""
     own_effective = effective_set(model, referenced)
     if not scope.effective <= own_effective:
         raise UsageError(
