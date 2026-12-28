@@ -63,17 +63,17 @@ cd languages/rust
 cargo xtask build-release https://github.com/davidsunglee/parallax rust-v<version> "$commit"
 ```
 
-The line with `git ls-remote` has to print the tag, and the last one has to succeed. If one
-does not, go on as when `verify` failed.
+The line with `git ls-remote` has to print the tag, and the last one has to succeed. After a
+failure of the network, repeat these commands: this run has no failed `verify` to run again.
+If the tag is wrong, see below.
 
-**`verify` failed.** The tag is published, and applications may already use it. Read what
-failed:
+**`verify` failed.** Read what failed. After a failure of the network or the runner, run the
+failed jobs again, with `gh run rerun <run-id> --failed`. That repeats `verify` alone. All jobs
+together would be refused, because the tag exists.
 
-- The network or the runner: run the failed jobs again, with
-  `gh run rerun <run-id> --failed`. That repeats `verify` alone. All jobs together would be
-  refused, because the tag exists.
-- The tag is at another commit, or the application does not build: say so in the notes of the
-  GitHub release, fix the cause, and release a new patch version.
+**The tag is wrong.** It is at another commit, or the application does not build from it. The
+tag is published, and applications may already use it. Say so in the notes of the GitHub
+release, fix the cause, and release a new patch version.
 
 Never move or delete a published tag to make a run pass. An application that has the tag in
 its lockfile would then build something else than one that adds it now, or nothing at all.
