@@ -351,16 +351,17 @@ def test_a_wire_edit_hands_its_verb_what_its_step_sets_or_nothing(
     amend = WireTransactionView.amend
 
     def record(tx: WireTransactionView, source: WireEntity, changes: WireChanges) -> None:
-        handed.append(changes)
+        handed.append(dict(changes))
         amend(tx, source, changes)
 
     monkeypatch.setattr(WireTransactionView, "amend", record)
     stated = corpus_case(case_id)
+    assigned = dict(_steps(stated)[1]["set"])
 
     for case in (stated, _without_set(case_id)):
         _grade(case, "wire", _performed(case, "wire", LifecycleObservation()))
 
-    assert handed == [_steps(stated)[1]["set"], {}]
+    assert handed == [assigned, {}]
 
 
 def test_grading_refuses_a_run_of_a_case_that_labels_a_step() -> None:
