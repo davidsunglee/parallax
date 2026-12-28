@@ -235,15 +235,19 @@ def _typed_step(
         return None, Inserted()
     source = cast("Entity", view)
     if isinstance(call, Callable):
-        return None, Accessed(_answers(call, source))
+        return None, Accessed(_answers(call, source, step["path"]))
     copy = source.edit(**call)
     return copy, _mutated(source, copy, surface, lambda tx: tx.amend(copy))
 
 
-def _answers(access: Callable[[Any], object], view: Entity) -> bool:
+def _answers(access: Callable[[Any], object], view: Entity, path: str) -> bool:
+    """Whether ``access`` answers from ``view``, raising a refusal of any other
+    relationship than ``path``."""
     try:
         access(view)
-    except UnloadedRelationshipError:
+    except UnloadedRelationshipError as refusal:
+        if refusal.path != path:
+            raise
         return False
     return True
 
@@ -264,7 +268,7 @@ def _wire_step(
     node = cast("WireEntity", view)
     if step["action"] == "access":
         return None, Accessed(step["path"] in node)
-    if not isinstance(surface, TxnContext):
+    if isinstance(surface, ScopedDatabase):
         raise ValueError(f"{case.case_id}: no Wire call derives an edited copy")
     assigned = step.get("set", {})
     return None, _mutated(node, None, surface, lambda tx: tx.wire.amend(node, assigned))
@@ -279,7 +283,7 @@ def _mutated(
     """What an edit of ``source`` observed. In an attempt ``amend`` hands it to the
     write verb, which refuses it or not; outside one it stays in memory."""
     refused: str | None = None
-    if isinstance(surface, TxnContext):
+    if not isinstance(surface, ScopedDatabase):
         try:
             amend(surface)
         except UsageError as refusal:

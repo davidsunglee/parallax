@@ -41,6 +41,7 @@ from tests.api._scenario_trace import (
     SHARING_SCOPES,
     TracedDatabase,
     grade_edited_copy,
+    grade_requests,
     grade_scenario,
     grade_table_state,
     grade_write_binds,
@@ -220,6 +221,7 @@ def test_a_typed_page_answers_its_cases_window(case: case_format.Case, profile_r
             else read(db)
         )
 
+        grade_requests(case, db)
         assert page.has_next is then["page"]["hasNext"]
         compare_graph(
             {key: [envelope.graph_root(root) for root in page.wire().checked().results()]},
@@ -253,6 +255,7 @@ def test_typed_writes_leave_what_their_case_states(
 
     performed = perform(case, units, db)
 
+    grade_requests(case, db)
     steps = when["scenario"] if "scenario" in when else when["writeSequence"]
     for step, edited in zip(steps, performed, strict=True):
         if step.get("action") == "mutate":

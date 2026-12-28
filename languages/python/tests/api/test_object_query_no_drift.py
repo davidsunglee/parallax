@@ -1,7 +1,6 @@
 """Compare idiomatic queries with their corpus Object Queries.
 
-Rejected queries are compared before validation. The queries a database test runs are
-the ones it runs, from ``parallax.conformance.typed_queries``.
+Rejected queries are compared before validation.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ from parallax.conformance.read_models import (
     Pet,
     WildBoar,
 )
-from parallax.conformance.story_models import ORDERS_MODEL, Order, Position
+from parallax.conformance.story_models import ORDERS_MODEL, Order, OrderItem, Position
 from parallax.conformance.typed_queries import GRAPH_READS, PAGES, READS
 from parallax.conformance.vo_models import (
     Contact,
@@ -64,6 +63,13 @@ BUILDERS: dict[str, ObjectQuery[Any, Any]] = {
     "m-inheritance-158": Concept.where(Concept.all).include(Concept.workbenches.concept),
     "m-inheritance-159": DocumentConcept.where(DocumentConcept.all).include(
         DocumentConcept.workbenches.concept
+    ),
+    # A disjunction as a relationship quantifier's predicate.
+    "m-navigate-026": Order.where(
+        Order.items.any((OrderItem.sku == "A-100") | (OrderItem.sku == "B-200"))
+    ),
+    "m-navigate-027": Order.where(
+        Order.items.none((OrderItem.sku == "A-100") | (OrderItem.sku == "B-200"))
     ),
 }
 

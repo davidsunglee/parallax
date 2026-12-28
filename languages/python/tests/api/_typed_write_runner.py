@@ -200,22 +200,8 @@ class _Performance:
         if "target" in mutation:
             write_where(tx, self._model, mutation, next(self._queries))
             return None
-        source = self._sources[mutation["on"]] if "on" in mutation else self._last_read(mutation)
-        return write_keyed(tx, self._model, mutation, source)
-
-    def _last_read(self, mutation: _Document) -> Entity | None:
-        """What a find of this unit last answered for the row ``mutation`` writes."""
-        cls = served_class(self._model, mutation["entity"])
-        (key_name,) = wire_names_of(cls).pk_py
-        key = _values(cls, mutation["row"]).get(key_name)
-        return next(
-            (
-                root
-                for root in reversed(self._read)
-                if type(root) is cls and getattr(root, key_name) == key
-            ),
-            None,
-        )
+        source = self._sources[mutation["on"]] if "on" in mutation else None
+        return write_keyed(tx, self._model, mutation, source, self._read)
 
 
 def write_where(
@@ -242,11 +228,16 @@ def write_where(
 
 
 def write_keyed(
-    tx: TxnContext, model: DomainModel, mutation: _Document, source: Entity | None = None
+    tx: TxnContext,
+    model: DomainModel,
+    mutation: _Document,
+    source: Entity | None = None,
+    read: Sequence[Entity] = (),
 ) -> Entity | None:
     """Make the one call ``mutation`` states for its row, and answer what an insertion
-    left. A write of a value is handed ``source``, or without one what a read of the
-    row's key answers, at the Valid Time the mutation starts from where it states one."""
+    left. A write of a value is handed ``source``, or without one the last of ``read``
+    that is the row's own object, or without either what a read of the row's key answers,
+    at the Valid Time the mutation starts from where it states one."""
     cls = served_class(model, mutation["entity"])
     values = _values(cls, mutation["row"])
     if _verb(mutation) == "insert":
@@ -256,6 +247,15 @@ def write_keyed(
     if {"ifVersion", "ifTxStart"} & mutation.keys():
         _write_target(tx, cls, mutation, key, values)
     else:
+        if source is None:
+            source = next(
+                (
+                    value
+                    for value in reversed(read)
+                    if type(value) is cls and getattr(value, key_name) == key
+                ),
+                None,
+            )
         if source is None:
             query = cls.where(getattr(cls, key_name) == key)
             if "validFrom" in mutation:

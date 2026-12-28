@@ -54,37 +54,9 @@ def _case_model_stem(case_id: str) -> str:
     return model_ref.removeprefix("models/").removesuffix(".yaml")
 
 
-# The Contact/Shipment value-object write-input rejects, and the Wallet
-# replacement omitting a required member, that the corpus grades over a raw
-# document. The class grammar carries
-# nullability on the annotation alone, so a declared-non-nullable member is a
-# required Python field and the same defect is refused one step earlier, at
-# construction — the representation-specific rejection the declarations binding sanctions for a
-# shape only one grammar can spell. Each entry names the member the corpus case
-# omits, so the two stay pinned to the same defect.
-#
-# Both halves of that sentence are graded, because they discharge DIFFERENT
-# obligations and a regression in either must fail:
-#
-#   `test_the_class_grammar_refuses_the_corpus_incomplete_document` discharges
-#   `declarations.md` "grammar-level failures stay representation-specific — the
-#   descriptor rejects through its ingestion phases, Python through class
-#   creation — so a shape only one grammar can spell, or can reject before the
-#   shared seam, carries no equivalence obligation": it pins WHERE the Python
-#   representation refuses (class creation) and that the refusal names the very
-#   member the corpus omits, which is the only reason this file may stop short
-#   of driving `tx.insert` or `tx.replace_where` for these six.
-#
-#   `test_the_declared_structure_classifies_the_corpus_rule` discharges
-#   m-case-format.md "Rejected cases": "The harness (and every language
-#   implementation) resolves the input against the queried entity's DECLARED
-#   value-object structure and asserts the refusal happens pre-SQL with EXACTLY
-#   the named rule; a run that accepts the input, or rejects it with a different
-#   rule, fails." Reaching that seam needs a raw document, which is what the
-#   corpus's own `when.write` is — so the case's document is walked against the
-#   declared structure the ENTITY CLASSES compose (never the corpus descriptor,
-#   whose own walk `tests/compatibility/test_rejected_sweep.py` already grades),
-#   and the classified rule is compared to `then.rejectedRule` exactly.
+# Construction rejects a document missing a required member, so no such value reaches
+# the rule that classifies the case's raw document. Each entry names the member its
+# case omits.
 INCOMPLETE_DOCUMENT_BUILDERS: dict[str, tuple[str, Callable[[], object]]] = {
     "m-value-object-039": (
         "street",
@@ -141,8 +113,6 @@ def test_the_declared_structure_classifies_the_corpus_rule(case_id: str) -> None
 
 
 def test_a_complete_document_still_constructs() -> None:
-    # The counterpart of the refusals above: every required member supplied is
-    # accepted, so the rejections are about absence and nothing else.
     assert (
         Shipment(
             id=5, name="Express", destination=Destination(street="1 Main St", city="Oslo")
@@ -151,11 +121,6 @@ def test_a_complete_document_still_constructs() -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
-# Refused writes, through the shipped adapter: each public verb refuses the      #
-# input the corpus's own rejected lane grades with the case's own rule, and no   #
-# statement of its own reaches the database.                                    #
-# --------------------------------------------------------------------------- #
 REFUSED_TARGETS: dict[str, ObjectQuery[Any, Any]] = {
     "m-predicate-write-047": Account.where(Account.balance < Decimal("200.00")),
     "m-predicate-write-048": Balance.where(Balance.acct_num == "A-1"),

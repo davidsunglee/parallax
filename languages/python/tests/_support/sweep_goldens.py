@@ -58,10 +58,11 @@ def read_golden_statements(
     case: case_format.Case, dialect: str = "postgres"
 ) -> list[tuple[str, list[object]]]:
     statements = cast("list[dict[str, Any]]", case_document(case)["then"]["statements"])
-    return [_statement(entry, dialect) for entry in statements]
+    return [golden_statement(entry, dialect) for entry in statements]
 
 
-def _statement(entry: dict[str, Any], dialect: str) -> tuple[str, list[object]]:
+def golden_statement(entry: dict[str, Any], dialect: str = "postgres") -> tuple[str, list[object]]:
+    """One statement entry's canonical SQL and binds for ``dialect``."""
     sql = entry["sql"]
     text = cast("dict[str, str]", sql)[dialect] if isinstance(sql, dict) else sql
     return text, entry_binds(entry, dialect)
@@ -77,7 +78,7 @@ def write_golden_statements(case: case_format.Case) -> list[tuple[str, list[obje
     all when it emits no SQL (a snapshot-read `mutate`'s in-memory-only change);
     it contributes an empty group rather than a missing-key error.
     """
-    return [_statement(entry, "postgres") for _, entry in _write_golden_entries(case)]
+    return [golden_statement(entry) for _, entry in _write_golden_entries(case)]
 
 
 def _write_golden_entries(case: case_format.Case) -> list[tuple[str, dict[str, Any]]]:

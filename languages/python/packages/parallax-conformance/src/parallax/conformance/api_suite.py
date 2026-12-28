@@ -1399,7 +1399,10 @@ _INSTANCE_TESTS: Final[Mapping[str, str]] = {
 # The scenarios whose steps act on published nodes, by the test that performs each.
 _SNAPSHOT_SCENARIOS: Final[Mapping[str, str]] = {
     "m-snapshot-read-017": "test_a_write_keeps_a_loaded_to_one_view",
+    "m-snapshot-read-018": "test_a_write_keeps_a_loaded_empty_relationship_view",
+    "m-snapshot-read-020": "test_a_delete_keeps_a_loaded_relationship_view",
     "m-snapshot-read-022": "test_an_edit_chain_keeps_a_loaded_relationship_view",
+    "m-snapshot-read-023": "test_a_write_keeps_a_loaded_value_object_document",
     "m-snapshot-read-025": "test_a_rectangle_split_keeps_a_loaded_relationship_view",
     "m-snapshot-read-026": "test_a_multi_hop_access_drops_its_null_branches",
     "m-unit-work-029": "test_a_grouped_read_observes_its_own_relationship_writes",

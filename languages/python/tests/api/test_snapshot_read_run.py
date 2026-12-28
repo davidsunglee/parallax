@@ -33,6 +33,14 @@ from parallax.conformance.read_models import Animal, Cat, DepositRate, Dog
 from parallax.conformance.scripted_clock import ScriptedClock
 from parallax.conformance.story_models import Account, Order, OrderItem, OrderStatus
 from parallax.conformance.typed_queries import GRAPH_READS
+from parallax.conformance.vo_models import (
+    Customer,
+    CustomerAddress,
+    CustomerGeo,
+    CustomerPhone,
+    CustomerPoint,
+    Location,
+)
 from parallax.core import LATEST, TX_TIME, Edge, Entity, Pin, ServingModel
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.execution import prepare_model
@@ -137,6 +145,38 @@ def test_a_write_keeps_a_loaded_to_one_view(profile_run: Any) -> None:
     assert db.find(Order.where(Order.id == 1)).result().name == "Rewritten"
 
 
+@exercises("m-snapshot-read-018")
+def test_a_write_keeps_a_loaded_empty_relationship_view(profile_run: Any) -> None:
+    case_id = "m-snapshot-read-018"
+    db = _database(case_id, profile_run)
+    query = Order.where(Order.id == 3).include(Order.items)
+    order = db.find(query).result()
+
+    db.transact(lambda tx: tx.insert(OrderItem(id=31, order_id=3, sku="C-300", quantity=7)))
+
+    assert is_view_loaded(order, Order.items) is True
+    _assert_surviving_view(case_id, "OrderItem", order.items, ())
+    grade_scenario(case_id, db)
+    grade_write_binds(case_id, db.observation)
+    assert [item.id for item in db.find(query).result().items] == [31]
+
+
+@exercises("m-snapshot-read-020")
+def test_a_delete_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
+    case_id = "m-snapshot-read-020"
+    db = _database(case_id, profile_run)
+    order = db.find(Order.where(Order.id == 1).include(Order.items)).result()
+    loaded = order.items
+
+    db.transact(lambda tx: tx.delete(tx.find(OrderItem.where(OrderItem.id == 11)).result()))
+
+    _assert_surviving_view(case_id, "OrderItem", order.items, loaded)
+    assert [item.id for item in order.items] == [12, 11]
+    db.find(OrderItem.where(OrderItem.order_id == 1))
+    grade_scenario(case_id, db)
+    grade_write_binds(case_id, db.observation)
+
+
 @exercises("m-snapshot-read-022")
 def test_an_edit_chain_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
     case_id = "m-snapshot-read-022"
@@ -150,6 +190,35 @@ def test_an_edit_chain_keeps_a_loaded_relationship_view(profile_run: Any) -> Non
     for copy in (renamed, restated):
         _assert_surviving_view(case_id, "OrderItem", copy.items, order.items)
     grade_scenario(case_id, db)
+
+
+@exercises("m-snapshot-read-023")
+def test_a_write_keeps_a_loaded_value_object_document(profile_run: Any) -> None:
+    case_id = "m-snapshot-read-023"
+    db = _database(case_id, profile_run)
+    location = db.find(Location.where(Location.id == 100).include(Location.customer)).result()
+    loaded = location.customer
+    rewritten = CustomerAddress(
+        street="1 Park Ave",
+        city="Bergen",
+        geo=CustomerGeo(country="NO", elevation=10.5, point=CustomerPoint(lat=59.9, lon=10.7)),
+        phones=(
+            CustomerPhone(type="work", number="555-9999"),
+            CustomerPhone(type="home", number="555-1234"),
+        ),
+    )
+
+    def rewrite(tx: TxnContext) -> None:
+        observed = tx.find(Customer.where(Customer.id == 1)).result()
+        tx.amend(observed.edit(address=rewritten))
+
+    db.transact(rewrite)
+
+    assert location.customer is not None and loaded is not None
+    _assert_surviving_view(case_id, "Customer", [location.customer], [loaded])
+    db.find(Customer.where(Customer.id == 1))
+    grade_scenario(case_id, db)
+    grade_write_binds(case_id, db.observation)
 
 
 @exercises("m-snapshot-read-025")

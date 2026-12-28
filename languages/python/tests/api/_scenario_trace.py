@@ -41,6 +41,7 @@ from parallax.snapshot import (
     TxnContext,
     WireEntity,
 )
+from tests._support.bind_positions import assert_document_nulls
 from tests._support.bindings import TEST_BINDING, bound_model
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import (
@@ -56,7 +57,7 @@ from tests._support.corpus import (
 )
 from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
-from tests._support.sweep_goldens import entry_binds
+from tests._support.sweep_goldens import golden_statement
 
 __all__ = [
     "SHARING_SCOPES",
@@ -64,7 +65,7 @@ __all__ = [
     "TracedUnit",
     "grade_edited_copy",
     "grade_executions",
-    "grade_find",
+    "grade_requests",
     "grade_scenario",
     "grade_stored_inserts",
     "grade_table_state",
@@ -162,11 +163,6 @@ class TracedDatabase(ScopedDatabase):
         object.__setattr__(self, "observation", observation)
         object.__setattr__(self, "entries", [])
 
-    @property
-    def database_calls(self) -> list[int]:
-        """What each ``find`` and ``transact`` cost, in call order."""
-        return [entry.cost for entry in self.entries]
-
     def _traced(self, calls: list[Any], verb: str, run: Callable[..., Any]) -> Callable[..., Any]:
         def traced(*arguments: Any, **keywords: Any) -> Any:
             call = TracedCall(verb, arguments)
@@ -256,7 +252,7 @@ def grade_table_state(case: case_format.Case, served: DomainModel, profile_run: 
             compare_rows([dict(row) for row in stored[qualifier][table]], rows)
 
 
-def grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
+def _grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
     """Hold ``call`` to the case's find step at ``index``: the query it was given,
     and the rows and graph it answered."""
     step = cast("_Step", case_document(case)["when"]["scenario"][index])
@@ -285,6 +281,15 @@ def grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
             step["expectGraph"],
             CollectionKinds(model),
         )
+
+
+def grade_requests(case: case_format.Case, db: TracedDatabase) -> None:
+    """Hold every transaction ``db`` ran to the concurrency ``case`` asks for, or to none
+    where it asks for none."""
+    requested = case_format.transaction_keywords(case).get("concurrency", OMITTED)
+    for entry in db.entries:
+        if isinstance(entry, TracedUnit):
+            assert entry.concurrency == requested, case.case_id
 
 
 def _grade_target(case: case_format.Case, authored: _Step, call: TracedCall) -> None:
@@ -321,7 +326,7 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
             entry = next(entries, None)
             if "objectQuery" in step:
                 assert isinstance(entry, TracedCall), where
-                grade_find(case, index, entry)
+                _grade_find(case, index, entry)
             else:
                 assert isinstance(entry, TracedUnit), where
                 assert entry.outcome == ("rolledBack" if step.get("rollback") else "committed"), (
@@ -342,7 +347,7 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
         calls, remaining[:] = remaining[:taken], remaining[taken:]
         if "objectQuery" in step:
             assert calls, where
-            grade_find(case, index, calls[0])
+            _grade_find(case, index, calls[0])
         else:
             _grade_writes(case, index, step, calls)
         cost = sum(call.cost for call in calls)
@@ -477,13 +482,16 @@ def grade_write_binds(case_id: str, observation: LifecycleObservation) -> None:
     public API owes is that it writes the case's values in the case's order. A
     read-back cannot always see that: a member the case never assigns, a different
     inserted value, or a close at another instant can leave every row it re-reads
-    unchanged.
+    unchanged, and it answers alike for a Value Object stored as SQL NULL and as a
+    JSON null.
     """
-    expected = [entry_binds(statement) for statement in _write_statements(case_id)]
+    model = engine.load_case_metamodel(corpus_case(case_id))
+    expected = [golden_statement(statement) for statement in _write_statements(case_id)]
     observed = [call.statement.binds for call in observation.write_unit_calls]
     assert len(observed) == len(expected), (case_id, observed)
-    for emitted, golden in zip(observed, expected, strict=True):
+    for emitted, (sql, golden) in zip(observed, expected, strict=True):
         compare_binds(emitted, golden)
+        assert_document_nulls(model, sql, emitted, golden)
 
 
 def _write_statements(case_id: str) -> list[dict[str, Any]]:

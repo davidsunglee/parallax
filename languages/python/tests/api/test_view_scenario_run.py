@@ -15,34 +15,35 @@ from typing import Any, Final, cast
 
 import pytest
 
-from parallax.conformance import case_format, engine
+from parallax.conformance import case_format
 from parallax.conformance import view_scenario_runner as runner
-from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.forms import FORMS, Form
-from parallax.core import Entity, ObjectQuery
+from parallax.conformance.story_models import Order
+from parallax.core import Entity, ObjectQuery, UnloadedRelationshipError
 from parallax.core._execution import _keyed_writes
 from parallax.core.internal.base import INFINITY, UsageError
 from parallax.core.internal.db_port import MappingRow
-from parallax.snapshot import WireChanges, WireEntity, WireTransactionView, connect
+from parallax.snapshot import WireChanges, WireEntity, WireTransactionView
 from tests._support.api_trials import require_complete, trials
-from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import (
     case_document,
-    case_fixtures,
     compare_rows,
     instance_row,
     same_wire_value,
 )
 from tests._support.db_port import Read, ScriptedAdapter, Transact
 from tests._support.query_probes import canonical_document
-from tests._support.root_ownership import own_root
 from tests.api._scenario_trace import (
+    TracedDatabase,
+    TracedUnit,
     grade_edited_copy,
     grade_executions,
+    grade_requests,
     grade_stored_inserts,
     grade_write_binds,
+    reset_for,
     wire_rows,
 )
 
@@ -123,6 +124,32 @@ def _grade_edited(
     grade_edited_copy(observation.source, observation.copy, step)
 
 
+def _grade_handed(case: case_format.Case, db: TracedDatabase, walked: _Walked) -> None:
+    """Hold each Typed amend ``db`` ran to the very copy derived from a view read under
+    a ``temporal`` pin, which is the only one a write verb judges."""
+    steps = _steps(case)
+    derived = [
+        observation.copy
+        for step, (observation, _) in zip(steps, walked, strict=True)
+        if isinstance(observation, runner.Edited)
+        and "temporal" in cast("_Step", steps[step["on"]]).get("objectQuery", {})
+    ]
+    handed = [
+        call.arguments[0]
+        for entry in db.entries
+        if isinstance(entry, TracedUnit)
+        for call in entry.calls
+        if call.verb == "amend"
+    ]
+    assert len(handed) == len(derived), (case.case_id, handed)
+    for amended, copy in zip(handed, derived, strict=True):
+        assert amended is copy, case.case_id
+
+
+def _performed(case: case_format.Case, db: TracedDatabase, form: Form) -> _Walked:
+    return runner.perform(case, db, form, lambda: db.observation.database_calls)
+
+
 @pytest.mark.parametrize(
     ("case", "form"),
     trials(
@@ -134,25 +161,17 @@ def _grade_edited(
 def test_a_scenario_over_published_views_runs_whole(
     case: case_format.Case, form: Form, profile_run: Any
 ) -> None:
-    profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
-    observed = LifecycleObservation()
-    db = own_root(
-        connect(
-            profile_run.port,
-            MODELS[Path(case.model).stem],
-            lifecycle_provider=observed.provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
+    db = TracedDatabase(profile_run.port, reset_for(case, profile_run))
 
-    walked = runner.perform(case, db, form, lambda: observed.database_calls)
+    walked = _performed(case, db, form)
 
-    assert observed.database_calls == case_format.database_calls(
-        case, profile_run.port.dialect.name
-    )
-    grade_executions(case, observed)
-    grade_write_binds(case.case_id, observed)
+    assert db.observation.database_calls == case_format.database_calls(case, db.dialect_name)
+    grade_requests(case, db)
+    grade_executions(case, db.observation)
+    grade_write_binds(case.case_id, db.observation)
     _grade(case, form, walked)
+    if form == "typed":
+        _grade_handed(case, db, walked)
     grade_stored_inserts(case, db)
 
 
@@ -205,22 +224,16 @@ _ROWS: Final[Mapping[str, MappingRow]] = {
 def _scripted(case_id: str, form: Form, **stored: object) -> _Walked:
     """What ``case_id`` observes over a script answering its one read with the row the
     case states, but for ``stored``."""
-    return _performed(corpus_case(case_id), form, LifecycleObservation(), **stored)
+    case = corpus_case(case_id)
+    return _performed(case, _scripted_database(case, **stored), form)
 
 
-def _performed(
-    case: case_format.Case, form: Form, observed: LifecycleObservation, **stored: object
-) -> _Walked:
+def _scripted_database(case: case_format.Case, **stored: object) -> TracedDatabase:
     read = Read(rows=[{**_ROWS[case.case_id], **stored}])
-    db = own_root(
-        connect(
-            ScriptedAdapter(read if case.case_id == _ACCESSED else Transact(read)),
-            MODELS[Path(case.model).stem],
-            lifecycle_provider=observed.provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
-    return runner.perform(case, db, form, lambda: observed.database_calls)
+    return TracedDatabase(
+        ScriptedAdapter(read if case.case_id == _ACCESSED else Transact(read)),
+        MODELS[Path(case.model).stem],
+    )
 
 
 _SCRIPTED: Final = [
@@ -303,6 +316,32 @@ def test_grading_refuses_a_mutation_that_derived_no_copy_or_another_value() -> N
             _grade(corpus_case(_EDITED), "typed", [found, (otherwise, calls)])
 
 
+def test_grading_refuses_an_amend_of_any_value_but_the_derived_copy() -> None:
+    case = corpus_case(_EDITED)
+    db = _scripted_database(case)
+    found, (edited, calls) = _performed(case, db, "typed")
+    _grade_handed(case, db, [found, (edited, calls)])
+    assert isinstance(edited, runner.Edited) and edited.copy is not None
+
+    for copy in (edited.source, edited.copy.edit()):
+        otherwise = dataclasses.replace(edited, copy=copy)
+        with pytest.raises(AssertionError):
+            _grade_handed(case, db, [found, (otherwise, calls)])
+
+
+def test_an_access_refused_at_another_relationship_is_not_the_one_its_step_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def access(order: Order) -> object:
+        return order.items
+
+    find = runner.TYPED_CALLS[_ACCESSED][0]
+    monkeypatch.setattr(runner, "TYPED_CALLS", {_ACCESSED: (find, access)})
+
+    with pytest.raises(UnloadedRelationshipError):
+        _scripted(_ACCESSED, "typed")
+
+
 def _with_edits(case_id: str, *edits: dict[str, Any]) -> case_format.Case:
     """``case_id`` with ``edits`` in place of the steps after its read."""
     case = corpus_case(case_id)
@@ -346,10 +385,10 @@ def test_a_typed_edit_that_states_no_set_assigns_nothing(
     case = _without_set(case_id)
     _call(case_id, monkeypatch, {"value": Decimal("250.00")})
     with pytest.raises(AssertionError):
-        _grade(case, "typed", _performed(case, "typed", LifecycleObservation()))
+        _grade(case, "typed", _performed(case, _scripted_database(case), "typed"))
     _call(case_id, monkeypatch, {})
 
-    _grade(case, "typed", _performed(case, "typed", LifecycleObservation()))
+    _grade(case, "typed", _performed(case, _scripted_database(case), "typed"))
 
 
 @pytest.mark.parametrize("case_id", [_EDITED, _REFUSED["wire"]], ids=["accepted", "refused"])
@@ -368,23 +407,23 @@ def test_a_wire_edit_hands_its_verb_what_its_step_sets_or_nothing(
     assigned = dict(_steps(stated)[1]["set"])
 
     for case in (stated, _without_set(case_id)):
-        _grade(case, "wire", _performed(case, "wire", LifecycleObservation()))
+        _grade(case, "wire", _performed(case, _scripted_database(case), "wire"))
 
     assert handed == [assigned, {}]
 
 
 def test_grading_refuses_a_run_of_a_case_that_labels_a_step() -> None:
     case = corpus_case(_EDITED)
-    observed = LifecycleObservation()
-    _performed(case, "typed", observed)
-    grade_executions(case, observed)
+    db = _scripted_database(case)
+    _performed(case, db, "typed")
+    grade_executions(case, db.observation)
     document = case_document(case)
     read, edit = document["when"]["scenario"]
     labelled = {**document["when"], "scenario": [{**read, "uow": "a"}, edit]}
 
     with pytest.raises(AssertionError, match="a step carries a uow"):
         grade_executions(
-            dataclasses.replace(case, document={**document, "when": labelled}), observed
+            dataclasses.replace(case, document={**document, "when": labelled}), db.observation
         )
 
 
@@ -396,12 +435,12 @@ def test_grading_takes_an_edit_of_a_refused_copy_that_stayed_in_memory(
     further = {"action": "mutate", "on": 1, "set": {"value": "251.00"}, "databaseCalls": 0}
     case = _with_edits(case_id, edit, further)
     _call(case_id, monkeypatch, {"value": Decimal("999.00")}, {"value": Decimal("251.00")})
-    observed = LifecycleObservation()
+    db = _scripted_database(case)
 
-    walked = _performed(case, "typed", observed)
+    walked = _performed(case, db, "typed")
 
     _grade(case, "typed", walked)
-    grade_executions(case, observed)
+    grade_executions(case, db.observation)
     refusing = _with_edits(case_id, edit, {**further, "expectError": edit["expectError"]})
     with pytest.raises(AssertionError):
         _grade(refusing, "typed", walked)

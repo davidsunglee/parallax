@@ -781,12 +781,12 @@ m-snapshot-read-014: {typed: already-covered, wire: already-covered}
 m-snapshot-read-015: {typed: exercised, wire: {unreachable: wire-values-are-not-edited}}
 m-snapshot-read-016: {typed: already-covered, wire: already-covered}
 m-snapshot-read-017: {typed: exercised, wire: already-covered}
-m-snapshot-read-018: {typed: already-covered, wire: already-covered}
+m-snapshot-read-018: {typed: exercised, wire: already-covered}
 m-snapshot-read-019: {typed: exercised, wire: exercised}
-m-snapshot-read-020: {typed: already-covered, wire: already-covered}
+m-snapshot-read-020: {typed: exercised, wire: already-covered}
 m-snapshot-read-021: {typed: already-covered, wire: already-covered}
 m-snapshot-read-022: {typed: exercised, wire: already-covered}
-m-snapshot-read-023: {typed: already-covered, wire: already-covered}
+m-snapshot-read-023: {typed: exercised, wire: already-covered}
 m-snapshot-read-024: {typed: already-covered, wire: already-covered}
 m-snapshot-read-025: {typed: exercised, wire: already-covered}
 m-snapshot-read-026: {typed: exercised, wire: already-covered}
