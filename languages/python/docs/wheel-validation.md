@@ -3,17 +3,31 @@
 The reusable [wheel workflow](../../../.github/workflows/wheels.yml) builds the
 current [declared native targets](../tools/wheel_targets.json) for the Python minors
 selected from workspace metadata by `interpreter_matrix.supported_minors`.
-The ordinary CI workflow calls it for relevant pull requests and main pushes;
-[wheel relevance](../tools/wheel_relevance.py) owns the exact input paths.
-It covers build metadata, Python and psycopg constraints and lockfiles, native
+The ordinary CI workflow calls it for relevant pull requests and main pushes, and
+leaves out the targets marked `"ordinary-ci": false`, because GitHub often has no
+runner for them; [wheel relevance](../tools/wheel_relevance.py) owns the exact input
+paths. It covers build metadata, Python and psycopg constraints and lockfiles, native
 loader sources and conversion/loading dependencies, wheel validation tests and
 tooling, and their workflows. Unrelated Python source changes do not run it.
 An unknown comparison base runs the matrix. The
-[refresh workflow](../../../.github/workflows/wheel-refresh.yml) calls the same
-path weekly and on demand. Each run resolves the newest stable PostgreSQL 18.x
-from PostgreSQL's release feed, checks the required floor, and verifies the exact
-server version. Driver installation resolves the newest psycopg allowed by the
-candidate wheel's dependency metadata.
+[refresh workflow](../../../.github/workflows/wheel-refresh.yml) builds every
+current target weekly and on demand, and a release does the same. Each run resolves
+the newest stable PostgreSQL 18.x from PostgreSQL's release feed, checks the required
+floor, and verifies the exact server version. Driver installation resolves the newest
+psycopg allowed by the candidate wheel's dependency metadata.
+
+A change that breaks only a marked target passes ordinary CI and fails at the next
+refresh. To test such a change before it merges, push its branch and dispatch the
+refresh on it:
+
+```bash
+gh workflow run wheel-refresh.yml --ref BRANCH
+```
+
+When GitHub gives a job no runner, it cancels the job before its first step. The
+[retry workflow](../../../.github/workflows/wheel-refresh-retry.yml) runs the failed
+jobs of a refresh again if nothing else went wrong in it, up to three attempts in
+all. It leaves every other failure, and every other workflow, alone.
 
 ## Build and validation
 
@@ -79,7 +93,13 @@ bytes need validation again. Artifacts expire under the workflow's retention
 settings; a release owner must retain the validated set as release evidence.
 Per-target artifacts retain available build, database, installation and test
 logs, JUnit, and test timing streams on both success and failure. The aggregate
-verdict fails if any current target or driver proof is absent or unsuccessful.
+verdict fails if a target its caller selected, or a driver proof of one, is absent
+or unsuccessful.
+
+When only the failed jobs of a run are run again, the others keep their cells from
+the attempt that made them. The verdict takes each cell from the newest attempt that
+made one, and requires that its job has not run again since. A release accepts only
+cells of one attempt: after a failed wheel job, run all jobs of the release again.
 
 ## Timings
 

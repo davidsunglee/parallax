@@ -16,7 +16,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Literal
 
 from interpreter_matrix import supported_minors
 from wheel_postgres import provision
@@ -26,17 +26,24 @@ REPO = PY_ROOT.parents[1]
 TARGETS = Path(__file__).with_name("wheel_targets.json")
 PYTHONS = supported_minors()
 CIBUILDWHEEL = "4.3.5"
+SELECTIONS = ("all", "ordinary-ci")
+type Selection = Literal["all", "ordinary-ci"]
+type Target = dict[str, Any]
 
 
-def targets(declaration: Path = TARGETS) -> list[dict[str, str]]:
-    return [target for target in json.loads(declaration.read_text()) if "retired" not in target]
+def targets(declaration: Path = TARGETS, selection: Selection = "all") -> list[Target]:
+    return [
+        target
+        for target in json.loads(declaration.read_text())
+        if "retired" not in target and (selection == "all" or target.get("ordinary-ci", True))
+    ]
 
 
 def _minor(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split(".")[:2])
 
 
-def _cells(selected: list[dict[str, str]]) -> list[dict[str, str]]:
+def _cells(selected: list[Target]) -> list[Target]:
     metadata = tomllib.loads((PY_ROOT / "packages/parallax-postgres/pyproject.toml").read_text())
     # The declared floor and the selected CPython minors must move together.
     floor = metadata["project"]["requires-python"]
@@ -45,13 +52,13 @@ def _cells(selected: list[dict[str, str]]) -> list[dict[str, str]]:
     return [{**target, "python": minor} for target in selected for minor in PYTHONS]
 
 
-def matrix() -> list[dict[str, str]]:
-    return _cells(targets())
+def matrix(selection: Selection = "all") -> list[Target]:
+    return _cells(targets(selection=selection))
 
 
-def release_matrix(version: str) -> list[dict[str, str]]:
+def release_matrix(version: str) -> list[Target]:
     """The cells a release must have validated, including targets retired after its minor."""
-    declared: list[dict[str, str]] = json.loads(TARGETS.read_text())
+    declared: list[Target] = json.loads(TARGETS.read_text())
     return _cells(
         [
             target
@@ -95,7 +102,7 @@ def _run(command: list[str], log: Path, env: dict[str, str] | None = None) -> No
         subprocess.run(command, cwd=REPO, env=env, stdout=output, stderr=output, check=True)
 
 
-def _native(target: dict[str, str], python: str) -> None:
+def _native(target: Target, python: str) -> None:
     expected_platform = {"linux": "Linux", "macos": "Darwin", "windows": "Windows"}
     if platform.system() != expected_platform[target["platform"]]:
         raise ValueError(f"wrong platform: {platform.system()}")
@@ -146,7 +153,7 @@ def _companions(output: Path, env: dict[str, str]) -> None:
         )
 
 
-def _build(target: dict[str, str], python: str, output: Path, env: dict[str, str]) -> None:
+def _build(target: Target, python: str, output: Path, env: dict[str, str]) -> None:
     identifier = f"cp{python.replace('.', '')}-{target['build']}"
     build_env = {
         **env,
@@ -175,7 +182,7 @@ def _build(target: dict[str, str], python: str, output: Path, env: dict[str, str
 
 
 def _linux_container(
-    target: dict[str, str],
+    target: Target,
     output: Path,
     env: dict[str, str],
     postgres_version: str,
@@ -233,7 +240,7 @@ def _linux_container(
 
 
 def _validate(
-    target: dict[str, str],
+    target: Target,
     python: str,
     output: Path,
     env: dict[str, str],
@@ -375,6 +382,7 @@ def build(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--matrix", action="store_true")
+    parser.add_argument("--selection", choices=SELECTIONS, default="all")
     parser.add_argument("--newest-postgres", action="store_true")
     parser.add_argument("--prepare-companions", type=Path)
     parser.add_argument("--companions", type=Path)
@@ -385,7 +393,7 @@ def main() -> None:
     parser.add_argument("--postgres-version")
     args = parser.parse_args()
     if args.matrix:
-        print(json.dumps({"include": matrix()}))
+        print(json.dumps({"include": matrix(args.selection)}))
     elif args.newest_postgres:
         print(newest_postgres())
     elif args.prepare_companions:

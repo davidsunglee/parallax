@@ -301,6 +301,25 @@ def test_the_current_matrix_cannot_freeze_a_release_of_an_older_minor(
     assert not (tmp_path / "bundle").exists()
 
 
+def test_the_reduced_matrix_of_ordinary_ci_cannot_freeze_a_release(tmp_path: Path) -> None:
+    reduced = matrix("ordinary-ci")
+    assert len(reduced) < len(release_matrix("0.2.0"))
+    handoff = _write_handoff(tmp_path / "reduced", "0.2.0", reduced)
+
+    with pytest.raises(ValueError, match="complete successful native wheel validation"):
+        release.freeze(handoff, tmp_path / "bundle")
+
+
+def test_a_release_refuses_a_cell_carried_over_from_an_earlier_attempt(
+    handoff: Path, tmp_path: Path
+) -> None:
+    _change(
+        handoff / "manifest.json", lambda document: document["targets"][0].update(run_attempt="1")
+    )
+    with pytest.raises(ValueError, match="mixed validation run_attempt"):
+        release.freeze(handoff, tmp_path / "bundle")
+
+
 _INVALID_EVIDENCE: list[Callable[[Document], Any]] = [
     lambda document: document["targets"].pop(),
     lambda document: document["targets"][0].update(source_sha="b" * 40),

@@ -53,6 +53,9 @@ def test_wheel_inputs_require_the_complete_matrix(path: str) -> None:
         "languages/python/tests/_support/planner_probes.py",
         "languages/python/tests/_support/tpcs_inverse_models.py",
         "languages/python/tests/_support/aws_run.py",
+        ".github/workflows/wheel-refresh-retry.yml",
+        "languages/python/tools/retry_wheel_refresh.py",
+        "languages/python/tests/unit/tools/test_retry_wheel_refresh.py",
     ],
 )
 def test_unrelated_python_documentation_and_infrastructure_changes_skip_wheels(path: str) -> None:

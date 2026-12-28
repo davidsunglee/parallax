@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import platform
 import shutil
@@ -7,6 +8,7 @@ import subprocess
 import sys
 from io import StringIO
 from pathlib import Path
+from typing import Any
 from urllib.error import URLError
 
 import pytest
@@ -34,6 +36,74 @@ def test_every_supported_runtime_has_the_complete_native_platform_matrix() -> No
         cell for cell in cells if cell["platform"] == "linux" and cell["arch"] == "aarch64"
     ]
     assert all(cell["runner"] == "ubuntu-24.04-arm" for cell in arm_linux)
+
+
+def _workflow(name: str) -> Any:
+    return yaml.safe_load((wheel_build.REPO / ".github/workflows" / name).read_text())
+
+
+@pytest.mark.parametrize(
+    ("caller", "targets"),
+    [
+        ("ci.yml", {"manylinux2014-x86_64", "manylinux_2_28-aarch64", "windows-amd64"}),
+        ("wheel-refresh.yml", {target["id"] for target in wheel_build.targets()}),
+        ("release.yml", {target["id"] for target in wheel_build.targets()}),
+    ],
+)
+def test_the_targets_a_caller_builds_are_the_targets_its_verdict_requires(
+    tmp_path: Path, caller: str, targets: set[str]
+) -> None:
+    wheels = _workflow("wheels.yml")
+    # PyYAML reads the key `on` as a boolean.
+    default = wheels[True]["workflow_call"]["inputs"]["selection"]["default"]
+    selection = _workflow(caller)["jobs"]["wheels"].get("with", {}).get("selection", default)
+    (tmp_path / "languages/python").mkdir(parents=True)
+    (tmp_path / "languages/python/tools").symlink_to(wheel_build.PY_ROOT / "tools")
+    run, jobs, outputs = (tmp_path / name for name in ("run.json", "jobs.json", "outputs"))
+    run.write_text('{"id": 42, "run_attempt": 1}')
+    jobs.write_text('{"jobs": []}')
+    python = tmp_path / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        "  *--newest-postgres*) echo 18.6;;\n"
+        f'  *wheel_evidence.py*) exec "{sys.executable}" "$@" --run "{run}" --jobs "{jobs}";;\n'
+        f'  *) exec "{sys.executable}" "$@";;\n'
+        "esac\n"
+    )
+    python.chmod(0o755)
+    (tmp_path / "git").write_text("#!/bin/sh\necho source\n")
+    (tmp_path / "git").chmod(0o755)
+
+    def run_step(job: str, script: str) -> int:
+        step = next(step for step in wheels["jobs"][job]["steps"] if script in step.get("run", ""))
+        assert step["env"]["SELECTION"] == "${{ inputs.selection }}"
+        return subprocess.run(
+            ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                "GITHUB_OUTPUT": str(outputs),
+                "GITHUB_REPOSITORY": "owner/repo",
+                "GITHUB_RUN_ID": "42",
+                "GITHUB_RUN_ATTEMPT": "1",
+                "SELECTION": selection,
+                "SOURCE_SHA": "source",
+            },
+            capture_output=True,
+        ).returncode
+
+    assert run_step("prepare", "wheel_build.py --matrix") == 0
+    matrix = json.loads(outputs.read_text().splitlines()[0].removeprefix("matrix="))["include"]
+    built = {(cell["id"], cell["python"]) for cell in matrix}
+    assert {target for target, _ in built} == targets
+
+    assert run_step("verdict", "wheel_evidence.py") == 1
+    manifest = tmp_path / "languages/python/reports/wheel-summary/manifest.json"
+    assert set(json.loads(manifest.read_text())["findings"]) == {
+        f"{target}/{minor}: expected one target record, found 0" for target, minor in built
+    }
 
 
 @pytest.mark.parametrize("version", ["0.1.0", "0.1.9"])
