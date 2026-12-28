@@ -122,11 +122,11 @@ def perform(case: case_format.Case, units: Iterable[Unit], db: ScopedDatabase) -
     answer each step in the order performed.
 
     The steps of one ``uow`` label share a transaction, and any other write has one of
-    its own. A keyed write is handed the value its ``on`` names, or what a read just
-    before it answered; one that states an observed revision goes to the target verb
-    instead. A refusal its step states is caught and the unit continues. A unit the
-    case abandons raises after its last step, and a flush failure ends one, so ``db``
-    is what observes how each unit ended.
+    its own. A keyed write is handed the value its ``on`` names, or what its unit last
+    read for its key, or what a read just before it answered; one that states an observed
+    revision goes to the target verb instead. A refusal its step states is caught and the
+    unit continues. A unit the case abandons raises after its last step, and a flush
+    failure ends one, so ``db`` is what observes how each unit ended.
     """
     performance = _Performance(case, db)
     for unit in units:
@@ -143,6 +143,7 @@ class _Performance:
         self._model = MODELS[Path(case.model).stem]
         self._queries = iter(WRITES[case.case_id])
         self._sources: dict[int | str, Entity] = {}
+        self._read: list[Entity] = []
         self.performed: list[Performed] = []
 
     def unit(self, unit: Unit) -> None:
@@ -152,6 +153,7 @@ class _Performance:
             return
 
         def body(tx: TxnContext) -> None:
+            self._read.clear()
             for index, step in unit:
                 self.performed.append(self._step(tx, index, step))
 
@@ -174,6 +176,7 @@ class _Performance:
     def _step(self, surface: ScopedDatabase | TxnContext, index: int, step: _Document) -> Performed:
         if "objectQuery" in step:
             found = surface.find(next(self._queries)).results()
+            self._read.extend(found)
             if len(found) == 1:
                 (self._sources[index],) = found
         elif step.get("action") == "mutate":
@@ -197,8 +200,22 @@ class _Performance:
         if "target" in mutation:
             write_where(tx, self._model, mutation, next(self._queries))
             return None
-        source = self._sources[mutation["on"]] if "on" in mutation else None
+        source = self._sources[mutation["on"]] if "on" in mutation else self._last_read(mutation)
         return write_keyed(tx, self._model, mutation, source)
+
+    def _last_read(self, mutation: _Document) -> Entity | None:
+        """What a find of this unit last answered for the row ``mutation`` writes."""
+        cls = served_class(self._model, mutation["entity"])
+        (key_name,) = wire_names_of(cls).pk_py
+        key = _values(cls, mutation["row"]).get(key_name)
+        return next(
+            (
+                root
+                for root in reversed(self._read)
+                if type(root) is cls and getattr(root, key_name) == key
+            ),
+            None,
+        )
 
 
 def write_where(
@@ -229,7 +246,7 @@ def write_keyed(
 ) -> Entity | None:
     """Make the one call ``mutation`` states for its row, and answer what an insertion
     left. A write of a value is handed ``source``, or without one what a read of the
-    row's key answers."""
+    row's key answers, at the Valid Time the mutation starts from where it states one."""
     cls = served_class(model, mutation["entity"])
     values = _values(cls, mutation["row"])
     if _verb(mutation) == "insert":
@@ -240,7 +257,10 @@ def write_keyed(
         _write_target(tx, cls, mutation, key, values)
     else:
         if source is None:
-            source = cast("Entity", tx.find(cls.where(getattr(cls, key_name) == key)).result())
+            query = cls.where(getattr(cls, key_name) == key)
+            if "validFrom" in mutation:
+                query = query.as_of(valid_time=dt.datetime.fromisoformat(mutation["validFrom"]))
+            source = cast("Entity", tx.find(query).result())
         _write_source(tx, source, mutation, values)
     return None
 
@@ -262,6 +282,8 @@ def _write_target(
         case "replace":
             (key_name,) = wire_names_of(cls).pk_py
             tx.replace_if(cls(**{key_name: key}, **values), **stated)
+        case "delete":
+            tx.delete_if(cls, key=key, **stated)
         case "terminate":
             tx.terminate_if(cls, key=key, **stated)
         case verb:

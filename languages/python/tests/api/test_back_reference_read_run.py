@@ -7,7 +7,7 @@ each row a root reaches twice is held to one node.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,15 +19,14 @@ from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance._mechanism.model_facts import case_entity
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.forms import Form
-from parallax.conformance.graph_stories import GRAPH_STORIES_BY_ID
-from parallax.conformance.story_models import OrderItem
-from parallax.core import Entity, ObjectQuery
+from parallax.conformance.typed_queries import BACK_REFERENCE_READS
+from parallax.core import Entity
 from parallax.core.internal.entity._declaration import declaration_of, wire_names_of
 from parallax.core.internal.inheritance import WIRE_TYPE_KEY, inheritance_facet_of
 from parallax.core.internal.metamodel import EntityIdentity, Metamodel
 from parallax.core.internal.relationship import relationship_facet_of
 from parallax.core.internal.wire import decode_wire
-from parallax.snapshot import ScopedDatabase, connect
+from parallax.snapshot import connect
 from tests._support.api_trials import trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
@@ -41,28 +40,6 @@ from tests._support.corpus import (
 from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
 from tests.api._scenario_trace import SHARING_SCOPES
-
-_QUERIES: Mapping[str, Callable[[], ObjectQuery[Any, Any]]] = {
-    "m-snapshot-read-056": lambda: (
-        OrderItem.where(OrderItem.id.in_([11, 12]))
-        .order_by(OrderItem.id.asc())
-        .include(OrderItem.order.items.order)
-    )
-}
-
-
-class _QueryOf:
-    """Answers a story's one ``find`` with the query it was given."""
-
-    def find(self, query: ObjectQuery[Any, Any]) -> ObjectQuery[Any, Any]:
-        return query
-
-
-def _query(case_id: str) -> ObjectQuery[Any, Any]:
-    if case_id in _QUERIES:
-        return _QUERIES[case_id]()
-    captured = GRAPH_STORIES_BY_ID[case_id].run(cast("ScopedDatabase", _QueryOf()))
-    return cast("ObjectQuery[Any, Any]", captured)
 
 
 def _positions(
@@ -179,7 +156,7 @@ def test_a_back_reference_reads_alike_at_every_sharing_scope(
         if form == "wire":
             published = db.wire.find(authored, sharing_scope=scope)
         else:
-            query = _query(case.case_id)
+            query = BACK_REFERENCE_READS[case.case_id]
             assert same_wire_value(canonical_document(query, model), authored)
             snapshot = db.find(query, sharing_scope=scope)
             native, published = snapshot.results(), snapshot.wire()

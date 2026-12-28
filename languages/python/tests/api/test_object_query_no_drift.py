@@ -1,13 +1,11 @@
 """Compare idiomatic queries with their corpus Object Queries.
 
-Rejected queries are compared before validation; scenario queries are recorded
-by test_graph_story_no_drift. ReadStory builders are shared with database tests;
-`api_suite.exercises` names the test that runs each query it registers.
+Rejected queries are compared before validation. The queries a database test runs are
+the ones it runs, from ``parallax.conformance.typed_queries``.
 """
 
 from __future__ import annotations
 
-import datetime as dt
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
@@ -18,50 +16,25 @@ import pytest
 from parallax.conformance.animal_owner import ANIMAL_MODEL as ANIMAL_OWNER_MODEL
 from parallax.conformance.animal_owner import Person as AnimalOwnerPerson
 from parallax.conformance.class_models import MODELS as CLASS_MODELS
-from parallax.conformance.composed_beast_document_models import Beast as DocumentBeast
-from parallax.conformance.composed_beast_document_models import Wolf as DocumentWolf
-from parallax.conformance.composed_beast_models import Beast, Keeper, Wolf
 from parallax.conformance.dormant_position_document_models import Concept as DocumentConcept
-from parallax.conformance.dormant_position_document_models import (
-    Prototype as DocumentPrototype,
-)
-from parallax.conformance.dormant_position_document_models import (
-    Workbench as DocumentWorkbench,
-)
 from parallax.conformance.dormant_position_models import (
     DORMANT_POSITION_COLUMNS,
     Concept,
     Gadget,
     Prototype,
-    Workbench,
 )
-from parallax.conformance.edit_models import Note
-from parallax.conformance.graph_models import Policy
 from parallax.conformance.models import load_domain_models
 from parallax.conformance.predicate_models import Basket
-from parallax.conformance.rate_sheet_document_models import RateSheet as DocumentRateSheet
 from parallax.conformance.read_models import Animal as AnimalRoot
 from parallax.conformance.read_models import (
-    Cat,
-    Document,
-    Dog,
-    FinancialDocument,
-    Payment,
-    Person,
     Pet,
-    RateSheet,
-    Ticket,
     WildBoar,
 )
-from parallax.conformance.read_stories import PAGE_STORIES, READ_STORIES, PageStory
 from parallax.conformance.story_models import ORDERS_MODEL, Order, Position
+from parallax.conformance.typed_queries import GRAPH_READS, PAGES, READS
 from parallax.conformance.vo_models import (
-    Branch,
     Contact,
     ContactPhone,
-    Customer,
-    CustomerPhone,
-    Supplier,
 )
 from parallax.core import AllPredicate, DomainModel, Entity, ObjectQuery, Predicate
 from parallax.core._execution._read_query import resolve_read_query
@@ -80,199 +53,18 @@ from tests._support.query_probes import authored_document, canonical_document, t
 from tests.api._scenario_trace import TracedDatabase, reset_for
 
 # case id -> the idiomatic query that must canonicalize to the case's own document.
-BUILDERS: dict[str, Callable[[], ObjectQuery[Any, Any]]] = {
-    # The Predicate / temporal-read / navigate / single-concrete-inheritance
-    # read examples: derived from the SAME `build()` the real-database runner
-    # executes (`read_stories.READ_STORIES`) — see this file's own docstring.
-    **{story.case_id: story.build for story in READ_STORIES},
-    **{story.case_id: story.build for story in PAGE_STORIES},
-    # Deep-fetch include paths (m-read-planning) that also drive an executable graph
-    # story (`parallax.conformance.graph_stories`) — the SAME query expression;
-    # this entry is the query-shape no-drift half, the story is the execution half.
-    "m-snapshot-read-001": lambda: Order.where(Order.id == 1).include(
-        Order.items, Order.items_by_ship_date
-    ),
-    "m-snapshot-read-004": lambda: Order.where(Order.id == 999).include(Order.items.statuses),
-    "m-snapshot-read-005": lambda: Order.where(Order.id == 4).include(Order.items.statuses),
-    "m-snapshot-read-011": lambda: Order.where(Order.id == 1).include(Order.items.order),
-    "m-snapshot-read-051": lambda: Ticket.where(Ticket.all).include(Ticket.parking.vehicle.dealer),
-    "m-read-planning-028": lambda: (
-        RateSheet.where(RateSheet.all)
-        .as_of(
-            valid_time=dt.datetime(2024, 6, 1, tzinfo=dt.UTC),
-            tx_time=dt.datetime(2024, 1, 15, tzinfo=dt.UTC),
-        )
-        .include(RateSheet.rates)
-    ),
-    "m-read-planning-029": lambda: (
-        RateSheet.where(RateSheet.all)
-        .as_of(valid_time=dt.datetime(2024, 6, 1, tzinfo=dt.UTC), tx_time=LATEST)
-        .include(RateSheet.ranked_rates)
-    ),
-    "m-read-planning-030": lambda: (
-        DocumentRateSheet.where(DocumentRateSheet.all)
-        .as_of(valid_time=dt.datetime(2024, 6, 1, tzinfo=dt.UTC), tx_time=LATEST)
-        .include(DocumentRateSheet.ranked_rates)
-    ),
-    "m-navigate-013": lambda: (
-        Policy.where(Policy.all)
-        .as_of(valid_time=dt.datetime(2024, 3, 1, tzinfo=dt.UTC), tx_time=LATEST)
-        .include(Policy.coverages)
-    ),
-    # Multi-concrete polymorphic PROJECTING reads (m-inheritance): build-only —
-    # `db.find`'s instance-form materialization cannot reproduce a flat
-    # `then.rows` comparison for these (a table-per-hierarchy multi-concrete
-    # row's own typed instance carries only its own concrete class's fields;
-    # table-per-concrete-subtype instance-form projection over 2+ resolved
-    # concretes has no goldened lowering yet).
-    "m-inheritance-003": lambda: im.Payment.where(im.Payment.all),
-    "m-inheritance-013": lambda: sm.Animal.where(sm.Animal.all).narrow(sm.Pet),
-    "m-inheritance-015": lambda: sm.Animal.where(
-        sm.Animal.is_a(sm.Dog, where=sm.Dog.bark_volume > 5)
-        | sm.Animal.is_a(sm.Cat, where=sm.Cat.indoor.is_(True))
-    ),
-    "m-inheritance-052": lambda: im.Document.where(im.Document.all).narrow(im.FinancialDocument),
-    # Value-object traversal over the installed Customer mirror — the query-shape
-    # no-drift half of the executable graph stories in `graph_stories.py`.
-    "m-value-object-001": lambda: Customer.where(Customer.address.city == "Oslo"),
-    "m-value-object-002": lambda: Customer.where(Customer.address.geo.country == "US"),
-    "m-value-object-007": lambda: Customer.where(Customer.address.city.is_null()),
-    "m-value-object-015": lambda: Customer.where(Customer.address.phones.any()),
-    "m-value-object-016": lambda: Customer.where(Customer.address.phones.none()),
-    "m-value-object-017": lambda: Customer.where(
-        Customer.address.phones.any(CustomerPhone.type == "home")
-    ),
-    "m-value-object-019": lambda: Customer.where(
-        Customer.address.phones.any(
-            (CustomerPhone.type == "home") & (CustomerPhone.number == "555-9999")
-        )
-    ),
-    "m-value-object-023": lambda: Customer.where(Customer.all),
-    "m-value-object-024": lambda: Customer.where(Customer.address.city == "Oslo"),
-    "m-read-planning-018": lambda: Customer.where(Customer.all).include(Customer.locations),
-    # Deep-fetch include paths over the installed Person/Passport and
-    # animal-owner mirrors — the query-shape no-drift
-    # half of the executable graph stories in `graph_stories.py`.
-    "m-snapshot-read-007": lambda: Person.where(Person.all).include(Person.passport),
-    "m-snapshot-read-012": lambda: AnimalOwnerPerson.where(AnimalOwnerPerson.id == 10).include(
-        AnimalOwnerPerson.animals, AnimalOwnerPerson.pets.narrow(Dog)
-    ),
-    "m-inheritance-065": lambda: AnimalOwnerPerson.where(AnimalOwnerPerson.all).include(
-        AnimalOwnerPerson.pets.narrow(Dog)
-    ),
-    "m-inheritance-066": lambda: AnimalOwnerPerson.where(AnimalOwnerPerson.all).include(
-        AnimalOwnerPerson.pets.narrow(Pet), AnimalOwnerPerson.pets.narrow(Cat, Dog)
-    ),
-    "m-inheritance-067": lambda: AnimalOwnerPerson.where(AnimalOwnerPerson.all).include(
-        AnimalOwnerPerson.pets.narrow(Dog), AnimalOwnerPerson.pets.narrow(Cat)
-    ),
-    "m-inheritance-068": lambda: AnimalOwnerPerson.where(AnimalOwnerPerson.all).include(
-        AnimalOwnerPerson.pets, AnimalOwnerPerson.pets.narrow(Pet)
-    ),
-    # Path-ROOT guards: reaching the inherited `Animal.owner` through a subtype
-    # keeps that one relationship identity and guards which queried objects the
-    # path starts from, so the wire carries `narrow: {to}` beside
-    # `segments` rather than on a segment.
-    "m-inheritance-074": lambda: AnimalRoot.where(AnimalRoot.all).include(Dog.owner, Cat.owner),
-    "m-inheritance-075": lambda: AnimalRoot.where(AnimalRoot.all).include(
-        AnimalRoot.owner, Dog.owner
-    ),
-    "m-inheritance-076": lambda: AnimalRoot.where(AnimalRoot.all).include(
-        Pet.owner.pets.narrow(Dog)
-    ),
-    "m-inheritance-078": lambda: AnimalRoot.where(AnimalRoot.all).include(
-        Dog.owner, WildBoar.owner, Dog.owner.pets
-    ),
-    # Value-object-bearing temporal reads over the installed Supplier/
-    # Branch mirrors.
-    "m-value-object-028": lambda: Supplier.where(Supplier.all).as_of(tx_time=LATEST),
-    "m-value-object-029": lambda: Supplier.where(Supplier.all).as_of(
-        tx_time=dt.datetime(2024, 4, 1, tzinfo=dt.UTC)
-    ),
-    "m-value-object-030": lambda: Branch.where(Branch.all).as_of(valid_time=LATEST, tx_time=LATEST),
-    "m-value-object-031": lambda: Branch.where(Branch.all).as_of(
-        valid_time=dt.datetime(2024, 3, 1, tzinfo=dt.UTC),
-        tx_time=dt.datetime(2024, 2, 1, tzinfo=dt.UTC),
-    ),
-    # Multi-concrete polymorphic `then.graph` reads: the SAME
-    # query expression as their `then.rows` siblings
-    # (m-inheritance-003/-013/-015/-052 above), but built over the INSTALLED
-    # `read_models` classes rather than the test-only `im`/`sm` mirrors — the
-    # object-lane witness a real `db.find` executes against.
-    "m-inheritance-106": lambda: Payment.where(Payment.all),
-    "m-inheritance-107": lambda: AnimalRoot.where(AnimalRoot.all).narrow(Pet),
-    "m-inheritance-108": lambda: AnimalRoot.where(
-        AnimalRoot.is_a(Dog, where=Dog.bark_volume > 5)
-        | AnimalRoot.is_a(Cat, where=Cat.indoor.is_(True))
-    ),
-    "m-inheritance-109": lambda: Document.where(Document.all).narrow(FinancialDocument),
-    # Partially composed families.
-    "m-inheritance-147": lambda: Beast.where(Beast.all).order_by(Beast.id.asc()),
-    "m-inheritance-148": lambda: (
-        Keeper.where(Keeper.all).order_by(Keeper.id.asc()).include(Keeper.beasts)
-    ),
-    "m-inheritance-149": lambda: (
-        Keeper.where(Keeper.all).order_by(Keeper.id.asc()).include(Keeper.beasts.narrow(Wolf))
-    ),
-    "m-inheritance-151": lambda: DocumentBeast.where(DocumentBeast.all).order_by(
-        DocumentBeast.id.asc()
-    ),
-    "m-inheritance-152": lambda: DocumentBeast.where(
-        DocumentBeast.is_a(DocumentWolf, where=DocumentWolf.howl == "aroo")
-        | (DocumentBeast.name == "Bruno")
-    ),
-    "m-inheritance-153": lambda: (
-        DocumentBeast.where(
-            DocumentBeast.is_a(DocumentWolf, where=DocumentWolf.howl == "aroo")
-            | (DocumentBeast.name == "Bruno")
-        )
-        .order_by(DocumentBeast.id.asc())
-        .include(DocumentBeast.followers)
-    ),
-    # Positions with no composed concrete subtype, read at the root and included.
-    "m-inheritance-154": lambda: Prototype.where(Prototype.all).include(
-        Prototype.workbenches.prototype
-    ),
-    "m-inheritance-155": lambda: DocumentPrototype.where(DocumentPrototype.all).include(
-        DocumentPrototype.workbenches.prototype
-    ),
-    "m-inheritance-156": lambda: Concept.where(Concept.all),
-    "m-inheritance-157": lambda: DocumentConcept.where(DocumentConcept.all),
-    "m-inheritance-158": lambda: Concept.where(Concept.all).include(Concept.workbenches.concept),
-    "m-inheritance-159": lambda: DocumentConcept.where(DocumentConcept.all).include(
+BUILDERS: dict[str, ObjectQuery[Any, Any]] = {
+    **READS,
+    **GRAPH_READS,
+    **PAGES,
+    # A whole query narrowed after it is authored, over each table strategy.
+    "m-inheritance-013": sm.Animal.where(sm.Animal.all).narrow(sm.Pet),
+    "m-inheritance-052": im.Document.where(im.Document.all).narrow(im.FinancialDocument),
+    # An include of a position with no composed concrete subtype.
+    "m-inheritance-158": Concept.where(Concept.all).include(Concept.workbenches.concept),
+    "m-inheritance-159": DocumentConcept.where(DocumentConcept.all).include(
         DocumentConcept.workbenches.concept
     ),
-    "m-inheritance-160": lambda: (
-        Workbench.where(Workbench.all)
-        .order_by(Workbench.id.asc())
-        .include(Workbench.prototype, Workbench.prototypes.workbenches, Workbench.gadgets)
-    ),
-    "m-inheritance-161": lambda: (
-        DocumentWorkbench.where(DocumentWorkbench.all)
-        .order_by(DocumentWorkbench.id.asc())
-        .include(
-            DocumentWorkbench.prototype,
-            DocumentWorkbench.prototypes.workbenches,
-            DocumentWorkbench.gadgets,
-        )
-    ),
-    "m-inheritance-162": lambda: (
-        Workbench.where(Workbench.all)
-        .order_by(Workbench.id.asc())
-        .include(Workbench.concept, Workbench.concepts, Workbench.gadgets)
-    ),
-    "m-inheritance-163": lambda: (
-        DocumentWorkbench.where(DocumentWorkbench.all)
-        .order_by(DocumentWorkbench.id.asc())
-        .include(DocumentWorkbench.concept, DocumentWorkbench.concepts, DocumentWorkbench.gadgets)
-    ),
-    # Read-produced edit sources: the same public query `test_edit_run.py`
-    # executes before targeting either the Entity or its `tag` occurrence.
-    "m-edit-005": lambda: Note.where(Note.id == 1),
-    "m-edit-006": lambda: Note.where(Note.id == 1),
-    "m-edit-007": lambda: Note.where(Note.id == 2),
-    "m-edit-008": lambda: Note.where(Note.id == 1),
-    "m-edit-009": lambda: Note.where(Note.id == 1),
 }
 
 _DESCRIPTOR_MODELS = load_domain_models()
@@ -286,49 +78,26 @@ _UNFINISHED: frozenset[str] = frozenset(
         "m-inheritance-076",
         "m-inheritance-078",
         "m-inheritance-154",
-        "m-inheritance-155",
         "m-inheritance-158",
         "m-inheritance-159",
         "m-inheritance-160",
-        "m-inheritance-161",
-        "m-navigate-007",
-        "m-navigate-011",
+        "m-predicate-110",
+        "m-predicate-121",
+        "m-predicate-122",
+        "m-predicate-123",
         "m-read-delivery-012",
         "m-snapshot-read-004",
         "m-snapshot-read-005",
-        "m-snapshot-read-011",
         "m-snapshot-read-051",
     }
 )
 
 
-def _case_query(case_id: str) -> dict[str, Any]:
-    when = case_document(corpus_case(case_id))["when"]
-    return (
-        when["edit"]["source"]["objectQuery"]
-        if corpus_case(case_id).shape == "edit"
-        else when["objectQuery"]
-    )
-
-
 @pytest.mark.parametrize("case_id", sorted(BUILDERS), ids=sorted(BUILDERS))
 def test_the_idiomatic_query_builds_the_corpus_object_query(case_id: str) -> None:
     model = CLASS_MODELS[Path(corpus_case(case_id).model).stem]
-    assert same_wire_value(canonical_document(BUILDERS[case_id](), model), _case_query(case_id))
-
-
-@pytest.mark.parametrize("story", PAGE_STORIES, ids=lambda story: story.case_id)
-def test_the_idiomatic_page_uses_the_corpus_window_and_transaction_request(
-    story: PageStory,
-) -> None:
-    when = case_document(corpus_case(story.case_id))["when"]
-    assert when["page"] == {"size": story.size, "offset": story.offset}
-    uow = when.get("uow")
-    if story.concurrency is None:
-        assert uow is None
-    else:
-        request = {"concurrency": story.concurrency}
-        assert uow in (request, {**request, "accessMode": "read-write"})
+    authored = case_document(corpus_case(case_id))["when"]["objectQuery"]
+    assert same_wire_value(canonical_document(BUILDERS[case_id], model), authored)
 
 
 @pytest.mark.parametrize("case_id", sorted(BUILDERS.keys() - _UNFINISHED))
@@ -338,7 +107,7 @@ def test_the_idiomatic_query_resolves_as_its_canonical_query_does(case_id: str) 
     # prepared operands, and converges on the product the canonical query's
     # decoded literals resolve to.
     model = _DESCRIPTOR_MODELS[Path(corpus_case(case_id).model).stem]
-    query = BUILDERS[case_id]()
+    query = BUILDERS[case_id]
     canonical = resolve_read_query(object_query_node(query, model), model=model_of(model))
     assert typed_resolved(query, model) == canonical
 
@@ -347,7 +116,7 @@ def test_the_idiomatic_query_resolves_as_its_canonical_query_does(case_id: str) 
 def test_a_model_without_entity_classes_refuses_an_unfinished_path(case_id: str) -> None:
     model = _DESCRIPTOR_MODELS[Path(corpus_case(case_id).model).stem]
     with raises_code(UsageError, "query-expression-invalid", match="through Wire instead"):
-        typed_resolved(BUILDERS[case_id](), model)
+        typed_resolved(BUILDERS[case_id], model)
 
 
 def test_expression_rejects_bool_misuse() -> None:

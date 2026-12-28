@@ -28,10 +28,8 @@ class FixedClock:
 class ClockExhaustedError(RuntimeError):
     """A :class:`ScriptedClock` was asked for another instant past its script.
 
-    A story's own authoring convention is one corpus writeSequence entry = one
-    flushing ``db.transact`` call = one scripted instant, in entry order (the
-    engine's own demarcation) — reaching this error means a story
-    consumed more flushing transactions than it scripted instants for, never a
+    A run scripts one instant per flushing transaction, in order, so reaching
+    this error means it flushed more often than its script allows for, never a
     transient condition to retry past.
     """
 
@@ -40,12 +38,8 @@ class ScriptedClock:
     """A :class:`~parallax.core.internal.unit_work.Clock` yielding a FIXED, ORDERED
     sequence of instants — one per call to :meth:`now`.
 
-    Construct one FRESH instance per story run (:data:`~parallax.conformance.
-    stories.WriteStory.clock` is a zero-argument FACTORY for exactly this
-    reason): the fake-port no-drift guard and the real-Postgres story runner
-    each drive their own story execution independently, and sharing one
-    mutable scripted-clock instance across them would let one consumer's own
-    reads silently exhaust the other's script.
+    Construct one fresh instance per run: a clock two runs share would let one
+    exhaust the other's script.
     """
 
     __slots__ = ("_instants", "_next")
@@ -60,8 +54,8 @@ class ScriptedClock:
         if self._next >= len(self._instants):
             raise ClockExhaustedError(
                 f"ScriptedClock exhausted after {len(self._instants)} scripted instant(s) — "
-                "a writeSequence story scripts exactly one instant per flushing db.transact "
-                "call, in entry order; it never reuses the last instant"
+                "a run scripts exactly one instant per flushing db.transact call, in order; "
+                "it never reuses the last instant"
             )
         instant = self._instants[self._next]
         self._next += 1

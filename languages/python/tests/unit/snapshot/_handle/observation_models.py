@@ -15,7 +15,7 @@ family, so an included level's rows resolve to more than one concrete.
 
 They are declared here rather than beside the corpus mirrors because
 ``read_models``, ``graph_models``, and ``mirrored_models`` mirror corpus YAML
-and are pinned by the descriptor and graph-story no-drift guards: a family with
+and are pinned by the descriptor and query no-drift guards: a family with
 no corpus counterpart cannot live in any of them.
 
 This module deliberately avoids ``from __future__ import annotations`` so the

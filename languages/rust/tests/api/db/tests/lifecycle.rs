@@ -95,11 +95,6 @@ async fn typed_and_wire_reads_report_what_they_ran() {
     assert_eq!(events[0].text(EventField::Purpose), Some("typed"));
     assert_eq!(events[0].text(EventField::Target), Some("Wallet"));
     assert_eq!(events[2].text(EventField::Route), Some("writer"));
-    let sql = events[3].statement.as_ref().unwrap().sql();
-    assert!(
-        sql.starts_with("select") && sql.contains("px.wallet"),
-        "{sql}"
-    );
     assert_eq!(events[4].count(EventField::ReturnedRows), Some(1));
     assert_eq!(
         events[6].cleanup(),

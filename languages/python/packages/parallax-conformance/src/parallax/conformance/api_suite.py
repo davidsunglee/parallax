@@ -27,12 +27,6 @@ from parallax.conformance import (
 )
 from parallax.conformance.claim import SNAPSHOT_CLAIM, Claim
 from parallax.conformance.forms import FORMS, Form
-from parallax.conformance.graph_stories import (
-    GRAPH_STORIES,
-    GRAPH_STORIES_BY_ID,
-    a_finite_transaction_time_pinned_view_is_read_only,
-    graph_story_snippet,
-)
 from parallax.conformance.guide_models import (
     Address,
     BankTransfer,
@@ -50,10 +44,14 @@ from parallax.conformance.guide_models import (
     TicketNote,
 )
 from parallax.conformance.read_models import Balance
-from parallax.conformance.read_stories import PAGE_STORIES, READ_STORIES, read_story_snippet
-from parallax.conformance.stories import WRITE_STORIES, story_snippet
 from parallax.conformance.story_models import Account, OrderStatus
-from parallax.conformance.typed_queries import READS, WRITES
+from parallax.conformance.typed_queries import (
+    BACK_REFERENCE_READS,
+    GRAPH_READS,
+    PAGES,
+    READS,
+    WRITES,
+)
 
 __all__ = [
     "EXAMPLES",
@@ -1005,34 +1003,8 @@ def authored_slice(
 
 
 # Each example teaches one case's idiomatic spelling and no more: the forms that
-# run a case whole are registered in `exercises`. The query no-drift guard
-# serializes each query example to its case's Object Query.
+# run a case whole are registered in `exercises`.
 EXAMPLES: Final[list[Example]] = [
-    Example(
-        "m-temporal-write-092",
-        "A finite Transaction-Time pin refuses amendment",
-        _sources(Balance, a_finite_transaction_time_pinned_view_is_read_only),
-    ),
-    # The Predicate / temporal-read / navigate / single-concrete-inheritance
-    # read examples: each is an executable read story
-    # (`parallax.conformance.read_stories`) — the snippet is `read_story_
-    # snippet(story)` (single-sourced from the story's own `concurrency`
-    # field rather than the bare `snippet`,
-    # which would render a `m-concurrency` transactional story identically to
-    # its non-transactional siblings), and the real-Postgres suite executes
-    # the SAME `build()` through the shipped `parallax.snapshot.connect` +
-    # `parallax-postgres` (test_story_run's generic runner), grading the
-    # mirrored case's own `then.rows` (order-insensitive, exact-typed) and
-    # `then.databaseCalls`.
-    *(Example(story.case_id, story.title, read_story_snippet(story)) for story in READ_STORIES),
-    *(Example(story.case_id, story.title, story.snippet) for story in PAGE_STORIES),
-    # The developer transaction surface: each write example is
-    # an executable story (`parallax.conformance.stories`) — the snippet is the
-    # story's own source, the real-Postgres suite executes it through the shipped
-    # `parallax.snapshot.connect` + `parallax-postgres` (test_story_run), and the
-    # fake-port write no-drift guard drives the same function against the golden
-    # DML. One source, three consumers: the guide cannot drift from execution.
-    *(Example(story.case_id, story.title, story_snippet(story)) for story in WRITE_STORIES),
     # Refused inputs, each beside the error the public call raises. The write whose
     # member is missing is refused while its instance is constructed, and the query
     # whose operand or path is malformed while it is authored.
@@ -1298,16 +1270,6 @@ EXAMPLES: Final[list[Example]] = [
         "# raises ValidationError naming balance: an instance states every required\n"
         "# member, so Typed refuses the omission when the payload is constructed",
     ),
-    # Snapshot/graph semantics (m-snapshot-read, m-navigate x m-temporal-read):
-    # each example IS an executable graph story
-    # (`parallax.conformance.graph_stories`) — the snippet is the story's own
-    # source, and the real-Postgres suite executes it through the shipped
-    # `parallax.snapshot.connect` + `parallax-postgres`, in the tests
-    # `_graph_story_exercises` registers, grading the mirrored case's own
-    # oracle (a `then.graph` position, a closed-world
-    # `UnloadedRelationshipError`, a `pin`/`edge_of` coordinate, or a scenario's
-    # own per-step observable, `sameObjectAs` included).
-    *(Example(story.case_id, story.title, graph_story_snippet(story)) for story in GRAPH_STORIES),
     *(
         Example(case.case_id, edit_runner.title(case), edit_runner.snippet(case))
         for case in authored_slice()
@@ -1414,106 +1376,34 @@ EXAMPLES: Final[list[Example]] = [
     ),
 ]
 
-# The hand-written story tests and the case each drives. Every other registration
-# is selected from the corpus or from the table its parametrized driver runs.
-_GRAPH_STORY_TESTS: Final[Mapping[str, tuple[str, ...]]] = {
-    "test_diamond_identity_shares_one_child_node": ("m-snapshot-read-001",),
-    "test_closed_world_unloaded_access_raises_without_sql": ("m-snapshot-read-009",),
-    "test_empty_root_materializes_no_children": ("m-snapshot-read-004",),
-    "test_empty_intermediate_level_short_circuits": ("m-snapshot-read-005",),
-    "test_a_three_hop_include_loads_every_level_in_four_calls": ("m-snapshot-read-051",),
-    "test_a_temporal_union_level_reads_every_branch_at_the_root_pin": ("m-read-planning-028",),
-    "test_an_ordered_union_level_sorts_across_its_branches": ("m-read-planning-029",),
-    "test_an_ordered_union_level_sorts_by_members_of_its_document": ("m-read-planning-030",),
-    "test_pinned_graph_at_a_past_valid_time_instant": ("m-navigate-013",),
-    "test_mutation_has_no_writeback": ("m-snapshot-read-010",),
-    "test_an_edited_copy_keeps_its_source_nodes_views": ("m-snapshot-read-015",),
-    "test_an_edit_keeps_a_loaded_relationship_view": ("m-snapshot-read-016",),
-    "test_a_write_keeps_a_loaded_to_one_view": ("m-snapshot-read-017",),
-    "test_a_write_keeps_a_loaded_empty_relationship_view": ("m-snapshot-read-018",),
-    "test_a_write_keeps_an_unloaded_relationship_absent": ("m-snapshot-read-019",),
-    "test_a_delete_keeps_a_loaded_relationship_view": ("m-snapshot-read-020",),
-    "test_a_rectangle_split_keeps_a_loaded_relationship_view": ("m-snapshot-read-025",),
-    "test_a_termination_keeps_a_loaded_relationship_view": ("m-snapshot-read-021",),
-    "test_an_edit_chain_keeps_a_loaded_relationship_view": ("m-snapshot-read-022",),
-    "test_a_write_keeps_a_loaded_value_object_document": ("m-snapshot-read-023",),
-    "test_a_write_keeps_a_view_over_freshly_inserted_rows": ("m-snapshot-read-024",),
-    "test_a_multi_hop_access_drops_its_null_branches": ("m-snapshot-read-026",),
-    "test_a_grouped_read_observes_its_own_relationship_writes": ("m-unit-work-029",),
-    "test_one_to_one_peer_attaches_as_a_single_object": ("m-snapshot-read-007",),
-    "test_animal_owner_reaches_root_and_narrowed_subtype_view": ("m-snapshot-read-012",),
-    "test_an_older_reader_diagnoses_a_stored_subtype_it_does_not_compose": ("m-inheritance-147",),
-    "test_a_broad_include_diagnoses_a_child_subtype_its_reader_does_not_compose": (
-        "m-inheritance-148",
+# The graph reads of which an instance shows more than their case's graph, by the test
+# that holds it.
+_INSTANCE_TESTS: Final[Mapping[str, str]] = {
+    "m-inheritance-066": "test_equivalent_narrowings_reach_one_view",
+    "m-inheritance-076": "test_a_guarded_path_loads_only_the_views_it_reaches",
+    "m-inheritance-147": "test_an_older_reader_diagnoses_a_stored_subtype_it_does_not_compose",
+    "m-inheritance-148": (
+        "test_a_broad_include_diagnoses_a_child_subtype_its_reader_does_not_compose"
     ),
-    "test_a_narrowed_include_keeps_its_guard_over_the_only_composed_subtype": (
-        "m-inheritance-149",
+    "m-inheritance-154": (
+        "test_a_subtype_with_no_composed_concrete_streams_no_roots_without_a_statement"
     ),
-    "test_a_document_reader_diagnoses_a_stored_subtype_it_does_not_compose": ("m-inheritance-151",),
-    "test_a_subtype_document_filter_reads_only_the_composed_subtypes": ("m-inheritance-152",),
-    "test_a_subtype_document_filter_leaves_its_include_levels_unfiltered": ("m-inheritance-153",),
-    "test_a_subtype_with_no_composed_concrete_reads_no_roots_without_a_statement": (
-        "m-inheritance-154",
+    "m-inheritance-160": (
+        "test_an_include_of_a_subtype_with_no_composed_concrete_is_loaded_and_empty"
     ),
-    "test_includes_of_a_subtype_with_no_composed_concrete_load_without_a_statement": (
-        "m-inheritance-160",
-    ),
-    "test_includes_of_a_tpcs_position_with_no_concrete_load_without_a_statement": (
-        "m-inheritance-162",
-    ),
-    "test_narrowed_pets_view_populates_per_owner": ("m-inheritance-065",),
-    "test_equivalent_narrow_spellings_dedupe_to_one_view": ("m-inheritance-066",),
-    "test_distinct_narrowed_views_populate_independently": ("m-inheritance-067",),
-    "test_a_redundant_narrow_populates_a_view_beside_the_broad_one": ("m-inheritance-068",),
-    "test_disjoint_root_guards_fill_one_owner_view": ("m-inheritance-074",),
-    "test_a_root_guard_beside_a_broad_path_stays_its_own_hop": ("m-inheritance-075",),
-    "test_guarded_branches_keep_their_own_parents": ("m-inheritance-078",),
-    "test_a_guarded_root_continues_through_a_narrowed_hop": ("m-inheritance-076",),
-    "test_transaction_time_only_vo_owner_as_of_latest": ("m-value-object-028",),
-    "test_transaction_time_only_vo_owner_as_of_a_past_instant": ("m-value-object-029",),
-    "test_bitemporal_vo_owner_as_of_latest": ("m-value-object-030",),
-    "test_bitemporal_vo_owner_as_of_a_past_audit_point": ("m-value-object-031",),
-    "test_tph_abstract_root_read_materializes_typed_per_variant_instances": ("m-inheritance-106",),
-    "test_tph_narrow_to_abstract_subtype_materializes_typed_per_variant_instances": (
-        "m-inheritance-107",
-    ),
-    "test_tph_or_across_branches_materializes_typed_per_variant_instances": ("m-inheritance-108",),
-    "test_tpcs_narrow_to_abstract_subtype_materializes_typed_per_variant_instances": (
-        "m-inheritance-109",
-    ),
-    "test_customer_locations_deep_fetch_materializes_the_child_document_too": (
-        "m-read-planning-018",
-    ),
-    "test_customer_nested_predicate_story_selects_the_golden_owners": (
-        "m-value-object-001",
-        "m-value-object-002",
-        "m-value-object-007",
-        "m-value-object-015",
-        "m-value-object-016",
-        "m-value-object-017",
-        "m-value-object-019",
-    ),
-    "test_customer_owner_materializes_its_composite": (
-        "m-value-object-023",
-        "m-value-object-024",
-    ),
+    "m-navigate-013": "test_an_included_child_holds_its_own_edge_beside_the_read_pin",
+    "m-read-planning-028": "test_a_temporal_union_level_pins_every_child_at_its_root",
+    "m-snapshot-read-001": "test_two_paths_to_one_row_share_its_node",
 }
 
-# Graph reads run in both forms at every Sharing Scope, each returning through a
-# back-reference to a node it came from.
-_BACK_REFERENCE_READS: Final[tuple[str, ...]] = (
-    "m-relationship-001",
-    "m-relationship-002",
-    "m-relationship-003",
-    "m-relationship-004",
-    "m-relationship-008",
-    "m-relationship-009",
-    "m-snapshot-read-011",
-    "m-snapshot-read-056",
-)
-_BACK_REFERENCE_DRIVER: Final[str] = (
-    "test_back_reference_read_run.py::test_a_back_reference_reads_alike_at_every_sharing_scope"
-)
+# The scenarios whose steps act on published nodes, by the test that performs each.
+_SNAPSHOT_SCENARIOS: Final[Mapping[str, str]] = {
+    "m-snapshot-read-017": "test_a_write_keeps_a_loaded_to_one_view",
+    "m-snapshot-read-022": "test_an_edit_chain_keeps_a_loaded_relationship_view",
+    "m-snapshot-read-025": "test_a_rectangle_split_keeps_a_loaded_relationship_view",
+    "m-snapshot-read-026": "test_a_multi_hop_access_drops_its_null_branches",
+    "m-unit-work-029": "test_a_grouped_read_observes_its_own_relationship_writes",
+}
 
 _TYPED_QUERY_REFUSALS: Final[tuple[str, ...]] = (
     "m-inheritance-040",
@@ -1548,13 +1438,9 @@ _WRITE_REFUSALS: Final[Mapping[Form, tuple[str, ...]]] = {
     "wire": ("m-pk-gen-024", "m-unit-work-096", "m-unit-work-098", "m-unit-work-099"),
 }
 
-# Reads whose stated lifecycle names the Wire form, so a Typed run of one matches the
-# rows alone.
-WIRE_READS: Final[frozenset[str]] = frozenset({"m-read-delivery-001"})
-
 # Reads that differ only in the row lock their concurrency takes, which either form's
 # read must take or leave.
-_ROW_LOCK_READS: Final[frozenset[str]] = frozenset({"m-concurrency-046", "m-concurrency-049"})
+_ROW_LOCK_READS: Final[tuple[str, ...]] = ("m-concurrency-046", "m-concurrency-049")
 
 # Cases one form cannot state, by the difference that records why.
 _TYPED_DIFFERENCES: Final[Mapping[str, tuple[str, ...]]] = {
@@ -1643,33 +1529,9 @@ _ALLOCATION_DIFFERENCE: Final[str] = "keys-are-allocated-on-insert"
 _EDIT_DIFFERENCE: Final[str] = "wire-values-are-not-edited"
 _SOURCE_DIFFERENCE: Final[str] = "wire-values-have-one-source"
 
-_VIEW_SCENARIO_DRIVER: Final[str] = (
-    "test_view_scenario_run.py::test_a_scenario_over_published_views_runs_whole"
-)
-
-
-def _graph_story_exercises() -> Iterator[Exercise]:
-    """Each graph story under the test that grades every read it makes against its
-    case, and under the test that grades what only an instance can show."""
-    projected = (
-        "test_graph_story_no_drift.py::test_every_graph_story_read_projects_like_a_direct_wire_twin"
-    )
-    own_test = {
-        **{
-            case_id: f"test_story_run.py::{test}"
-            for test, case_ids in _GRAPH_STORY_TESTS.items()
-            for case_id in case_ids
-        },
-        **dict.fromkeys(_BACK_REFERENCE_READS, _BACK_REFERENCE_DRIVER),
-    }
-    for story in GRAPH_STORIES:
-        own = own_test.get(story.case_id)
-        yield Exercise(story.case_id, "typed", (projected,) if own is None else (projected, own))
-
 
 def _runner_exercises(cases: Iterable[case_format.Case]) -> Iterator[Exercise]:
-    """The cases a runner performs from the corpus document, but for the scenarios over
-    published views a Typed story performs."""
+    """The cases a runner performs from the corpus document."""
     for case in cases:
         if boundary_runner.runs(case):
             yield Exercise(
@@ -1692,8 +1554,11 @@ def _runner_exercises(cases: Iterable[case_format.Case]) -> Iterator[Exercise]:
                 )
         elif view_scenario_runner.runs(case):
             for form in view_scenario_runner.forms(case):
-                if form == "wire" or case.case_id in view_scenario_runner.TYPED_CALLS:
-                    yield Exercise(case.case_id, form, (_VIEW_SCENARIO_DRIVER,))
+                yield Exercise(
+                    case.case_id,
+                    form,
+                    ("test_view_scenario_run.py::test_a_scenario_over_published_views_runs_whole",),
+                )
 
 
 def _each(case_ids: Iterable[str], form: Form, driver: str) -> Iterator[Exercise]:
@@ -1701,54 +1566,60 @@ def _each(case_ids: Iterable[str], form: Form, driver: str) -> Iterator[Exercise
 
 
 def exercises(cases: Iterable[case_format.Case]) -> tuple[Exercise, ...]:
-    """Every pair the suite runs: the ``cases`` a runner performs, then the
-    stories and refusals registered by case."""
-    stories = "test_story_run.py::"
+    """Every pair the suite runs: the ``cases`` a runner performs, then the reads,
+    writes and refusals registered by case."""
+    typed, snapshot = "test_typed_case_run.py::", "test_snapshot_read_run.py::"
     return (
         *_runner_exercises(cases),
-        *_each(
-            ("m-temporal-write-092",),
-            "typed",
-            f"{stories}test_a_finite_transaction_time_pinned_view_is_read_only",
+        *_each(READS, "typed", f"{typed}test_a_typed_query_answers_its_cases_read"),
+        *(
+            Exercise(
+                case_id,
+                "typed",
+                (
+                    f"{typed}test_a_typed_graph_read_publishes_its_cases_graph",
+                    *(
+                        (f"{snapshot}{_INSTANCE_TESTS[case_id]}",)
+                        if case_id in _INSTANCE_TESTS
+                        else ()
+                    ),
+                ),
+            )
+            for case_id in GRAPH_READS
+        ),
+        *_each(PAGES, "typed", f"{typed}test_a_typed_page_answers_its_cases_window"),
+        *_each(WRITES, "typed", f"{typed}test_typed_writes_leave_what_their_case_states"),
+        *(
+            Exercise(case_id, "typed", (f"{snapshot}{test}",))
+            for case_id, test in _SNAPSHOT_SCENARIOS.items()
+        ),
+        *(
+            exercise
+            for form in FORMS
+            for exercise in (
+                *_each(
+                    BACK_REFERENCE_READS,
+                    form,
+                    "test_back_reference_read_run.py"
+                    "::test_a_back_reference_reads_alike_at_every_sharing_scope",
+                ),
+                *_each(
+                    _ROW_LOCK_READS,
+                    form,
+                    f"{snapshot}test_a_find_locks_the_row_its_concurrency_asks_for",
+                ),
+                *_each(
+                    _WRITE_REFUSALS[form],
+                    form,
+                    "test_refused_writes.py::test_the_public_write_refuses_the_corpus_input",
+                ),
+            )
         ),
         *_each(
-            (story.case_id for story in READ_STORIES if story.case_id not in WIRE_READS),
-            "typed",
-            f"{stories}test_read_story_runs_through_the_shipped_surface",
-        ),
-        *_each(
-            sorted(_ROW_LOCK_READS),
+            ("m-read-delivery-001",),
             "wire",
-            f"{stories}test_read_story_runs_through_the_shipped_surface",
+            f"{snapshot}test_a_wire_read_reports_its_execution_lifecycle",
         ),
-        *_each(
-            sorted(WIRE_READS),
-            "wire",
-            f"{stories}test_a_wire_read_reports_its_execution_lifecycle",
-        ),
-        *_each(
-            (story.case_id for story in PAGE_STORIES),
-            "typed",
-            f"{stories}test_page_story_runs_through_the_shipped_surface",
-        ),
-        *_each(
-            (story.case_id for story in WRITE_STORIES if story.kind != "boundary"),
-            "typed",
-            f"{stories}test_story_runs_through_the_shipped_surface",
-        ),
-        *_each(READS, "typed", "test_typed_case_run.py::test_a_typed_query_answers_its_cases_read"),
-        *_each(
-            WRITES,
-            "typed",
-            "test_typed_case_run.py::test_typed_writes_leave_what_their_case_states",
-        ),
-        *_graph_story_exercises(),
-        *_each(
-            (case_id for case_id in _BACK_REFERENCE_READS if case_id not in GRAPH_STORIES_BY_ID),
-            "typed",
-            _BACK_REFERENCE_DRIVER,
-        ),
-        *_each(_BACK_REFERENCE_READS, "wire", _BACK_REFERENCE_DRIVER),
         *_each(
             _TYPED_QUERY_REFUSALS,
             "typed",
@@ -1759,15 +1630,6 @@ def exercises(cases: Iterable[case_format.Case]) -> tuple[Exercise, ...]:
             "typed",
             "test_object_query_no_drift.py"
             "::test_a_sorted_read_refuses_the_corpus_keys_naming_one_attribute_twice",
-        ),
-        *(
-            exercise
-            for form in FORMS
-            for exercise in _each(
-                _WRITE_REFUSALS[form],
-                form,
-                "test_write_no_drift.py::test_the_public_write_refuses_the_corpus_input",
-            )
         ),
     )
 

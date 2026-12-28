@@ -111,10 +111,8 @@ class Position(
     namespace=_NS,
     indices=(index("position_acct", "acct_num"),),
 ):
-    """Mirror of ``models/position.yaml`` (full bitemporal): the write-family
-    stories' own bitemporal-insert / ``insertUntil`` / ``amendUntil`` witness
-    (``m-temporal-write-017/-019``). Every axis-governed attribute
-    (``valid_start``/``valid_end``/``tx_start``/``tx_end``) is optional at
+    """Mirror of ``models/position.yaml`` (full bitemporal). Every axis-governed
+    attribute (``valid_start``/``valid_end``/``tx_start``/``tx_end``) is optional at
     construction: a fresh instance names only its payload, and the write path
     stamps the rest."""
 

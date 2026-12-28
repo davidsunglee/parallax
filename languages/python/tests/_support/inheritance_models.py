@@ -11,7 +11,7 @@ avoids ``from __future__ import annotations`` so the metaclass reads the live
 
 The corpus-named classes themselves are **re-exported** from
 ``parallax.conformance.read_models`` (the installed package's own mirror,
-which the API Conformance Suite's real-database read stories execute against
+which the API Conformance Suite's real-database reads execute against
 `db.find` — a real dev-only package module needs classes resolvable at
 ordinary import time, not only under pytest's test-path magic): they are
 declared there ONCE, so the unit lane's frontend/no-drift tests here and the

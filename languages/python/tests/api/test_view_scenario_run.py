@@ -1,8 +1,7 @@
 """Scenarios over published views, run whole in each form that performs them.
 
 ``parallax.conformance.view_scenario_runner`` walks a case's own steps through the
-shipped verbs, and this module holds what each step observed to what it states. A
-Typed scenario that has a story is run by that story, in ``test_story_run.py``.
+shipped verbs, and this module holds what each step observed to what it states.
 """
 
 from __future__ import annotations
@@ -66,7 +65,12 @@ def _kind(step: _Step) -> str:
     return next((kind for kind in ("objectQuery", "write") if kind in step), step.get("action", ""))
 
 
-def _included(read: _Step) -> set[str]:
+def _included(steps: list[_Step], on: int) -> set[str]:
+    """The relationships loaded in the view step ``on`` left, an edited copy's being its
+    source's."""
+    read = steps[on]
+    if "on" in read:
+        return _included(steps, read["on"])
     return {
         path["segments"][0]["rel"].rsplit(".", 1)[-1]
         for path in read["objectQuery"].get("includes", [])
@@ -90,8 +94,7 @@ def _grade(case: case_format.Case, form: Form, walked: _Walked) -> None:
             _grade_edited(case, form, index, observation)
         elif isinstance(observation, runner.Accessed):
             assert not {"expectRows", "expectGraph"} & step.keys(), where
-            read = steps[cast("int", step["on"])]
-            assert observation.loaded is (step["path"] in _included(read)), where
+            assert observation.loaded is (step["path"] in _included(steps, step["on"])), where
 
 
 def _grade_found(case: case_format.Case, form: Form, index: int, observation: runner.Found) -> None:

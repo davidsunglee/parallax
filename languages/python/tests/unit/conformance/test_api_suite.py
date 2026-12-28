@@ -10,17 +10,8 @@ import pytest
 
 from parallax.conformance import api_suite, boundary_runner, case_format
 from parallax.conformance.api_suite import Exercise, PartitionError, Unreachable
-from parallax.conformance.graph_stories import GRAPH_STORIES, graph_story_snippet
-from parallax.conformance.read_stories import READ_STORIES, read_story_snippet
 from tests._support.case_corpus import case as corpus_case
 from tests._support.case_corpus import cases
-
-# A leading-underscore identifier (never a legitimate public-API token): the
-# Usage Guide's rendered read/graph story snippets must never expose one (the
-# m-inheritance-100 story once leaked `_temporal_as_of_axes`, a
-# framework-internal, in a comment). Scoped to the read/graph snippets — the
-# write stories' own local `_as_rows` helper is a separate cleanup.
-_PRIVATE_NAME = re.compile(r"(?<![\w.])_[A-Za-z][A-Za-z0-9_]*")
 
 
 def _case(case_id: str) -> case_format.Case:
@@ -135,16 +126,6 @@ def test_a_case_allocating_ahead_of_its_insert_is_unreachable_in_both_forms() ->
     assert [
         entry.form for entry in api_suite.unreachable([ahead]) if entry.case_id == ahead.case_id
     ] == ["typed", "wire"]
-
-
-def test_read_and_graph_story_snippets_render_no_private_name() -> None:
-    # Regression guard: a read/graph
-    # story's rendered Usage Guide source is the SAME public surface the suite
-    # executes — it must never leak a framework-internal `_`-prefixed name.
-    for story in READ_STORIES:
-        assert not _PRIVATE_NAME.search(read_story_snippet(story)), story.case_id
-    for story in GRAPH_STORIES:
-        assert not _PRIVATE_NAME.search(graph_story_snippet(story)), story.case_id
 
 
 def test_example_and_recipe_ids_are_unique() -> None:

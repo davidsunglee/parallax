@@ -10,8 +10,9 @@ from typing import Any, Final, cast
 
 from parallax.conformance import case_format
 from parallax.conformance.forms import FORMS, Form
-from parallax.conformance.story_models import Position
-from parallax.core import LATEST, Entity, ObjectQuery
+from parallax.conformance.read_models import Balance
+from parallax.conformance.story_models import Order, OrderItem, Position
+from parallax.core import LATEST, Entity, ObjectQuery, UnloadedRelationshipError
 from parallax.core.internal.base import UsageError
 from parallax.snapshot import ScopedDatabase, Snapshot, TxnContext, WireEntity
 
@@ -29,9 +30,9 @@ __all__ = [
 
 type _Step = Mapping[str, Any]
 type _View = Entity | WireEntity
-type TypedCall = ObjectQuery[Any, Any] | Mapping[str, object]
-"""What the Typed form states for one step: a find's query, or a ``mutate``'s keyword
-assignments."""
+type TypedCall = ObjectQuery[Any, Any] | Entity | Mapping[str, object] | Callable[[Any], object]
+"""What the Typed form states for one step: a find's query, the instance a write inserts, a
+``mutate``'s keyword assignments, or an ``access`` of the view it names."""
 
 _WRITABLE_VIEW: Final = Position.where(Position.id == 1).as_of(
     valid_time=dt.datetime(2024, 3, 1, tzinfo=dt.UTC), tx_time=LATEST
@@ -42,6 +43,17 @@ _READ_ONLY_VIEW: Final = Position.where(Position.id == 1).as_of(
 
 TYPED_CALLS: Final[Mapping[str, tuple[TypedCall, ...]]] = MappingProxyType(
     {
+        "m-snapshot-read-009": (Order.where(Order.id == 1), lambda order: order.statuses),
+        "m-snapshot-read-015": (
+            Order.where(Order.id == 1),
+            {"name": "Mutant"},
+            lambda order: order.statuses,
+        ),
+        "m-snapshot-read-019": (
+            Order.where(Order.id == 3),
+            OrderItem(id=31, order_id=3, sku="C-300", quantity=7),
+            lambda order: order.items,
+        ),
         "m-temporal-write-031": (_WRITABLE_VIEW, {"value": Decimal("250.00")}),
         "m-temporal-write-032": (_READ_ONLY_VIEW, {"value": Decimal("999.00")}),
         "m-temporal-write-039": (
@@ -50,9 +62,13 @@ TYPED_CALLS: Final[Mapping[str, tuple[TypedCall, ...]]] = MappingProxyType(
             {"value": Decimal("250.00")},
             {"value": Decimal("999.00")},
         ),
+        "m-temporal-write-092": (
+            Balance.where(Balance.id == 1).as_of(tx_time=dt.datetime(2024, 3, 1, tzinfo=dt.UTC)),
+            {"value": Decimal("999.00")},
+        ),
     }
 )
-"""The Typed calls of each case this runner performs in Typed, one per authored step."""
+"""The Typed calls of each case, one per authored step."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,10 +199,18 @@ def _typed_calls(case: case_format.Case) -> tuple[TypedCall, ...]:
     """The stated Typed calls of ``case``, refused unless each step has the one it
     takes, so no step falls back to the case's own Wire input."""
     calls = TYPED_CALLS.get(case.case_id, ())
-    taken = [ObjectQuery if "objectQuery" in step else Mapping for step in _steps(case)]
+    taken = [_call_type(step) for step in _steps(case)]
     if len(calls) != len(taken) or not all(map(isinstance, calls, taken, strict=True)):
         raise ValueError(f"{case.case_id}: a step has no Typed call stated for it")
     return calls
+
+
+def _call_type(step: _Step) -> type:
+    if "objectQuery" in step:
+        return ObjectQuery
+    if "write" in step:
+        return Entity
+    return cast("type", Callable if step["action"] == "access" else Mapping)
 
 
 def _named_view(case: case_format.Case, step: _Step, views: list[_View | None]) -> _View | None:
@@ -204,11 +228,24 @@ def _typed_step(
 ) -> tuple[_View | None, StepObservation]:
     """The view ``step`` leaves for a later one to name, beside what it observed."""
     if isinstance(call, ObjectQuery):
-        snapshot = surface.find(call)
+        snapshot = surface.find(cast("ObjectQuery[Any, Any]", call))
         return snapshot.result(), Found(snapshot)
+    if isinstance(call, Entity):
+        cast("ScopedDatabase", surface).transact(lambda tx: tx.insert(call))
+        return None, Inserted()
     source = cast("Entity", view)
+    if isinstance(call, Callable):
+        return None, Accessed(_answers(call, source))
     copy = source.edit(**call)
     return copy, _mutated(source, copy, surface, lambda tx: tx.amend(copy))
+
+
+def _answers(access: Callable[[Any], object], view: Entity) -> bool:
+    try:
+        access(view)
+    except UnloadedRelationshipError:
+        return False
+    return True
 
 
 def _wire_step(

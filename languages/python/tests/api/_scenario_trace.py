@@ -469,9 +469,9 @@ def grade_executions(case: case_format.Case, observation: LifecycleObservation) 
 
 
 def grade_write_binds(case_id: str, observation: LifecycleObservation) -> None:
-    """Hold the binds of every write that reached the database to the ones the case's
-    own writes declare, statement for statement: a write sequence's statements, or
-    each write step's statements and each find's ``flush``.
+    """Hold the binds of every write and key reservation that reached the database to
+    the ones the case's own writes declare, statement for statement: a write
+    sequence's statements, or each write step's statements and each find's ``flush``.
 
     The corpus owns the SQL text and the wire executors grade it; what a run of the
     public API owes is that it writes the case's values in the case's order. A
@@ -480,7 +480,7 @@ def grade_write_binds(case_id: str, observation: LifecycleObservation) -> None:
     unchanged.
     """
     expected = [entry_binds(statement) for statement in _write_statements(case_id)]
-    observed = [statement.binds for statement in observation.writes]
+    observed = [call.statement.binds for call in observation.write_unit_calls]
     assert len(observed) == len(expected), (case_id, observed)
     for emitted, golden in zip(observed, expected, strict=True):
         compare_binds(emitted, golden)

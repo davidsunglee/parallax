@@ -158,14 +158,6 @@ def test_a_typed_run_states_a_typed_call_for_every_step(
         runner.perform(corpus_case("m-temporal-write-031"), db, "typed", lambda: 0)
 
 
-def test_a_typed_run_never_makes_the_wire_write_a_case_states() -> None:
-    db = own_root(
-        connect(RefusingAdapter(), MODELS["orders"], binding=TEST_BINDING)
-    ).using_database_login()
-    with pytest.raises(ValueError, match="no Typed call stated"):
-        runner.perform(corpus_case("m-snapshot-read-019"), db, "typed", lambda: 0)
-
-
 def test_a_wire_run_refuses_to_edit_an_unpinned_view() -> None:
     row = {
         "id": 1,

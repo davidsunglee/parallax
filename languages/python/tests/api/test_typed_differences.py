@@ -2,7 +2,7 @@
 
 Each case here is `unreachable` in the Typed form, and each expression is the
 nearest public spelling of its input. `test_object_query_no_drift` and
-`test_write_no_drift` hold the refusals whose corpus rule they also classify.
+`test_refused_writes` hold the refusals whose corpus rule they also classify.
 """
 
 from __future__ import annotations
