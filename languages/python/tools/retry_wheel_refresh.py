@@ -15,14 +15,26 @@ POLL_SECONDS = 60
 type Document = dict[str, Any]
 
 
+def _complete(job: Mapping[str, Any]) -> bool:
+    """Whether the job has ended and states every field that its judgement reads."""
+    return (
+        job.get("status") == "completed"
+        and isinstance(job.get("name"), str)
+        and isinstance(job.get("conclusion"), str)
+        and isinstance(job.get("steps"), list)
+        and "runner_id" in job
+        and (job["runner_id"] is None or type(job["runner_id"]) is int)
+    )
+
+
 def _excused(job: Mapping[str, Any]) -> bool:
     """Whether the job says nothing against another attempt.
 
     The verdict fails whenever a wheel job did not succeed, so its failure adds nothing.
     """
-    verdict = str(job.get("name")).split(" / ")[-1] == "wheel-verdict"
-    return job.get("conclusion") in ("success", "skipped") or (
-        verdict and job.get("conclusion") == "failure"
+    verdict = job["name"].split(" / ")[-1] == "wheel-verdict"
+    return job["conclusion"] in ("success", "skipped") or (
+        verdict and job["conclusion"] == "failure"
     )
 
 
@@ -31,7 +43,9 @@ def starved(run: Mapping[str, Any], listing: Mapping[str, Any]) -> bool:
     jobs = listing["jobs"]
     if run.get("conclusion") != "failure" or listing["total_count"] != len(jobs):
         return False
-    unserved = [got_no_runner(job) and job.get("steps") == [] for job in jobs]
+    if not all(_complete(job) for job in jobs):
+        return False
+    unserved = [got_no_runner(job) and not job["steps"] for job in jobs]
     return any(unserved) and all(
         waited or _excused(job) for waited, job in zip(unserved, jobs, strict=True)
     )

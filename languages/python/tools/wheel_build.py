@@ -16,7 +16,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from interpreter_matrix import supported_minors
 from wheel_postgres import provision
@@ -26,8 +26,8 @@ REPO = PY_ROOT.parents[1]
 TARGETS = Path(__file__).with_name("wheel_targets.json")
 PYTHONS = supported_minors()
 CIBUILDWHEEL = "4.3.5"
-SELECTIONS = ("all", "ordinary-ci")
-type Selection = Literal["all", "ordinary-ci"]
+Selection = Literal["all", "ordinary-ci"]
+SELECTIONS: tuple[Selection, ...] = get_args(Selection)
 type Target = dict[str, Any]
 
 
