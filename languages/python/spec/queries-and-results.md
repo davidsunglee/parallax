@@ -9,9 +9,10 @@ authoring, carrier, and failure choices that those contracts do not decide.
 ## Authoring
 
 `Entity.where(*predicates)` requires at least one predicate and conjoins them;
-`Entity.where(Entity.all)` is explicitly unfiltered. Query construction performs
-no I/O and returns an opaque immutable `ObjectQuery`. Each fluent clause returns
-a new value. Direct construction, semantic equality, serialization, execution,
+`Entity.where(Entity.all)` is explicitly unfiltered. `Entity.all` takes no
+operator, so the constant false has no Typed spelling. Query construction
+performs no I/O and returns an opaque immutable `ObjectQuery`. Each fluent
+clause returns a new value. Direct construction, semantic equality, serialization, execution,
 and state-inspection methods are not public query operations. Independently
 authored queries compare by object identity. Truth-testing queries or expressions
 raises `TypeError`.
@@ -22,14 +23,14 @@ Predicates compose with parenthesized `&`, `|`, and `~`; Python `and`, `or`,
 like equality. `case_insensitive=` also requires an exact boolean.
 `None` is refused as a comparison, range, string, or membership operand;
 `.is_null()` / `.is_not_null()` are the null spellings and require a nullable
-leaf. Membership takes one nonempty exact built-in list or tuple, copies it,
-and preserves order and duplicates. Other iterables and subclasses are refused.
+leaf. Membership takes one exact built-in list or tuple, copies it, and
+preserves order and duplicates. Other iterables and subclasses are refused.
 
 Attribute `.set(...)` validates an assignment immediately and raises `EditError`
 on refusal. It exists only on the expressions of top-level Entity members —
 scalars, scalar collections, and whole Value Object occurrences — so a
 relationship, a field reached through an occurrence, and a Value Object Class's
-own members offer none. Assignments use
+own members offer none, and it refuses a framework-owned member. Assignments use
 the same assignability and declared-type rules as `edit`; no value coercion is
 performed at this boundary.
 
@@ -37,8 +38,9 @@ The fluent query clauses are `include`, `order_by`, `limit`, `narrow`, `as_of`,
 `history`, and `as_of_range`. There is no query `.where` refinement. Include
 paths are class-derived `IncludePath` values with no authored depth limit, and a
 relationship's `.narrow(...)` returns an `IncludePath` that authors no
-predicate. Sorting uses attribute expressions and direction/null-placement
-modifiers. `limit` requires a positive exact built-in integer, excluding `bool`.
+predicate. A Sort Key states its direction: `.asc()` or `.desc()` makes one of an
+attribute, and a null-placement modifier refines it. `limit` requires a positive
+exact built-in integer, excluding `bool`.
 `limit`, `narrow`, and a selection for one Temporal Dimension are single-shot: a
 second assignment is refused rather than replacing the first. `order_by` and
 `include` accumulate.
@@ -61,6 +63,13 @@ presence methods take no operand. A to-one relationship also offers
 `Entity.is_a(...)` that is a query's whole filter fills the result narrowing
 instead.
 
+A member names the Entity that declares it, namespace included, whichever class it
+is read from, and the binding spells that member for the scope it is used in. A
+Typed query therefore states neither an ambiguous local name nor an inherited
+member of a subtype, and a member of an enclosing scope is refused inside a
+quantifier as `attribute-outside-active-position`, for naming an Entity the bound
+object is not.
+
 Dotted access past a relationship keeps the Python member names it was written
 with, offers every candidate operation, and is resolved by the serving model's
 Entity Classes when an operation binds the query, before I/O: renamed and
@@ -72,7 +81,9 @@ Wire spelling remains available to it.
 Everything a class alone can decide is refused while the query is written: a
 first member its class does not declare, an operation the member's kind or type
 does not offer, a Value Object given to `include`, and a Subtype Selection
-repeating a subtype.
+repeating a subtype. A Bitemporal target's missing Valid Time selection is decided
+the same way, once an operation takes the query and no clause can still supply it,
+and is refused as `query-clause-invalid`.
 
 An Include path past its first relationship binds the same way, except that
 traversing a to-many relationship is what an Include does rather than something

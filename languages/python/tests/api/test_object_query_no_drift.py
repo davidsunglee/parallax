@@ -30,7 +30,13 @@ from parallax.conformance.dormant_position_document_models import (
 from parallax.conformance.dormant_position_document_models import (
     Workbench as DocumentWorkbench,
 )
-from parallax.conformance.dormant_position_models import Concept, Prototype, Workbench
+from parallax.conformance.dormant_position_models import (
+    DORMANT_POSITION_COLUMNS,
+    Concept,
+    Gadget,
+    Prototype,
+    Workbench,
+)
 from parallax.conformance.edit_models import Note
 from parallax.conformance.graph_models import Policy
 from parallax.conformance.models import load_domain_models
@@ -68,7 +74,7 @@ from parallax.snapshot import connect
 from tests._support import inheritance_models as im
 from tests._support import snapshot_models as sm
 from tests._support import value_object_models as vm
-from tests._support.api_trials import pairs_driven_by, trials
+from tests._support.api_trials import exercises, pairs_driven_by, trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_document, case_fixtures
@@ -397,6 +403,9 @@ REJECTED_BUILDERS: dict[str, Callable[[], ObjectQuery[Any, Any]]] = {
         AnimalOwnerPerson.pets.any(Pet.is_a(WildBoar))
     ),
     "m-inheritance-132": lambda: sm.Animal.where(sm.Animal.is_a(sm.Dog, sm.Pet)),
+    "m-inheritance-178": lambda: Gadget.where(Gadget.is_a(Prototype)),
+    "m-predicate-055": lambda: Order.where(Order.items.sku == "A-100"),
+    "m-read-planning-032": lambda: Order.where(Order.all).include(Order.items.order.items),
 }
 
 
@@ -419,6 +428,9 @@ REJECTED_MODELS: dict[str, DomainModel] = {
     "m-inheritance-064": ANIMAL_OWNER_MODEL,
     "m-inheritance-132": sm.ANIMAL_MODEL,
     "m-inheritance-042": sm.ANIMAL_MODEL,
+    "m-inheritance-178": DORMANT_POSITION_COLUMNS,
+    "m-predicate-055": ORDERS_MODEL,
+    "m-read-planning-032": ORDERS_MODEL,
 }
 
 
@@ -480,9 +492,34 @@ def test_find_refuses_the_corpus_query(case_id: str, profile_run: Any) -> None:
     ).using_database_login()
     document = case_document(case)
     query = REJECTED_BUILDERS[case_id]()
-    assert authored_document(query) == document["when"]["objectQuery"]
+    assert authored_document(query, REJECTED_MODELS[case_id]) == document["when"]["objectQuery"]
     with raises_code(UsageError, document["then"]["rejectedRule"]):
         db.find(query)
+    assert observed.database_calls == 0
+
+
+@exercises("m-object-query-011")
+def test_a_sorted_read_refuses_the_corpus_keys_naming_one_attribute_twice(profile_run: Any) -> None:
+    case = corpus_case("m-object-query-011")
+    profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
+    observed = LifecycleObservation()
+    db = own_root(
+        connect(
+            profile_run.port,
+            ORDERS_MODEL,
+            lifecycle_provider=observed.provider,
+            binding=TEST_BINDING,
+        )
+    ).using_database_login()
+    keys = (Order.qty.desc(), Order.name.asc(), Order.qty.asc().nulls_first())
+    unsorted = Order.where(Order.all)
+    document = case_document(case)
+    stated = document["when"]["objectQuery"]
+    assert [canonical_document(unsorted.order_by(key), ORDERS_MODEL) for key in keys] == [
+        {**stated, "orderBy": [key]} for key in stated["orderBy"]
+    ]
+    with raises_code(UsageError, document["then"]["rejectedRule"]):
+        db.find(unsorted.order_by(*keys))
     assert observed.database_calls == 0
 
 

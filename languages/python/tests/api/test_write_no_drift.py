@@ -34,6 +34,7 @@ from parallax.conformance.vo_models import (
     Destination,
     Shipment,
 )
+from parallax.conformance.write_models import SequenceAccount
 from parallax.core._execution._unit_work import instructions
 from parallax.core._execution._unit_work.preparation import WIRE
 from parallax.core.internal.base import INFINITY, TemporalBound, UsageError
@@ -754,6 +755,12 @@ REFUSED_WRITES: dict[tuple[str, Form], tuple[str, Callable[[TxnContext], object]
     ("m-unit-work-070", "typed"): (
         "read-only-inheritance",
         lambda tx: tx.insert(Publication(id=2, title="Annual report")),
+    ),
+    ("m-unit-work-090", "typed"): (
+        "buffered-sequence-layout-twin-columns",
+        lambda tx: tx.amend_if(
+            SequenceAccount, SequenceAccount.balance.set(5), key=None, version=1
+        ),
     ),
     ("m-unit-work-098", "wire"): (
         "account",

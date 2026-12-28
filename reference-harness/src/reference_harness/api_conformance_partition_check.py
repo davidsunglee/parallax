@@ -157,9 +157,7 @@ def _unproved_features(
         )
 
 
-def _check_binding(
-    entrypoint: Path, core: _Core, issues: list[Diagnostic], *, structure_only: bool
-) -> str:
+def _check_binding(entrypoint: Path, core: _Core, issues: list[Diagnostic]) -> str:
     """Add one binding's defects to *issues* and return what holds without any."""
     language = entrypoint.stem
     manifest = read_binding_manifest(entrypoint.read_text(encoding="utf-8"), entrypoint, issues)
@@ -194,7 +192,7 @@ def _check_binding(
         case_id for case_id, document in core.cases.items() if claims_case(effective, document)
     )
     issues.extend(_pair_issues(partition, claimed, core.cases, manifest))
-    if not issues and not structure_only:
+    if not issues:
         issues.extend(_coverage_issues(partition, core))
     return f"{language} places {len(claimed)} claimed case(s)"
 
@@ -233,7 +231,7 @@ def _read_core(core: Path) -> _Core | None:
     )
 
 
-def _check_bindings(root: Path, entrypoints: list[Path], *, structure_only: bool) -> int:
+def _check_bindings(root: Path, entrypoints: list[Path]) -> int:
     core = _read_core(root / "core")
     if core is None:
         return 1
@@ -242,7 +240,7 @@ def _check_bindings(root: Path, entrypoints: list[Path], *, structure_only: bool
         issues: list[Diagnostic] = []
         verdict = ""
         if entrypoint.is_file():
-            verdict = _check_binding(entrypoint, core, issues, structure_only=structure_only)
+            verdict = _check_binding(entrypoint, core, issues)
         else:
             issues.append(Diagnostic("missing-binding", f"no language binding at {entrypoint}"))
         if issues:
@@ -260,11 +258,6 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("root", type=Path, metavar="repository-root")
     parser.add_argument("--binding", metavar="LANGUAGE", help="check this language's binding alone")
-    parser.add_argument(
-        "--structure-only",
-        action="store_true",
-        help="check where cases are placed without the runs a suite owes",
-    )
     return parser.parse_args(argv)
 
 
@@ -279,9 +272,9 @@ def main(argv: list[str]) -> int:
     """Check the partitions of the repository that *argv* names.
 
     Exit codes: 0 — every selected binding claiming the suite places exactly its
-    claimed cases and, unless ``--structure-only`` leaves it unjudged, exercises what
-    it owes, or help was printed; 1 — a partition or an input it is judged against is
-    invalid; 2 — usage error, including a path or a binding that does not exist.
+    claimed cases and exercises what it owes, or help was printed; 1 — a partition
+    or an input it is judged against is invalid; 2 — usage error, including a path or
+    a binding that does not exist.
     """
     try:
         arguments = _arguments(argv)
@@ -302,7 +295,7 @@ def main(argv: list[str]) -> int:
         print(f"no language target: {arguments.binding}", file=sys.stderr)
         return 2
     try:
-        return _check_bindings(root, entrypoints, structure_only=arguments.structure_only)
+        return _check_bindings(root, entrypoints)
     except (DepGraphFailure, OSError, ValueError) as exc:
         print(f"{_SUBJECT} FAILED: {exc}", file=sys.stderr)
         return 1

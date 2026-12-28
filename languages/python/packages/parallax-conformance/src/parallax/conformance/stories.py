@@ -446,16 +446,17 @@ def bitemporal_target_amendment_gates_on_the_callers_milestone(db: ScopedDatabas
         )
 
     def patch(tx: TxnContext) -> None:
-        tx.wire.amend_if(
-            "Position",
-            {"id": 1, "value": "200.00"},
+        tx.amend_if(
+            Position,
+            Position.value.set(Decimal("200.00")),
+            key=1,
             valid_from=dt.datetime(2024, 3, 1, tzinfo=dt.UTC),
             until=dt.datetime(2024, 9, 1, tzinfo=dt.UTC),
             tx_start=dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
         )
 
     db.transact(insert)
-    db.transact(patch)
+    db.transact(patch, concurrency="optimistic")
 
 
 def bitemporal_target_replacement_acquires_its_start_under_locking(db: ScopedDatabase) -> None:

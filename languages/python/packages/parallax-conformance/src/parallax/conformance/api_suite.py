@@ -53,10 +53,10 @@ from parallax.conformance.read_models import Balance
 from parallax.conformance.read_stories import PAGE_STORIES, READ_STORIES, read_story_snippet
 from parallax.conformance.stories import WRITE_STORIES, story_snippet
 from parallax.conformance.story_models import Account, OrderStatus
+from parallax.conformance.typed_queries import READS, WRITES
 
 __all__ = [
     "EXAMPLES",
-    "MIXED_FORM_STORIES",
     "RECIPES",
     "Example",
     "Exercise",
@@ -1521,9 +1521,12 @@ _TYPED_QUERY_REFUSALS: Final[tuple[str, ...]] = (
     "m-inheritance-042",
     "m-inheritance-064",
     "m-inheritance-132",
+    "m-inheritance-178",
     "m-predicate-039",
     "m-predicate-040",
     "m-predicate-045",
+    "m-predicate-055",
+    "m-read-planning-032",
 )
 
 _WRITE_REFUSALS: Final[Mapping[Form, tuple[str, ...]]] = {
@@ -1536,14 +1539,11 @@ _WRITE_REFUSALS: Final[Mapping[Form, tuple[str, ...]]] = {
         "m-unit-work-068",
         "m-unit-work-069",
         "m-unit-work-070",
+        "m-unit-work-090",
         "m-unit-work-097",
     ),
     "wire": ("m-pk-gen-024", "m-unit-work-096", "m-unit-work-098", "m-unit-work-099"),
 }
-
-# One insertion is Typed and the amendment after it is Wire, so the story runs the
-# case whole in neither form.
-MIXED_FORM_STORIES: Final[frozenset[str]] = frozenset({"m-temporal-write-042"})
 
 # Reads whose stated lifecycle names the Wire form, so a Typed run of one matches the
 # rows alone.
@@ -1558,16 +1558,57 @@ _TYPED_DIFFERENCES: Final[Mapping[str, tuple[str, ...]]] = {
     "a-path-guard-names-one-class": ("m-inheritance-073", "m-inheritance-077"),
     "queries-are-checked-as-written": (
         "m-inheritance-133",
+        "m-object-query-010",
         "m-predicate-042",
         "m-predicate-043",
         "m-predicate-044",
+        "m-predicate-050",
+        "m-predicate-052",
+        "m-predicate-053",
+        "m-predicate-054",
+        "m-predicate-056",
+        "m-predicate-058",
+        "m-predicate-107",
+        "m-temporal-read-024",
         "m-value-object-034",
         "m-value-object-035",
         "m-value-object-036",
     ),
+    "members-name-their-entity": (
+        "m-predicate-048",
+        "m-predicate-049",
+        "m-predicate-057",
+        "m-predicate-108",
+    ),
+    "no-typed-constant-is-false": ("m-predicate-023", "m-predicate-095"),
+    "sort-keys-state-their-direction": (
+        "m-inheritance-191",
+        "m-object-query-008",
+        "m-snapshot-read-032",
+        "m-snapshot-read-039",
+        "m-snapshot-read-040",
+        "m-snapshot-read-041",
+        "m-snapshot-read-042",
+        "m-snapshot-read-043",
+        "m-snapshot-read-044",
+        "m-snapshot-read-045",
+        "m-snapshot-read-047",
+        "m-snapshot-read-048",
+        "m-snapshot-read-049",
+    ),
+    "assignments-are-checked-as-written": (
+        "m-concurrency-044",
+        "m-temporal-write-086",
+        "m-temporal-write-087",
+        "m-temporal-write-088",
+        "m-temporal-write-089",
+    ),
     "typed-operands-are-native-values": (
         "m-pk-gen-024",
         "m-predicate-041",
+        "m-predicate-write-014",
+        "m-predicate-write-062",
+        "m-predicate-write-063",
         "m-unit-work-098",
         "m-value-object-038",
         "m-value-object-043",
@@ -1694,13 +1735,15 @@ def exercises(cases: Iterable[case_format.Case]) -> tuple[Exercise, ...]:
             f"{stories}test_page_story_runs_through_the_shipped_surface",
         ),
         *_each(
-            (
-                story.case_id
-                for story in WRITE_STORIES
-                if story.kind != "boundary" and story.case_id not in MIXED_FORM_STORIES
-            ),
+            (story.case_id for story in WRITE_STORIES if story.kind != "boundary"),
             "typed",
             f"{stories}test_story_runs_through_the_shipped_surface",
+        ),
+        *_each(READS, "typed", "test_typed_case_run.py::test_a_typed_query_answers_its_cases_read"),
+        *_each(
+            WRITES,
+            "typed",
+            "test_typed_case_run.py::test_typed_writes_leave_what_their_case_states",
         ),
         *_graph_story_exercises(),
         *_each(
@@ -1713,6 +1756,12 @@ def exercises(cases: Iterable[case_format.Case]) -> tuple[Exercise, ...]:
             _TYPED_QUERY_REFUSALS,
             "typed",
             "test_object_query_no_drift.py::test_find_refuses_the_corpus_query",
+        ),
+        *_each(
+            ("m-object-query-011",),
+            "typed",
+            "test_object_query_no_drift.py"
+            "::test_a_sorted_read_refuses_the_corpus_keys_naming_one_attribute_twice",
         ),
         *(
             exercise

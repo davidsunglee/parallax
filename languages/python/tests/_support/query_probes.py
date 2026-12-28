@@ -18,7 +18,10 @@ from parallax.core._execution._publication import SelectedReadModel, read_projec
 from parallax.core._execution._read_pipeline import interpreted
 from parallax.core._execution._read_query import resolve_read_query
 from parallax.core.internal.entity import DomainModel
-from parallax.core.internal.entity._authored_resolver import object_query_node
+from parallax.core.internal.entity._authored_resolver import (
+    include_path_node,
+    object_query_node,
+)
 from parallax.core.internal.entity._expressions import (
     AuthoredConstant,
     AuthoredMemberPath,
@@ -26,7 +29,9 @@ from parallax.core.internal.entity._expressions import (
     AuthoredPredicate,
     AuthoredQuantifier,
     PreparedOperation,
+    UnfinishedOperation,
 )
+from parallax.core.internal.entity._model import class_index, model_of
 from parallax.core.internal.execution import prepare_model
 from parallax.core.internal.metamodel import EntityIdentity
 from parallax.core.internal.object_query import ObjectQueryNode, object_query
@@ -74,11 +79,11 @@ def canonical_document(query: ObjectQuery[Any, Any], model: DomainModel) -> dict
     return serialize(canonical_query(query, model))
 
 
-def authored_document(query: ObjectQuery[Any, Any]) -> dict[str, object]:
-    """``query``'s Object Query document as authored, for a query the export
-    refuses. Nothing is judged, and an authored form no refused query uses raises."""
+def authored_document(query: ObjectQuery[Any, Any], model: DomainModel) -> dict[str, object]:
+    """``query``'s Object Query document as authored, for a query the export under
+    ``model`` refuses. Nothing is judged, an unfinished path keeps the Python names it
+    was written with, and an authored form no refused query uses raises."""
     authored = typed_read_query(query)
-    assert not authored.includes
     return serialize(
         object_query(
             authored.target,
@@ -87,6 +92,10 @@ def authored_document(query: ObjectQuery[Any, Any]) -> dict[str, object]:
             temporal=authored.temporal,
             order_by=authored.order_by,
             limit=authored.limit,
+            includes=tuple(
+                include_path_node(path, authored.target, model_of(model), class_index(model))
+                for path in authored.includes
+            ),
         )
     )
 
@@ -110,6 +119,9 @@ def _authored_node(authored: AuthoredPredicate) -> PredicateNode:
                     return Range(subject, lower, upper)
                 case _:
                     raise NotImplementedError(operator)
+        case UnfinishedOperation(AuthoredMemberPath() as path, Compare(op=op), (operand,)):
+            literal = cast("ScalarLiteral", operand)
+            return Comparison(op, FieldSubject(_authored_path(path)), literal)
         case AuthoredQuantifier(kind=kind, collection=collection, where=where):
             return Quantifier(
                 kind, _authored_path(collection), None if where is None else _authored_node(where)

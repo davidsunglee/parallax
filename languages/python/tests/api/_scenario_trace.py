@@ -18,8 +18,9 @@ from parallax.conformance._lanes import scenario as scenario_lane
 from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance._lifecycle_recording import RecordedRoot
 from parallax.conformance._mechanism.flat_rows import flat_rows
+from parallax.conformance._mechanism.given_state import apply_given_apply, apply_given_corrupt
 from parallax.conformance.class_models import MODELS
-from parallax.core import Entity, ObjectQuery
+from parallax.core import DomainModel, Entity, ObjectQuery
 from parallax.core._execution._options import OMITTED, Omitted
 from parallax.core.execution_lifecycle import (
     OuterInvocation,
@@ -27,8 +28,11 @@ from parallax.core.execution_lifecycle import (
     TransactionInvocationFinished,
     TransactionInvocationStarted,
 )
+from parallax.core.internal.base import ConflictError, ParallaxError
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import IsolationLevel
+from parallax.core.internal.entity._declaration import wire_names_of
+from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.execution import RetryPolicy
 from parallax.snapshot import (
     Database,
@@ -38,11 +42,12 @@ from parallax.snapshot import (
     TxnContext,
     WireEntity,
 )
-from tests._support.bindings import TEST_BINDING
+from tests._support.bindings import TEST_BINDING, bound_model
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import (
     CollectionKinds,
     case_document,
+    case_fixtures,
     compare_binds,
     compare_graph,
     compare_rows,
@@ -52,6 +57,7 @@ from tests._support.corpus import (
 from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
 from tests._support.sweep_goldens import entry_binds
+from tests.api._typed_write_runner import member_value, served_class
 
 __all__ = [
     "TracedDatabase",
@@ -61,7 +67,9 @@ __all__ = [
     "grade_find",
     "grade_scenario",
     "grade_stored_inserts",
+    "grade_table_state",
     "grade_write_binds",
+    "reset_for",
     "wire_rows",
 ]
 
@@ -93,13 +101,14 @@ class TracedUnit:
     called, and how it ended.
 
     It is ``rolledBack`` only where the callback's own exception ended it. An
-    exception a verb or the commit raised leaves it ``failed``.
+    exception a verb or the commit raised leaves it ``failed``, with that ``error``.
     """
 
     concurrency: ConcurrencyPreference | Omitted
     calls: list[TracedCall] = dataclasses.field(default_factory=list[TracedCall])
     cost: int = 0
     outcome: Literal["committed", "rolledBack", "failed"] = "failed"
+    error: BaseException | None = None
 
 
 class _TracedTransaction:
@@ -205,12 +214,43 @@ class TracedDatabase(ScopedDatabase):
         except BaseException as error:
             if raised == [error] and all(call.error is not error for call in unit.calls):
                 unit.outcome = "rolledBack"
+            unit.error = error
             raise
         else:
             unit.outcome = "committed"
             return result
         finally:
             unit.cost = self.observation.database_calls - mark
+
+
+def reset_for(case: case_format.Case, profile_run: Any) -> DomainModel:
+    """Provision one case's schema, fixtures and given state, and answer the model to
+    connect with.
+
+    The schema comes from the case's own corpus model and the Domain Model from
+    the class family mirroring it: the two are structurally identical (the
+    descriptor no-drift guard is the proof), and only the class-backed model
+    carries the class index a Typed read materializes instances by.
+    """
+    setup = engine.load_case_setup_metamodel(case)
+    profile_run.reset(setup, case_fixtures(case), TEST_BINDING)
+    apply_given_apply(case, profile_run.port)
+    apply_given_corrupt(case, setup, profile_run.port)
+    return MODELS[Path(case.model).stem]
+
+
+def grade_table_state(case: case_format.Case, served: DomainModel, profile_run: Any) -> None:
+    """Hold every table whose end state ``case`` states to the rows it states."""
+    stated = cast(
+        "dict[str, dict[str, list[dict[str, Any]]]]",
+        case_document(case)["then"].get("tableState", {}),
+    )
+    if not stated:
+        return
+    stored = engine.read_table_state(profile_run.port, bound_model(model_of(served)))
+    for qualifier, tables in stated.items():
+        for table, rows in tables.items():
+            compare_rows([dict(row) for row in stored[qualifier][table]], rows)
 
 
 def grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
@@ -222,7 +262,11 @@ def grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
     served = MODELS[Path(case.model).stem]
     assert canonical_document(call.query, served) == step["objectQuery"], (case.case_id, index)
     if "expectRows" in step:
-        compare_rows([instance_row(node) for node in call.snapshot.results()], step["expectRows"])
+        cls = served_class(served, step["objectQuery"]["target"])
+        compare_rows(
+            [instance_row(node) for node in call.snapshot.results()],
+            [_carried_row(cls, row) for row in step["expectRows"]],
+        )
     if "expectGraph" in step:
         model = engine.load_case_metamodel(case)
         observed = scenario_lane.read_step_graph(
@@ -241,6 +285,21 @@ def grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
         )
 
 
+def _carried_row(cls: type[Entity], row: _Step) -> dict[str, Any]:
+    """``row`` with each Value Object it states as the instance a caller reads, whose
+    absent members answer ``None``."""
+    names = wire_names_of(cls)
+    occurrences = {
+        column: names.py_to_name[py_name]
+        for column, py_name in names.column_to_py.items()
+        if py_name in names.vo_classes
+    }
+    return {
+        column: member_value(cls, occurrences[column], stated) if column in occurrences else stated
+        for column, stated in row.items()
+    }
+
+
 def _grade_target(case: case_format.Case, authored: _Step, call: TracedCall) -> None:
     """Hold the query a set-based verb was given to the target ``authored`` states."""
     document = canonical_document(call.query, MODELS[Path(case.model).stem])
@@ -256,11 +315,13 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
     commit belonging to the group's last step. An ungrouped find is a standalone
     ``find``, and an ungrouped write a ``transact`` of its own, whose finds are the
     resolving reads it owes. An action step reaches no verb here, so its cost is
-    whatever the total holds beyond the steps that do.
+    whatever the total holds beyond the steps that do. A state-graded case states no
+    Database Calls.
     """
     case = corpus_case(case_id)
     document = case_document(case)
     steps = cast("list[_Step]", document["when"]["scenario"])
+    counted = document.get("grading") != "state"
     fates = cast("Mapping[str, _Step]", document["then"].get("units", {}))
     entries = iter(db.entries)
     groups: dict[str, tuple[TracedUnit, list[TracedCall]]] = {}
@@ -283,7 +344,7 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
                 _grade_writes(
                     case, index, step, [call for call in entry.calls if call.verb != "find"]
                 )
-            assert entry.cost == step["databaseCalls"], where
+            assert not counted or entry.cost == step["databaseCalls"], where
             continue
 
         if label not in groups:
@@ -301,14 +362,28 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
         cost = sum(call.cost for call in calls)
         if all(later.get("uow") != label for later in steps[index + 1 :]):
             assert not remaining, (where, remaining)
-            assert unit.outcome == fates.get(label, {"outcome": "committed"})["outcome"], where
+            _grade_fate(case, unit, fates.get(label, {"outcome": "committed"}))
             cost += unit.cost - sum(call.cost for call in unit.calls)
-        assert cost == step["databaseCalls"], where
+        assert not counted or cost == step["databaseCalls"], where
 
     assert next(entries, None) is None, case_id
-    assert db.observation.database_calls == case_format.database_calls(case, db.dialect_name), (
-        case_id
-    )
+    if counted:
+        assert db.observation.database_calls == case_format.database_calls(case, db.dialect_name), (
+            case_id
+        )
+
+
+def _grade_fate(case: case_format.Case, unit: TracedUnit, fate: _Step) -> None:
+    """Hold how ``unit`` ended to ``fate``: a flush failure is the conflict its commit
+    raised, naming the object the case states."""
+    if "flushFailure" not in fate:
+        assert unit.outcome == fate["outcome"], case.case_id
+        return
+    assert unit.outcome == "failed", case.case_id
+    assert isinstance(unit.error, ConflictError), (case.case_id, unit.error)
+    assert all(call.error is not unit.error for call in unit.calls), case.case_id
+    failure = scenario_lane.flush_failure(engine.load_case_metamodel(case), unit.error, at="commit")
+    assert failure == fate["flushFailure"], case.case_id
 
 
 def _mutations(step: _Step) -> list[_Step]:
@@ -318,8 +393,8 @@ def _mutations(step: _Step) -> list[_Step]:
 
 def _grade_writes(case: case_format.Case, index: int, step: _Step, calls: list[TracedCall]) -> None:
     mutations = _mutations(step)
-    assert [(call.verb, call.error) for call in calls] == [
-        (_verb(mutation), None) for mutation in mutations
+    assert [(call.verb, _refusal(call)) for call in calls] == [
+        (_verb(mutation), mutation.get("expectError")) for mutation in mutations
     ], (case.case_id, index)
     for mutation, call in zip(mutations, calls, strict=True):
         if "target" in mutation:
@@ -331,9 +406,19 @@ def _grade_writes(case: case_format.Case, index: int, step: _Step, calls: list[T
 
 def _verb(mutation: _Step) -> str:
     """The Typed verb a mutation names: a bounded one is its plain verb given
-    ``until``, and a set-based one its ``_where`` spelling."""
+    ``until``, a set-based one its ``_where`` spelling, and one stating the revision
+    its caller observed its ``_if`` spelling."""
     verb = cast("str", mutation["mutation"]).removesuffix("Until")
-    return f"{verb}_where" if "target" in mutation else verb
+    if "target" in mutation:
+        return f"{verb}_where"
+    return f"{verb}_if" if {"ifVersion", "ifTxStart"} & mutation.keys() else verb
+
+
+def _refusal(call: TracedCall) -> str | None:
+    if call.error is None:
+        return None
+    assert isinstance(call.error, ParallaxError), call.error
+    return call.error.code
 
 
 def wire_rows(
@@ -351,9 +436,13 @@ def grade_edited_copy(source: Entity, copy: Entity, mutate: _Step) -> None:
     """Hold ``copy`` to a distinct value holding what ``mutate`` assigns over what
     ``source`` holds, and to the rows the step states."""
     assert copy is not source
-    compare_rows([instance_document(copy)], [instance_document(source) | mutate.get("set", {})])
+    cls = type(source)
+    assigned = {
+        name: member_value(cls, name, literal) for name, literal in mutate.get("set", {}).items()
+    }
+    compare_rows([instance_document(copy)], [instance_document(source) | assigned])
     if "expectRows" in mutate:
-        compare_rows([instance_row(copy)], mutate["expectRows"])
+        compare_rows([instance_row(copy)], [_carried_row(cls, row) for row in mutate["expectRows"]])
 
 
 def _ending(root: RecordedRoot) -> str:
@@ -399,8 +488,8 @@ def grade_executions(case: case_format.Case, observation: LifecycleObservation) 
 
 def grade_write_binds(case_id: str, observation: LifecycleObservation) -> None:
     """Hold the binds of every write that reached the database to the ones the case's
-    own writes declare, statement for statement: each write step's statements and
-    each find's ``flush``.
+    own writes declare, statement for statement: a write sequence's statements, or
+    each write step's statements and each find's ``flush``.
 
     The corpus owns the SQL text and the wire executors grade it; what a run of the
     public API owes is that it writes the case's values in the case's order. A
@@ -408,19 +497,25 @@ def grade_write_binds(case_id: str, observation: LifecycleObservation) -> None:
     inserted value, or a close at another instant can leave every row it re-reads
     unchanged.
     """
-    steps = cast("list[_Step]", case_document(corpus_case(case_id))["when"]["scenario"])
-    expected = [
-        entry_binds(statement)
-        for step in steps
+    expected = [entry_binds(statement) for statement in _write_statements(case_id)]
+    observed = [statement.binds for statement in observation.writes]
+    assert len(observed) == len(expected), (case_id, observed)
+    for emitted, golden in zip(observed, expected, strict=True):
+        compare_binds(emitted, golden)
+
+
+def _write_statements(case_id: str) -> list[dict[str, Any]]:
+    document = case_document(corpus_case(case_id))
+    if "writeSequence" in document["when"]:
+        return cast("list[dict[str, Any]]", document["then"]["statements"])
+    return [
+        statement
+        for step in cast("list[_Step]", document["when"]["scenario"])
         for statement in cast(
             "list[dict[str, Any]]",
             step.get("flush", []) + (step.get("statements", []) if "write" in step else []),
         )
     ]
-    observed = [statement.binds for statement in observation.writes]
-    assert len(observed) == len(expected), (case_id, observed)
-    for emitted, golden in zip(observed, expected, strict=True):
-        compare_binds(emitted, golden)
 
 
 def grade_stored_inserts(case: case_format.Case, db: ScopedDatabase) -> None:

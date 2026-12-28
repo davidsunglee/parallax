@@ -23,9 +23,8 @@ from parallax.conformance._lifecycle_observation import (
     execution_lifecycle_observation,
 )
 from parallax.conformance._mechanism import envelope
-from parallax.conformance._mechanism.given_state import apply_given_apply
 from parallax.conformance.animal_owner import Person as AnimalOwnerPerson
-from parallax.conformance.api_suite import MIXED_FORM_STORIES, WIRE_READS
+from parallax.conformance.api_suite import WIRE_READS
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.composed_beast_document_models import Fox as DocumentFox
 from parallax.conformance.composed_beast_document_models import Wolf as DocumentWolf
@@ -70,7 +69,7 @@ from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import IsolationLevel
 from parallax.core.internal.entity import UnloadedRelationshipError
-from parallax.core.internal.entity._model import class_index, model_of
+from parallax.core.internal.entity._model import class_index
 from parallax.core.internal.execution import RetryPolicy, prepare_model
 from parallax.core.internal.metamodel import EntityIdentity
 from parallax.core.internal.read_delivery import InvalidData, InvalidDataError
@@ -88,12 +87,11 @@ from parallax.snapshot import (
     view,
 )
 from tests._support.api_trials import exercises, trials
-from tests._support.bindings import TEST_BINDING, bound_model
+from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import (
     CollectionKinds,
     case_document,
-    case_fixtures,
     compare_graph,
     compare_rows,
     instance_document,
@@ -109,7 +107,9 @@ from tests.api._scenario_trace import (
     grade_find,
     grade_scenario,
     grade_stored_inserts,
+    grade_table_state,
     grade_write_binds,
+    reset_for,
     wire_rows,
 )
 
@@ -140,48 +140,7 @@ def _canonical_name(model: DomainModel, instance: Entity) -> str:
 
 
 def _reset_for(case_id: str, profile_run: Any) -> DomainModel:
-    """Provision one case's schema and fixtures, and answer the model to connect with.
-
-    The schema comes from the case's own corpus model and the Domain Model from
-    the class family mirroring it: the two are structurally identical (the
-    descriptor no-drift guard is the proof), and only the class-backed model
-    carries the class index a story's own observing find needs to materialize
-    typed instances.
-    """
-    case = corpus_case(case_id)
-    profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
-    apply_given_apply(case, profile_run.port)
-    return MODELS[Path(case.model).stem]
-
-
-def _run_write_story(story: WriteStory, profile_run: Any) -> None:
-    meta = _reset_for(story.case_id, profile_run)
-    # A story's scripted-clock factory supplies this consumer with a fresh
-    # clock independent of `test_write_no_drift.py`.
-    clock = story.clock() if story.clock is not None else None
-    db = TracedDatabase(profile_run.port, meta, clock=clock)
-    result = story.run(db)
-
-    case = corpus_case(story.case_id)
-    document = case_document(case)
-    expected_state = cast(
-        "dict[str, dict[str, list[dict[str, Any]]]]", document["then"].get("tableState", {})
-    )
-    if "scenario" in document["when"]:
-        grade_scenario(story.case_id, db)
-    else:
-        assert expected_state, story.case_id
-        _assert_database_calls(case, db)
-    if result is not None:
-        # A scenario's `expectRows` is INSTANCE-form, m-case-format —
-        # physical-column-keyed, `instance_row`, never canonical camelCase.
-        compare_rows([instance_row(row) for row in result], _final_find_expect_rows(story.case_id))
-    if expected_state:
-        observed_state = engine.read_table_state(profile_run.port, bound_model(model_of(meta)))
-        assert set(observed_state) >= set(expected_state), (story.case_id, observed_state)
-        for qualifier, tables in expected_state.items():
-            for table, expected_rows in tables.items():
-                compare_rows([dict(row) for row in observed_state[qualifier][table]], expected_rows)
+    return reset_for(corpus_case(case_id), profile_run)
 
 
 @pytest.mark.parametrize(
@@ -192,12 +151,25 @@ def _run_write_story(story: WriteStory, profile_run: Any) -> None:
     ),
 )
 def test_story_runs_through_the_shipped_surface(story: WriteStory, profile_run: Any) -> None:
-    _run_write_story(story, profile_run)
+    meta = _reset_for(story.case_id, profile_run)
+    # A story's scripted-clock factory supplies this consumer with a fresh
+    # clock independent of `test_write_no_drift.py`.
+    clock = story.clock() if story.clock is not None else None
+    db = TracedDatabase(profile_run.port, meta, clock=clock)
+    result = story.run(db)
 
-
-@pytest.mark.parametrize("case_id", sorted(MIXED_FORM_STORIES))
-def test_a_story_mixing_both_forms_leaves_its_cases_state(case_id: str, profile_run: Any) -> None:
-    _run_write_story(WRITE_STORIES_BY_ID[case_id], profile_run)
+    case = corpus_case(story.case_id)
+    document = case_document(case)
+    if "scenario" in document["when"]:
+        grade_scenario(story.case_id, db)
+    else:
+        assert "tableState" in document["then"], story.case_id
+        _assert_database_calls(case, db)
+    if result is not None:
+        # A scenario's `expectRows` is INSTANCE-form, m-case-format —
+        # physical-column-keyed, `instance_row`, never canonical camelCase.
+        compare_rows([instance_row(row) for row in result], _final_find_expect_rows(story.case_id))
+    grade_table_state(case, meta, profile_run)
 
 
 # --------------------------------------------------------------------------- #

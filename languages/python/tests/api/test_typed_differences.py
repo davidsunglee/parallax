@@ -7,6 +7,7 @@ nearest public spelling of its input. `test_object_query_no_drift` and
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from decimal import Decimal
@@ -20,8 +21,21 @@ from parallax.conformance import engine
 from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.dormant_position_models import Concept, Prototype, Sloop, Widget
-from parallax.conformance.read_models import CardPayment, CashPayment, Magazine, Payment
-from parallax.conformance.story_models import Account
+from parallax.conformance.predicate_models import Basket
+from parallax.conformance.read_models import (
+    CardPayment,
+    CashPayment,
+    Magazine,
+    Payment,
+)
+from parallax.conformance.story_models import (
+    ORDERS_MODEL,
+    Account,
+    Order,
+    Position,
+    Wallet,
+)
+from parallax.conformance.value_type_models import ColumnsCollectionTwinItem
 from parallax.conformance.vo_models import (
     Contact,
     ContactAddress,
@@ -29,16 +43,20 @@ from parallax.conformance.vo_models import (
     ContactPoint,
     Customer,
 )
-from parallax.core import EditError, Entity
+from parallax.core import Attr, DomainModel, EditError, Entity, ObjectQuery, attr
 from parallax.core.internal.base import InvalidValueError, UsageError
 from parallax.core.internal.entity import AttributeAssignment
 from parallax.snapshot import Database, ScopedDatabase
+from tests._support import snapshot_models as sm
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_fixtures
 from tests._support.errors import raises_code
+from tests._support.query_probes import canonical_document, predicate_document
 from tests._support.root_ownership import own_root
 
+_ITEM = ColumnsCollectionTwinItem
+_INSTANT = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
 _ADDRESS = ContactAddress(
     street="1 Main St",
     city="Oslo",
@@ -80,13 +98,103 @@ def _constructed(cls: type[Any], **members: object) -> Callable[[], object]:
         pytest.param(
             AttributeError, lambda: cast("Any", Customer.address).any(), id="m-value-object-036"
         ),
+        pytest.param(
+            AttributeError, lambda: cast("Any", _ITEM.counts).asc(), id="m-object-query-010"
+        ),
+        pytest.param(UsageError, lambda: Order.name.is_null(), id="m-predicate-050"),
+        pytest.param(UsageError, lambda: _ITEM.tags == "urgent", id="m-predicate-052"),
+        pytest.param(UsageError, lambda: _ITEM.detail.labels == "x", id="m-predicate-053"),
+        pytest.param(AttributeError, lambda: Customer.address.phones.type, id="m-predicate-054"),
+        pytest.param(
+            UsageError, lambda: _ITEM.where(_ITEM.tags.element == "urgent"), id="m-predicate-056"
+        ),
+        pytest.param(TypeError, lambda: cast("Any", Order.items.exists)(), id="m-predicate-058"),
+        pytest.param(
+            TypeError,
+            lambda: Customer.address.geo.exists(Customer.address.geo.country == "US"),
+            id="m-predicate-107",
+        ),
+        pytest.param(TypeError, lambda: ~cast("Any", Order.all), id="m-predicate-023"),
     ],
 )
-def test_a_malformed_path_is_refused_while_the_query_is_written(
+def test_a_query_step_no_class_offers_is_refused_while_the_query_is_written(
     error: type[Exception], attempt: Callable[[], object]
 ) -> None:
     with pytest.raises(error):
         attempt()
+
+
+def test_an_attribute_without_a_direction_is_no_sort_key() -> None:
+    query = Order.where(Order.all)
+    with pytest.raises(AttributeError):
+        query.order_by(cast("Any", Order.sku))
+    assert canonical_document(query.order_by(Order.sku.asc()), ORDERS_MODEL)["orderBy"] == [
+        {"attr": "parallax.compatibility.Order.sku", "direction": "asc"}
+    ]
+
+
+class _ArchiveVariant(Entity, name="SharedVariant", namespace="archive", table="archive_shared"):
+    id: Attr[int] = attr(primary_key=True)
+    archive_label: Attr[str] = attr(max_length=16)
+
+
+class _CatalogVariant(Entity, name="SharedVariant", namespace="catalog", table="catalog_shared"):
+    id: Attr[int] = attr(primary_key=True)
+    catalog_label: Attr[str] = attr(max_length=16)
+
+
+@pytest.mark.parametrize(
+    ("query", "model", "path"),
+    [
+        pytest.param(
+            _ArchiveVariant.where(_ArchiveVariant.archive_label == "A-1"),
+            DomainModel(_ArchiveVariant, _CatalogVariant),
+            "archive.SharedVariant.archiveLabel",
+            id="m-predicate-048",
+        ),
+        pytest.param(
+            sm.Animal.where(cast("Any", sm.Dog.name == "Rex")),
+            sm.ANIMAL_MODEL,
+            "parallax.compatibility.Animal.name",
+            id="m-predicate-049",
+        ),
+    ],
+)
+def test_a_member_names_the_entity_that_declares_it(
+    query: ObjectQuery[Any, Any], model: DomainModel, path: str
+) -> None:
+    comparison = cast("dict[str, object]", predicate_document(query, model)["eq"])
+    assert comparison["path"] == path
+
+
+@pytest.mark.parametrize(
+    ("case_id", "query", "code"),
+    [
+        pytest.param(
+            "m-predicate-057",
+            Order.where(Order.items.any(cast("Any", Order.name == "Ada"))),
+            "attribute-outside-active-position",
+            id="m-predicate-057",
+        ),
+        pytest.param(
+            "m-predicate-108",
+            Basket.where(Basket.owner.exists(cast("Any", Basket.label == "one"))),
+            "attribute-outside-active-position",
+            id="m-predicate-108",
+        ),
+        pytest.param(
+            "m-temporal-read-024",
+            Position.where(Position.all),
+            "query-clause-invalid",
+            id="m-temporal-read-024",
+        ),
+    ],
+)
+def test_a_read_refuses_a_query_by_a_rule_of_its_own(
+    case_id: str, query: ObjectQuery[Any, Any], code: str, profile_run: Any
+) -> None:
+    with _without_database_calls(case_id, profile_run) as db, raises_code(UsageError, code):
+        db.find(query)
 
 
 @pytest.mark.parametrize(
@@ -215,12 +323,38 @@ def test_an_assignment_naming_another_classs_member_is_refused(
         db.transact(lambda tx: tx.amend(tx.insert(instance), assignment))
 
 
+@pytest.mark.parametrize(
+    "assign",
+    [
+        pytest.param(lambda: Account.version.set(2), id="m-concurrency-044"),
+        pytest.param(lambda: Position.tx_start.set(_INSTANT), id="m-temporal-write-086"),
+        pytest.param(lambda: Position.tx_end.set(_INSTANT), id="m-temporal-write-087"),
+        pytest.param(lambda: Position.valid_start.set(_INSTANT), id="m-temporal-write-088"),
+        pytest.param(lambda: Position.valid_end.set(_INSTANT), id="m-temporal-write-089"),
+    ],
+)
+def test_no_assignment_names_a_framework_owned_member(assign: Callable[[], object]) -> None:
+    with raises_code(EditError, "edit-rejected") as caught:
+        assign()
+    assert caught.value.codes == {"edit-framework-owned"}
+
+
 def test_a_native_value_outside_its_type_is_refused_as_a_value() -> None:
     # `m-pk-gen-024` and `m-unit-work-098`
     with raises_code(EditError, "edit-rejected"):
         Account.balance.set(cast("Any", {"increment": 5}))
     with raises_code(EditError, "edit-rejected"):
         Account.balance.set(Decimal("99999999999999999999.00"))
+    # `m-predicate-write-014` and `m-predicate-write-063`
+    with raises_code(EditError, "edit-rejected"):
+        _ITEM.counts.set(cast("Any", (5, "6")))
+    with raises_code(EditError, "edit-rejected"):
+        Customer.address.set(cast("Any", {"street": 1, "city": "Oslo"}))
+
+
+def test_a_native_integer_is_a_numeric_value() -> None:
+    # `m-predicate-write-062` refuses the JSON number 7 where a decimal string is owed.
+    assert Wallet.balance.set(cast("Any", 7)).value == Decimal(7)
 
 
 def test_a_constructed_value_outside_its_type_is_refused_by_the_write(profile_run: Any) -> None:

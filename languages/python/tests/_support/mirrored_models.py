@@ -1,11 +1,9 @@
-# ruff: noqa: UP037 - Relationship targets remain strings until model formation.
-
 """The corpus models the class frontend mirrors, each as one Domain Model.
 
 Every model here composes exactly the classes of one corpus model, so the
 descriptor no-drift guard can compare the accepted Metamodel a class family
-forms against the one that model's YAML forms. Most are **re-exported** from
-the installed ``parallax.conformance`` package, so the API-suite's own execution
+forms against the one that model's YAML forms. Most are the installed
+``parallax.conformance`` package's own ``MODELS``, so the API-suite's execution
 and this proof measure the same composition rather than a second one over a
 second copy of the same classes — a redundancy the guard gains nothing from,
 not a composition a class could not join.
@@ -21,254 +19,97 @@ the engine reads the live ``Attr[T]`` / ``Rel[T]`` annotation objects, so a
 scalar attribute's neutral type is inferred from ``T``.
 """
 
-import datetime as dt
-import uuid
 from collections.abc import Mapping
 from decimal import Decimal
 from types import MappingProxyType
 
-from parallax.conformance.animal_owner import ANIMAL_MODEL
-from parallax.conformance.composed_beast_document_models import COMPOSED_BEAST_DOCUMENT_READER
-from parallax.conformance.composed_beast_models import COMPOSED_BEAST_READER
-from parallax.conformance.dormant_position_document_models import DORMANT_POSITION_DOCUMENT
-from parallax.conformance.dormant_position_models import DORMANT_POSITION_COLUMNS
-from parallax.conformance.edit_models import NOTE_MODEL
-from parallax.conformance.graph_models import INVOICE_MODEL, POLICY_MODEL
-from parallax.conformance.identifier_models import (
-    IDENTIFIER_TPCS_DOCUMENT,
-    IDENTIFIER_TPH_DOCUMENT,
-    IDENTIFIER_TYPES,
+from parallax.conformance.class_models import MODELS
+from parallax.conformance.document_layout_models import (
+    DOCUMENT_LAYOUT_MODEL,
+    Beacon,
+    Charter,
+    Traveler,
+    TravelerAddress,
+    TravelerGeo,
+    Trip,
 )
 from parallax.conformance.key_sequence_models import (
-    PK_AUDIT_MODEL,
     PK_KEY_SEQUENCE_MODEL,
     PK_SEQUENCE_MODEL,
     Badge,
     KeySequencePass,
     Ticket,
 )
-from parallax.conformance.rate_sheet_document_models import RATE_SHEET_DOCUMENT_MODEL
 from parallax.conformance.read_models import (
     BALANCE_MODEL,
-    DOCUMENT_MODEL,
     PAYMENT_MODEL,
-    PERSON_MODEL,
-    PREDICATE_TRAVERSAL_MODEL,
-    RATE_MODEL,
-    RATE_SHEET_MODEL,
-    READ_ONLY_INHERITANCE_MODEL,
-    SCALARS_MODEL,
     Balance,
     Passport,
-    Payment,
     Person,
 )
-from parallax.conformance.story_models import (
-    ACCOUNT_MODEL,
-    ORDERS_MODEL,
-    POSITION_MODEL,
-    WALLET_MODEL,
-    Account,
+from parallax.conformance.story_models import ACCOUNT_MODEL, Account
+from parallax.conformance.value_type_models import (
+    DOCUMENT_CODEC_MODEL,
+    WRITABLE_SCALARS_MODEL,
+    Sample,
+    SampleEntry,
+    SampleOrigin,
+    SampleProfile,
+    WritableScalar,
 )
-from parallax.conformance.vo_models import (
-    BRANCH_MODEL,
-    CONTACT_MODEL,
-    CUSTOMER_MODEL,
-    SHIPMENT_MODEL,
-    SUPPLIER_MODEL,
-    Branch,
-    Contact,
-    Shipment,
-    Supplier,
-)
+from parallax.conformance.vo_models import BRANCH_MODEL, Branch, Contact
 from parallax.core import (
-    ONE_TO_MANY,
     AbstractRoot,
     Attr,
-    Bitemporal,
     ConcreteSubtype,
     Document,
     DomainModel,
     Entity,
-    Float32,
     Int32,
-    Rel,
     TablePerHierarchy,
-    TxTemporal,
-    ValueObject,
     attr,
     index,
-    rel,
 )
-from parallax.core.internal.metamodel import TablePerConcreteSubtype
 
 _NS = "parallax.compatibility"
 
 __all__ = [
+    "ACCOUNT_MODEL",
+    "BALANCE_MODEL",
+    "BRANCH_MODEL",
     "DOCUMENT_CODEC_MODEL",
     "DOCUMENT_LAYOUT_MODEL",
     "MIRRORED",
+    "PAYMENT_MODEL",
     "PK_KEY_SEQUENCE_MODEL",
     "PK_SEQUENCE_MODEL",
-    "SCALAR_COLLECTION_COLUMNS_MODEL",
-    "SCALAR_COLLECTION_DOCUMENT_MODEL",
     "TAXPAYER_MODEL",
     "UNMIRRORED",
+    "VERSIONED_PAYMENT_DOCUMENT_MODEL",
     "WRITABLE_SCALARS_MODEL",
     "Account",
     "Badge",
     "Balance",
     "Beacon",
     "Branch",
+    "Charter",
     "Contact",
+    "DocumentVersionedCardPayment",
     "KeySequencePass",
-    "Ledger",
     "Passport",
-    "Payment",
     "Person",
-    "Shipment",
-    "Supplier",
+    "Sample",
+    "SampleEntry",
+    "SampleOrigin",
+    "SampleProfile",
     "Taxpayer",
     "Ticket",
     "Traveler",
+    "TravelerAddress",
+    "TravelerGeo",
     "Trip",
     "WritableScalar",
 ]
-
-
-class WritableScalar(
-    Entity,
-    table="writable_scalars",
-    namespace=_NS,
-):
-    """Mirror of ``models/writable-scalars.yaml``: the neutral scalars no other
-    mirrored model reaches — ``Float32`` under the two-variant ``float`` family,
-    ``bytes``, ``time``, ``uuid``, and a ``decimal`` precision/scale away from
-    the corpus's ubiquitous money column."""
-
-    id: Attr[int] = attr(primary_key=True)
-    f32: Attr[float | None] = attr(type=Float32)
-    f64: Attr[float | None]
-    payload: Attr[bytes | None]
-    local_time: Attr[dt.time | None]
-    external_id: Attr[uuid.UUID | None]
-    amount: Attr[Decimal | None] = attr(precision=18, scale=4)
-    label: Attr[str | None] = attr(max_length=8)
-
-
-WRITABLE_SCALARS_MODEL = DomainModel(WritableScalar)
-
-
-class SampleOrigin(ValueObject):
-    city: Attr[str | None]
-    since: Attr[dt.date | None]
-
-
-class SampleEntry(ValueObject):
-    kind: Attr[str | None]
-    active: Attr[bool | None]
-    price: Attr[Decimal | None] = attr(precision=12, scale=2)
-    issued: Attr[dt.date | None]
-
-
-class SampleProfile(ValueObject):
-    """One leaf of every declarable neutral type, plus a nested ``one`` and a
-    nested ``many`` occurrence."""
-
-    flag: Attr[bool | None]
-    small: Attr[int | None] = attr(type=Int32)
-    big: Attr[int | None]
-    ratio: Attr[float | None] = attr(type=Float32)
-    measure: Attr[float | None]
-    text: Attr[str | None]
-    amount: Attr[Decimal | None] = attr(precision=12, scale=2)
-    blob: Attr[bytes | None]
-    day: Attr[dt.date | None]
-    clock: Attr[dt.time | None]
-    instant: Attr[dt.datetime | None]
-    token: Attr[uuid.UUID | None]
-    origin: Attr[SampleOrigin | None]
-    entries: Attr[tuple[SampleEntry, ...]]
-
-
-class Sample(
-    Entity,
-    table="sample",
-    namespace=_NS,
-):
-    """Mirror of ``models/document-codec.yaml``: the only corpus model whose Value
-    Object reaches every row of the portable leaf encoding table, so it is also the
-    only one that proves a `Decimal`, `bytes`, `time`, `timestamp`, or `uuid` leaf is
-    declarable INSIDE an occurrence rather than only as an Entity Attribute."""
-
-    id: Attr[int] = attr(primary_key=True)
-    label: Attr[str] = attr(max_length=64)
-    profile: Attr[SampleProfile | None]
-
-
-DOCUMENT_CODEC_MODEL = DomainModel(Sample)
-
-
-class CollectionTwinDetail(ValueObject):
-    labels: Attr[tuple[str, ...]]
-
-
-class CollectionTwinNote(ValueObject):
-    words: Attr[tuple[str, ...]]
-
-
-class CollectionTwinPart(ValueObject):
-    sku: Attr[str]
-    marks: Attr[tuple[int, ...]] = attr(type=Int32)
-    note: Attr[CollectionTwinNote | None]
-
-
-class ColumnsCollectionTwinItem(
-    Entity, name="CollectionTwinItem", table="collection_twin", namespace=_NS
-):
-    id: Attr[int] = attr(primary_key=True)
-    flags: Attr[tuple[bool, ...]]
-    smalls: Attr[tuple[int, ...]] = attr(type=Int32)
-    counts: Attr[tuple[int, ...]]
-    ratios: Attr[tuple[float, ...]] = attr(type=Float32)
-    scores: Attr[tuple[float, ...]]
-    amounts: Attr[tuple[Decimal, ...]] = attr(precision=12, scale=2)
-    tags: Attr[tuple[str, ...]]
-    blobs: Attr[tuple[bytes, ...]]
-    days: Attr[tuple[dt.date, ...]]
-    clocks: Attr[tuple[dt.time, ...]]
-    instants: Attr[tuple[dt.datetime, ...]]
-    tokens: Attr[tuple[uuid.UUID, ...]]
-    detail: Attr[CollectionTwinDetail | None]
-    parts: Attr[tuple[CollectionTwinPart, ...]]
-
-
-class DocumentCollectionTwinItem(
-    Entity,
-    name="CollectionTwinItem",
-    table="collection_twin",
-    namespace=_NS,
-    layout=Document,
-):
-    id: Attr[int] = attr(primary_key=True)
-    flags: Attr[tuple[bool, ...]]
-    smalls: Attr[tuple[int, ...]] = attr(type=Int32)
-    counts: Attr[tuple[int, ...]]
-    ratios: Attr[tuple[float, ...]] = attr(type=Float32)
-    scores: Attr[tuple[float, ...]]
-    amounts: Attr[tuple[Decimal, ...]] = attr(precision=12, scale=2)
-    tags: Attr[tuple[str, ...]]
-    blobs: Attr[tuple[bytes, ...]]
-    days: Attr[tuple[dt.date, ...]]
-    clocks: Attr[tuple[dt.time, ...]]
-    instants: Attr[tuple[dt.datetime, ...]]
-    tokens: Attr[tuple[uuid.UUID, ...]]
-    detail: Attr[CollectionTwinDetail | None]
-    parts: Attr[tuple[CollectionTwinPart, ...]]
-
-
-SCALAR_COLLECTION_COLUMNS_MODEL = DomainModel(ColumnsCollectionTwinItem)
-SCALAR_COLLECTION_DOCUMENT_MODEL = DomainModel(DocumentCollectionTwinItem)
 
 
 class Taxpayer(
@@ -289,187 +130,6 @@ class Taxpayer(
 
 
 TAXPAYER_MODEL = DomainModel(Taxpayer)
-
-
-class TravelerGeo(ValueObject):
-    country: Attr[str | None]
-
-
-class TravelerAddress(ValueObject):
-    city: Attr[str | None]
-    geo: Attr[TravelerGeo | None]
-
-
-class TravelerTag(ValueObject):
-    label: Attr[str | None]
-
-
-class Traveler(
-    Entity,
-    table="traveler",
-    namespace=_NS,
-    layout=Document(),
-):
-    """Mirror of ``models/document-layout.yaml``'s document-mapped Entity.
-
-    The only mirrored class whose header selects a layout, so it is the only one
-    proving the whole Relational Document Layout path from the class frontend: the
-    header keyword resolves the Structured Column's default name, the descriptor
-    re-exports it at ``layout.document.column``, and the accepted Metamodel it forms
-    equals the one the YAML forms. Nothing else about the declaration changes — every
-    member is spelled exactly as a `Columns` mirror spells it, which is the property
-    the layout exists to preserve.
-    """
-
-    id: Attr[int] = attr(primary_key=True)
-    display_name: Attr[str | None] = attr(max_length=64)
-    score: Attr[int | None]
-    joined_on: Attr[dt.date | None]
-    note: Attr[str | None] = attr(max_length=64)
-    address: Attr[TravelerAddress | None]
-    tags: Attr[tuple[TravelerTag, ...]]
-    trips: Rel[tuple["Trip", ...]] = rel(
-        cardinality=ONE_TO_MANY, join=("id", "traveler_id"), order_by=("id",)
-    )
-
-
-class Trip(
-    Entity,
-    table="trip",
-    namespace=_NS,
-    layout=Document(),
-    indices=(index("trip_traveler_id", "traveler_id"),),
-):
-    """Mirror of ``models/document-layout.yaml``'s join side: `traveler_id` is a
-    Relationship Join endpoint, so the layout keeps it in a Column of its own while
-    `destination` and `nights` are document-resident."""
-
-    id: Attr[int] = attr(primary_key=True)
-    traveler_id: Attr[int]
-    destination: Attr[str | None] = attr(max_length=64)
-    nights: Attr[int | None] = attr(type=Int32)
-    traveler: Rel[Traveler | None] = rel(reverse_of="trips")
-
-
-class LedgerDetails(ValueObject):
-    code: Attr[str | None]
-
-
-class Ledger(
-    Entity,
-    table="ledger",
-    namespace=_NS,
-    layout=Document(),
-):
-    """Mirror of ``models/document-layout.yaml``'s versioned Entity: `version`
-    carries the explicit optimistic lock, which the layout keeps direct, while the
-    members its gated UPDATE assigns live in the document."""
-
-    id: Attr[int] = attr(primary_key=True)
-    version: Attr[int] = attr(type=Int32, optimistic_locking=True)
-    label: Attr[str | None] = attr(max_length=64)
-    balance: Attr[Decimal | None] = attr(precision=18, scale=2)
-    details: Attr[LedgerDetails | None]
-
-
-class Beacon(
-    Entity,
-    table="beacon",
-    namespace=_NS,
-    layout=Document(),
-):
-    """Mirror of ``models/document-layout.yaml``'s member-free document Entity: it
-    declares the layout and only its primary key, which the layout keeps direct."""
-
-    id: Attr[int] = attr(primary_key=True)
-
-
-class VoyageManifest(ValueObject):
-    cargo: Attr[str | None]
-
-
-class VoyageLeg(ValueObject):
-    port: Attr[str | None]
-
-
-class Voyage(
-    TxTemporal,
-    table="voyage",
-    namespace=_NS,
-    layout=Document(),
-):
-    """Mirror of ``models/document-layout.yaml``'s Transaction-Time-Only Entity: the
-    framework-supplied axis bounds are designated Attributes, which the layout keeps
-    direct, while every domain member rides the Structured Column a chained
-    successor patches."""
-
-    id: Attr[int] = attr(primary_key=True)
-    title: Attr[str | None] = attr(max_length=64)
-    crew: Attr[int | None] = attr(type=Int32)
-    manifest: Attr[VoyageManifest | None]
-    legs: Attr[tuple[VoyageLeg, ...]]
-
-
-class CharterTerms(ValueObject):
-    clause: Attr[str | None]
-
-
-class Charter(
-    Bitemporal,
-    table="charter",
-    namespace=_NS,
-    layout=Document(),
-):
-    """Mirror of ``models/document-layout.yaml``'s Bitemporal Entity: all four axis
-    bounds stay direct and each rectangle a split chains carries a whole
-    document."""
-
-    id: Attr[int] = attr(primary_key=True)
-    route: Attr[str | None] = attr(max_length=64)
-    terms: Attr[CharterTerms | None]
-
-
-class Mooring(
-    Bitemporal,
-    table="mooring",
-    namespace=_NS,
-    layout=Document(),
-):
-    """Mirror of ``models/document-layout.yaml``'s member-free Bitemporal Entity: it
-    declares the layout, and its primary key and four axis bounds are all the layout
-    keeps direct, so nothing it declares lives inside its Structured Column."""
-
-    id: Attr[int] = attr(primary_key=True)
-
-
-class DocumentPayment(
-    Entity,
-    name="Payment",
-    table="payment_document",
-    namespace=_NS,
-    layout=Document(),
-    inheritance=AbstractRoot(TablePerHierarchy(tag_column="kind")),
-):
-    id: Attr[int] = attr(primary_key=True)
-
-
-class DocumentCardPayment(
-    DocumentPayment,
-    name="CardPayment",
-    namespace=_NS,
-    inheritance=ConcreteSubtype(tag_value="card"),
-):
-    detail: Attr[str] = attr(max_length=64)
-    authorization_code: Attr[str] = attr(max_length=32)
-
-
-class DocumentCashPayment(
-    DocumentPayment,
-    name="CashPayment",
-    namespace=_NS,
-    inheritance=ConcreteSubtype(tag_value="cash"),
-):
-    detail: Attr[Decimal] = attr(precision=18, scale=2)
 
 
 class DocumentVersionedPayment(
@@ -507,96 +167,10 @@ VERSIONED_PAYMENT_DOCUMENT_MODEL = DomainModel(
 )
 
 
-class DocumentPublication(
-    Entity,
-    name="Publication",
-    namespace=_NS,
-    layout=Document(),
-    inheritance=AbstractRoot(TablePerConcreteSubtype()),
-):
-    id: Attr[int] = attr(primary_key=True)
-    title: Attr[str] = attr(max_length=64)
-
-
-class DocumentBook(
-    DocumentPublication,
-    name="Book",
-    table="publication_book",
-    namespace=_NS,
-    inheritance=ConcreteSubtype(),
-):
-    detail: Attr[str] = attr(max_length=32)
-    pages: Attr[int] = attr(type=Int32)
-
-
-class DocumentFilm(
-    DocumentPublication,
-    name="Film",
-    table="publication_film",
-    namespace=_NS,
-    inheritance=ConcreteSubtype(),
-):
-    detail: Attr[int] = attr(type=Int32)
-    minutes: Attr[int] = attr(type=Int32)
-
-
-DOCUMENT_LAYOUT_MODEL = DomainModel(
-    Traveler,
-    Trip,
-    Ledger,
-    Beacon,
-    Voyage,
-    Charter,
-    Mooring,
-    DocumentPayment,
-    DocumentCardPayment,
-    DocumentCashPayment,
-    DocumentPublication,
-    DocumentBook,
-    DocumentFilm,
-)
-
 MIRRORED: list[tuple[str, DomainModel]] = [
-    ("identifier-types", IDENTIFIER_TYPES),
-    ("identifier-tph-document", IDENTIFIER_TPH_DOCUMENT),
-    ("identifier-tpcs-document", IDENTIFIER_TPCS_DOCUMENT),
-    ("account", ACCOUNT_MODEL),
-    ("person", PERSON_MODEL),
-    ("balance", BALANCE_MODEL),
-    ("payment", PAYMENT_MODEL),
-    ("document", DOCUMENT_MODEL),
-    ("animal", ANIMAL_MODEL),
-    ("supplier", SUPPLIER_MODEL),
-    ("branch", BRANCH_MODEL),
-    ("contact", CONTACT_MODEL),
-    ("shipment", SHIPMENT_MODEL),
-    ("customer", CUSTOMER_MODEL),
-    ("orders", ORDERS_MODEL),
-    ("policy", POLICY_MODEL),
-    ("invoice", INVOICE_MODEL),
-    ("position", POSITION_MODEL),
-    ("rate", RATE_MODEL),
-    ("rate-sheet", RATE_SHEET_MODEL),
-    ("rate-sheet-document", RATE_SHEET_DOCUMENT_MODEL),
-    ("wallet", WALLET_MODEL),
-    ("pk-sequence", PK_SEQUENCE_MODEL),
-    ("pk-key-sequence", PK_KEY_SEQUENCE_MODEL),
-    ("pk-audit", PK_AUDIT_MODEL),
-    ("writable-scalars", WRITABLE_SCALARS_MODEL),
-    ("scalars", SCALARS_MODEL),
-    ("read-only-inheritance", READ_ONLY_INHERITANCE_MODEL),
+    *MODELS.items(),
     ("taxpayer", TAXPAYER_MODEL),
-    ("document-codec", DOCUMENT_CODEC_MODEL),
-    ("scalar-collection-layout-twin-columns", SCALAR_COLLECTION_COLUMNS_MODEL),
-    ("scalar-collection-layout-twin-document", SCALAR_COLLECTION_DOCUMENT_MODEL),
-    ("document-layout", DOCUMENT_LAYOUT_MODEL),
     ("versioned-payment-document", VERSIONED_PAYMENT_DOCUMENT_MODEL),
-    ("note", NOTE_MODEL),
-    ("composed-beast-reader", COMPOSED_BEAST_READER),
-    ("composed-beast-document-reader", COMPOSED_BEAST_DOCUMENT_READER),
-    ("dormant-position-layout-twin-columns", DORMANT_POSITION_COLUMNS),
-    ("dormant-position-layout-twin-document", DORMANT_POSITION_DOCUMENT),
-    ("predicate-traversal", PREDICATE_TRAVERSAL_MODEL),
 ]
 """Corpus model stem -> the Domain Model the idiomatic classes for it compose into."""
 
@@ -618,30 +192,15 @@ _BINDING_RELEASE = (
     "publication API stories declare their releases in classes of their own"
 )
 
-_BUFFERED_SEQUENCE_TWIN = (
-    "no mirror authored; its Bitemporal, versioned and unversioned Entities repeat the "
-    "mirrored `position`, `account` and `wallet` declarations, and its Document arm the "
-    "root-owned layout `write-transparency-layout-twin-document` already proves"
+_MIRRORED_TWIN = (
+    "no mirror authored; this Document twin's Columns twin is mirrored, and the twin-layout "
+    "gate compares the two logical models directly"
 )
 
 _SHARED_COVERAGE_TWIN = (
     "no mirror authored; its two Bitemporal Entities repeat the attribute shape of the "
     "mirrored `position` declaration, and its Document arm the root-owned layout "
     "`write-transparency-layout-twin-document` already proves"
-)
-
-_UNCHANGED_MILESTONE_TWIN = (
-    "no mirror authored; its Bitemporal and Transaction-Time-Only Entities repeat the "
-    "mirrored `position` and `balance` declarations with one nullable Value Object, and "
-    "its Document arm the root-owned layout `write-transparency-layout-twin-document` "
-    "already proves"
-)
-
-_SCALAR_COLLECTION_LIFECYCLE_REASON = (
-    "no mirror authored; it adds no declaration construct of its own, placing the mirrored "
-    "`scalar-collection-layout-twin`'s `multiplicity: many` Attributes on versioned, "
-    "temporal, table-per-hierarchy, and table-per-concrete-subtype owners whose Typed "
-    "spellings the scalar collection lifecycle and inheritance API tests declare and run"
 )
 
 UNMIRRORED: Mapping[str, str] = MappingProxyType(
@@ -675,11 +234,9 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "a provisioning fixture only a case binding can place, and its declarations "
             "repeat the mirrored `balance` family's"
         ),
-        "buffered-sequence-layout-twin-columns": _BUFFERED_SEQUENCE_TWIN,
         "buffered-sequence-scalar": (
-            "no mirror authored; its one Bitemporal Entity is the buffered-sequence twins' "
-            "`SequenceSpan` without its Value Object, repeating the mirrored `position` "
-            "declaration"
+            "no mirror authored; its one Bitemporal Entity is the mirrored buffered-sequence "
+            "twin's `SequenceSpan` without its Value Object"
         ),
         "bytes-cell": (
             "no mirror authored; its one `bytes` Attribute is the mapping the mirrored "
@@ -697,7 +254,7 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "repeats the mirrored `balance` and `customer` declarations, and only the run "
             "sweep reads it, over stored state its provisioning model writes"
         ),
-        "buffered-sequence-layout-twin-document": _BUFFERED_SEQUENCE_TWIN,
+        "buffered-sequence-layout-twin-document": _MIRRORED_TWIN,
         "document-layout-nested-many": (
             "no mirror authored; its nested one/one/many declaration is exercised by the "
             "focused predicate-write runtime model and gives the independent compatibility "
@@ -864,18 +421,10 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "declaration beyond `account`'s is a non-primary-key unique index, which the "
             "mirrored `person` family already carries"
         ),
-        "event": (
-            "no mirror authored; the only construct it adds over the mirrored `account` is a "
-            "plain `timestamp` member outside an as-of axis"
-        ),
         "grade": (
             "no mirror authored; its subject is a reserved word appearing as a physical column "
             "name, which is SQL generation rather than declaration -- the `column=` override it "
             "needs is already proven by the mirrored `position`"
-        ),
-        "instrument": (
-            "no mirror authored; it composes the mirrored `payment`'s table-per-hierarchy with "
-            "the mirrored `rate`'s root-owned bitemporal axes, both already proven separately"
         ),
         "keeper": (
             "no mirror authored; its two families repeat the mirrored `rate` "
@@ -914,12 +463,6 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "no mirror authored; it composes the mirrored `orders`' relationship declarations "
             "with the mirrored `account`'s optimistic-lock version, adding no declaration construct"
         ),
-        "predicate-collections": (
-            "portable compatibility-only model for the explicit quantifier algebra: its scalar "
-            "collections, one and many value objects, and self-referencing many-to-one owner "
-            "repeat declaration constructs `scalar-collection-layout-twin`, `customer`, and "
-            "`orders` mirror, and the Typed algebra API tests declare their own owners"
-        ),
         "quote": (
             "no mirror authored; it is the mirrored `rate`'s table-per-concrete-subtype family "
             "with a transaction-time-only root axis in place of the bitemporal pair"
@@ -928,8 +471,7 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "no mirror authored; it is the mirrored `payment`'s table-per-hierarchy family with "
             "a transaction-time-only root axis and a subtype that declares no local member"
         ),
-        "scalar-collection-lifecycle-layout-twin-columns": _SCALAR_COLLECTION_LIFECYCLE_REASON,
-        "scalar-collection-lifecycle-layout-twin-document": _SCALAR_COLLECTION_LIFECYCLE_REASON,
+        "scalar-collection-lifecycle-layout-twin-document": _MIRRORED_TWIN,
         "shared-local-name": (
             "portable compatibility-only model: it exists to make one local Entity name "
             "ambiguous in a reference position, and its declarations are the mirrored "
@@ -946,11 +488,6 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "`customer`'s top-level Value Object in one descriptor so physical composition can "
             "be witnessed, adding no declaration construct of its own"
         ),
-        "stream-coordinates": (
-            "compatibility-only model for continuation-coordinate carrier coverage; its scalar "
-            "declarations are already mirrored by `writable-scalars` and its purpose is the "
-            "serialized streaming boundary rather than a new class-frontend construct"
-        ),
         "classification-transparency-layout-twin-columns": (
             "no mirror authored; this production descriptor is the Columns twin of the "
             "cross-layout stored-data classification proof, and the twin-layout gate compares "
@@ -963,22 +500,11 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
         ),
         "shared-coverage-layout-twin-columns": _SHARED_COVERAGE_TWIN,
         "shared-coverage-layout-twin-document": _SHARED_COVERAGE_TWIN,
-        "storage-layout-transparency-layout-twin-columns": (
-            "no mirror authored; this production descriptor is the Columns twin of the "
-            "cross-layout corpus proof, and the twin-layout gate compares its logical model "
-            "directly with the Document twin"
-        ),
-        "storage-layout-transparency-layout-twin-document": (
-            "no mirror authored; this production descriptor is the Document twin of the "
-            "cross-layout corpus proof, and the twin-layout gate compares its logical model "
-            "directly with the Columns twin"
-        ),
-        "unchanged-milestone-layout-twin-columns": _UNCHANGED_MILESTONE_TWIN,
-        "unchanged-milestone-layout-twin-document": _UNCHANGED_MILESTONE_TWIN,
+        "storage-layout-transparency-layout-twin-document": _MIRRORED_TWIN,
+        "unchanged-milestone-layout-twin-document": _MIRRORED_TWIN,
         "unchanged-milestone-scalar": (
             "no mirror authored; its Bitemporal and Transaction-Time-Only Entities are the "
-            "unchanged-milestone twins' without their Value Object, repeating the mirrored "
-            "`position` and `balance` declarations"
+            "mirrored unchanged-milestone twin's without their Value Object"
         ),
         "write-transparency-layout-twin-columns": (
             "no mirror authored; this production descriptor is the Columns twin of the "
@@ -993,11 +519,6 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
         "tariff": (
             "the balance and position mirrors cover both temporal declarations. "
             "The shared reads exercise how the query propagates time across the join."
-        ),
-        "temporal-authored-index": (
-            "behavioral-only model: it exists to observe authored indices on temporal tables, "
-            "and it composes the mirrored `balance` and `position` axes with the "
-            "non-primary-key unique index the mirrored `person` family already carries"
         ),
         "subscriber": (
             "no mirror authored; it composes the nested Value Object tree the mirrored `customer` "

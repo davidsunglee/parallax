@@ -247,9 +247,9 @@ core-check-language-spec:
     cd {{harness}} && uv run python -m reference_harness.language_spec_validate ..
 
 [metadata("runtime:fast")]
-[doc("Each binding's API conformance partition places every claimed case in both forms.")]
+[doc("Each binding's API conformance partition places every claimed case and exercises what it owes.")]
 core-check-api-conformance-partitions:
-    cd {{harness}} && uv run python -m reference_harness.api_conformance_partition_check .. --structure-only
+    cd {{harness}} && uv run python -m reference_harness.api_conformance_partition_check ..
 
 [metadata("runtime:fast")]
 [doc("Inspect one canonical slice using the claims, module DAG, and compatibility corpus.")]

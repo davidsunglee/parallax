@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from reference_harness.api_conformance_partition_check import main
+from reference_harness.api_conformance_partition_check import PARTITION_FILE, main
 from reference_harness.dep_graph_check import parse_profile_envelopes
+from reference_harness.language_spec_validate import binding_entrypoints
 
-_CORE = Path(__file__).resolve().parents[3] / "core"
+_ROOT = Path(__file__).resolve().parents[3]
+_CORE = _ROOT / "core"
+_BINDINGS = _ROOT / "languages"
+_LANGUAGES = [entrypoint.stem for entrypoint in binding_entrypoints(_BINDINGS)]
 _SLICE = "slice-snapshot-1"
 _COVERED = {"typed": "exercised", "wire": "already-covered"}
 
@@ -71,7 +76,7 @@ class Repository:
         )
         if partition is not None:
             text = partition if isinstance(partition, str) else yaml.safe_dump(partition)
-            (spec.parent / "api-conformance-partition.yaml").write_text(text)
+            (spec.parent / PARTITION_FILE).write_text(text)
 
     def check(self, *options: str) -> int:
         return main([str(self.root), *options])
@@ -516,20 +521,53 @@ def test_a_case_whose_features_cannot_be_read_is_named(
     assert "[unresolved-feature] m-core-010: " in capsys.readouterr().err
 
 
+# --- the committed bindings -------------------------------------------------
+
+
+@pytest.fixture
+def committed(tmp_path: Path) -> Path:
+    """The committed core, under copies of the partition and specification of every binding."""
+    (tmp_path / "core").symlink_to(_CORE)
+    for language in _LANGUAGES:
+        source, copy = _BINDINGS / language, tmp_path / "languages" / language
+        shutil.copytree(source / "spec", copy / "spec")
+        shutil.copy(source / PARTITION_FILE, copy / PARTITION_FILE)
+    return tmp_path
+
+
+def test_every_committed_partition_exercises_what_its_suite_owes(
+    committed: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([str(committed)]) == 0, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_binding_whose_typed_runs_are_withdrawn_owes_them(
+    language: str, committed: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = committed / "languages" / language / PARTITION_FILE
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("typed: exercised", "typed: already-covered"),
+        encoding="utf-8",
+    )
+
+    assert main([str(committed)]) == 1
+    error = capsys.readouterr().err
+    assert "[unproved-feature] no Typed run carries" in error
+    assert "it owes a run in typed\n" in error
+
+
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_binding_without_its_partition_is_refused(
+    language: str, committed: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (committed / "languages" / language / PARTITION_FILE).unlink()
+
+    assert main([str(committed)]) == 1
+    assert f"[missing-partition] {language} claims the suite" in capsys.readouterr().err
+
+
 # --- the command ------------------------------------------------------------
-
-
-def test_structure_only_leaves_the_owed_runs_unjudged(owing: Repository) -> None:
-    owing.binding("example", _owing_partition(m_core_011=_NEITHER))
-
-    assert owing.check() == 1
-    assert owing.check("--structure-only") == 0
-
-
-def test_structure_only_still_judges_the_placements(owing: Repository) -> None:
-    owing.binding("example", _partition(*_CLAIMED))
-
-    assert owing.check("--structure-only") == 1
 
 
 def test_one_binding_is_checked_alone(

@@ -47,7 +47,7 @@ m-concurrency-040: {typed: exercised, wire: already-covered}
 m-concurrency-041: {typed: already-covered, wire: already-covered}
 m-concurrency-042: {typed: already-covered, wire: already-covered}
 m-concurrency-043: {typed: already-covered, wire: already-covered}
-m-concurrency-044: {typed: already-covered, wire: already-covered}
+m-concurrency-044: {typed: {unreachable: assignments-are-checked-as-written}, wire: already-covered}
 m-concurrency-045: {typed: already-covered, wire: already-covered}
 m-concurrency-046: {typed: exercised, wire: exercised}
 m-concurrency-049: {typed: exercised, wire: exercised}
@@ -69,16 +69,16 @@ m-concurrency-067: {typed: already-covered, wire: already-covered}
 m-concurrency-068: {typed: already-covered, wire: already-covered}
 m-concurrency-069: {typed: already-covered, wire: already-covered}
 m-concurrency-070: {typed: already-covered, wire: already-covered}
-m-concurrency-071: {typed: already-covered, wire: already-covered}
+m-concurrency-071: {typed: exercised, wire: already-covered}
 m-concurrency-072: {typed: already-covered, wire: already-covered}
 m-concurrency-073: {typed: already-covered, wire: already-covered}
 m-concurrency-074: {typed: already-covered, wire: already-covered}
 m-concurrency-075: {typed: already-covered, wire: already-covered}
 m-core-001: {typed: already-covered, wire: already-covered}
 m-core-002: {typed: already-covered, wire: already-covered}
-m-core-003: {typed: already-covered, wire: already-covered}
+m-core-003: {typed: exercised, wire: already-covered}
 m-core-005: {typed: already-covered, wire: already-covered}
-m-core-006: {typed: already-covered, wire: already-covered}
+m-core-006: {typed: exercised, wire: already-covered}
 m-core-007: {typed: already-covered, wire: already-covered}
 m-core-008: {typed: already-covered, wire: already-covered}
 m-core-009: {typed: already-covered, wire: already-covered}
@@ -136,14 +136,14 @@ m-db-error-015: {typed: already-covered, wire: already-covered}
 m-db-error-016: {typed: already-covered, wire: already-covered}
 m-descriptor-001: {typed: already-covered, wire: already-covered}
 m-descriptor-002: {typed: already-covered, wire: already-covered}
-m-document-codec-001: {typed: already-covered, wire: already-covered}
+m-document-codec-001: {typed: exercised, wire: already-covered}
 m-document-codec-002: {typed: already-covered, wire: already-covered}
 m-document-codec-003: {typed: already-covered, wire: already-covered}
 m-document-codec-004: {typed: already-covered, wire: already-covered}
-m-document-codec-005: {typed: already-covered, wire: already-covered}
-m-document-codec-006: {typed: already-covered, wire: already-covered}
+m-document-codec-005: {typed: exercised, wire: already-covered}
+m-document-codec-006: {typed: exercised, wire: already-covered}
 m-document-codec-007: {typed: already-covered, wire: already-covered}
-m-document-codec-008: {typed: already-covered, wire: already-covered}
+m-document-codec-008: {typed: exercised, wire: already-covered}
 m-document-codec-009: {typed: already-covered, wire: already-covered}
 m-document-codec-010: {typed: already-covered, wire: already-covered}
 m-document-codec-011: {typed: already-covered, wire: already-covered}
@@ -163,7 +163,7 @@ m-edit-006: {typed: exercised, wire: {unreachable: wire-values-are-not-edited}}
 m-edit-007: {typed: exercised, wire: {unreachable: wire-values-are-not-edited}}
 m-edit-008: {typed: exercised, wire: {unreachable: wire-values-are-not-edited}}
 m-edit-009: {typed: exercised, wire: {unreachable: wire-values-are-not-edited}}
-m-edit-010: {typed: already-covered, wire: already-covered}
+m-edit-010: {typed: exercised, wire: already-covered}
 m-edit-011: {typed: already-covered, wire: already-covered}
 m-edit-012: {typed: exercised, wire: {unreachable: wire-values-are-not-edited}}
 m-execution-001: {typed: exercised, wire: already-covered}
@@ -306,7 +306,7 @@ m-inheritance-139: {typed: already-covered, wire: already-covered}
 m-inheritance-140: {typed: already-covered, wire: already-covered}
 m-inheritance-141: {typed: already-covered, wire: already-covered}
 m-inheritance-142: {typed: already-covered, wire: already-covered}
-m-inheritance-143: {typed: already-covered, wire: already-covered}
+m-inheritance-143: {typed: exercised, wire: already-covered}
 m-inheritance-144: {typed: already-covered, wire: already-covered}
 m-inheritance-145: {typed: already-covered, wire: already-covered}
 m-inheritance-146: {typed: already-covered, wire: already-covered}
@@ -341,7 +341,7 @@ m-inheritance-174: {typed: already-covered, wire: already-covered}
 m-inheritance-175: {typed: already-covered, wire: already-covered}
 m-inheritance-176: {typed: already-covered, wire: already-covered}
 m-inheritance-177: {typed: already-covered, wire: already-covered}
-m-inheritance-178: {typed: already-covered, wire: already-covered}
+m-inheritance-178: {typed: exercised, wire: already-covered}
 m-inheritance-179: {typed: already-covered, wire: already-covered}
 m-inheritance-180: {typed: already-covered, wire: already-covered}
 m-inheritance-181: {typed: already-covered, wire: already-covered}
@@ -354,7 +354,7 @@ m-inheritance-187: {typed: already-covered, wire: already-covered}
 m-inheritance-188: {typed: already-covered, wire: already-covered}
 m-inheritance-189: {typed: {unreachable: typed-writes-state-declared-members}, wire: already-covered}
 m-inheritance-190: {typed: {unreachable: typed-writes-state-declared-members}, wire: already-covered}
-m-inheritance-191: {typed: already-covered, wire: already-covered}
+m-inheritance-191: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
 m-inheritance-192: {typed: already-covered, wire: already-covered}
 m-metamodel-001: {typed: already-covered, wire: already-covered}
 m-metamodel-002: {typed: already-covered, wire: already-covered}
@@ -493,14 +493,14 @@ m-navigate-031: {typed: already-covered, wire: already-covered}
 m-object-query-001: {typed: already-covered, wire: already-covered}
 m-object-query-002: {typed: already-covered, wire: already-covered}
 m-object-query-003: {typed: exercised, wire: already-covered}
-m-object-query-004: {typed: already-covered, wire: already-covered}
+m-object-query-004: {typed: exercised, wire: already-covered}
 m-object-query-005: {typed: already-covered, wire: already-covered}
 m-object-query-006: {typed: already-covered, wire: already-covered}
 m-object-query-007: {typed: already-covered, wire: already-covered}
-m-object-query-008: {typed: already-covered, wire: already-covered}
+m-object-query-008: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
 m-object-query-009: {typed: already-covered, wire: already-covered}
-m-object-query-010: {typed: already-covered, wire: already-covered}
-m-object-query-011: {typed: already-covered, wire: already-covered}
+m-object-query-010: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
+m-object-query-011: {typed: exercised, wire: already-covered}
 m-pk-gen-004: {typed: exercised, wire: already-covered}
 m-pk-gen-005: {typed: exercised, wire: already-covered}
 m-pk-gen-006: {typed: exercised, wire: already-covered}
@@ -526,27 +526,27 @@ m-pk-gen-026: {typed: already-covered, wire: already-covered}
 m-pk-gen-027: {typed: already-covered, wire: already-covered}
 m-predicate-001: {typed: already-covered, wire: already-covered}
 m-predicate-002: {typed: exercised, wire: already-covered}
-m-predicate-003: {typed: already-covered, wire: already-covered}
+m-predicate-003: {typed: exercised, wire: already-covered}
 m-predicate-004: {typed: already-covered, wire: already-covered}
 m-predicate-005: {typed: already-covered, wire: already-covered}
 m-predicate-006: {typed: already-covered, wire: already-covered}
 m-predicate-007: {typed: already-covered, wire: already-covered}
-m-predicate-008: {typed: already-covered, wire: already-covered}
+m-predicate-008: {typed: exercised, wire: already-covered}
 m-predicate-009: {typed: exercised, wire: already-covered}
 m-predicate-010: {typed: already-covered, wire: already-covered}
 m-predicate-011: {typed: exercised, wire: already-covered}
 m-predicate-012: {typed: already-covered, wire: already-covered}
 m-predicate-013: {typed: exercised, wire: already-covered}
 m-predicate-014: {typed: already-covered, wire: already-covered}
-m-predicate-015: {typed: already-covered, wire: already-covered}
+m-predicate-015: {typed: exercised, wire: already-covered}
 m-predicate-016: {typed: already-covered, wire: already-covered}
-m-predicate-017: {typed: already-covered, wire: already-covered}
+m-predicate-017: {typed: exercised, wire: already-covered}
 m-predicate-018: {typed: exercised, wire: already-covered}
-m-predicate-019: {typed: already-covered, wire: already-covered}
+m-predicate-019: {typed: exercised, wire: already-covered}
 m-predicate-020: {typed: exercised, wire: already-covered}
 m-predicate-021: {typed: exercised, wire: already-covered}
 m-predicate-022: {typed: already-covered, wire: already-covered}
-m-predicate-023: {typed: already-covered, wire: already-covered}
+m-predicate-023: {typed: {unreachable: no-typed-constant-is-false}, wire: already-covered}
 m-predicate-024: {typed: exercised, wire: already-covered}
 m-predicate-025: {typed: exercised, wire: already-covered}
 m-predicate-029: {typed: already-covered, wire: already-covered}
@@ -562,43 +562,43 @@ m-predicate-043: {typed: {unreachable: queries-are-checked-as-written}, wire: al
 m-predicate-044: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
 m-predicate-045: {typed: exercised, wire: already-covered}
 m-predicate-047: {typed: already-covered, wire: already-covered}
-m-predicate-048: {typed: already-covered, wire: already-covered}
-m-predicate-049: {typed: already-covered, wire: already-covered}
-m-predicate-050: {typed: already-covered, wire: already-covered}
+m-predicate-048: {typed: {unreachable: members-name-their-entity}, wire: already-covered}
+m-predicate-049: {typed: {unreachable: members-name-their-entity}, wire: already-covered}
+m-predicate-050: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
 m-predicate-051: {typed: already-covered, wire: already-covered}
-m-predicate-052: {typed: already-covered, wire: already-covered}
-m-predicate-053: {typed: already-covered, wire: already-covered}
-m-predicate-054: {typed: already-covered, wire: already-covered}
-m-predicate-055: {typed: already-covered, wire: already-covered}
-m-predicate-056: {typed: already-covered, wire: already-covered}
-m-predicate-057: {typed: already-covered, wire: already-covered}
-m-predicate-058: {typed: already-covered, wire: already-covered}
+m-predicate-052: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
+m-predicate-053: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
+m-predicate-054: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
+m-predicate-055: {typed: exercised, wire: already-covered}
+m-predicate-056: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
+m-predicate-057: {typed: {unreachable: members-name-their-entity}, wire: already-covered}
+m-predicate-058: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
 m-predicate-059: {typed: already-covered, wire: already-covered}
 m-predicate-060: {typed: already-covered, wire: already-covered}
-m-predicate-061: {typed: already-covered, wire: already-covered}
+m-predicate-061: {typed: exercised, wire: already-covered}
 m-predicate-062: {typed: already-covered, wire: already-covered}
 m-predicate-063: {typed: already-covered, wire: already-covered}
-m-predicate-064: {typed: already-covered, wire: already-covered}
-m-predicate-065: {typed: already-covered, wire: already-covered}
-m-predicate-066: {typed: already-covered, wire: already-covered}
+m-predicate-064: {typed: exercised, wire: already-covered}
+m-predicate-065: {typed: exercised, wire: already-covered}
+m-predicate-066: {typed: exercised, wire: already-covered}
 m-predicate-067: {typed: already-covered, wire: already-covered}
 m-predicate-068: {typed: already-covered, wire: already-covered}
-m-predicate-069: {typed: already-covered, wire: already-covered}
+m-predicate-069: {typed: exercised, wire: already-covered}
 m-predicate-070: {typed: already-covered, wire: already-covered}
 m-predicate-071: {typed: already-covered, wire: already-covered}
 m-predicate-072: {typed: already-covered, wire: already-covered}
-m-predicate-073: {typed: already-covered, wire: already-covered}
+m-predicate-073: {typed: exercised, wire: already-covered}
 m-predicate-074: {typed: already-covered, wire: already-covered}
 m-predicate-075: {typed: already-covered, wire: already-covered}
 m-predicate-076: {typed: already-covered, wire: already-covered}
 m-predicate-077: {typed: already-covered, wire: already-covered}
 m-predicate-078: {typed: already-covered, wire: already-covered}
-m-predicate-079: {typed: already-covered, wire: already-covered}
+m-predicate-079: {typed: exercised, wire: already-covered}
 m-predicate-080: {typed: already-covered, wire: already-covered}
 m-predicate-081: {typed: already-covered, wire: already-covered}
 m-predicate-082: {typed: already-covered, wire: already-covered}
 m-predicate-083: {typed: already-covered, wire: already-covered}
-m-predicate-084: {typed: already-covered, wire: already-covered}
+m-predicate-084: {typed: exercised, wire: already-covered}
 m-predicate-085: {typed: already-covered, wire: already-covered}
 m-predicate-086: {typed: already-covered, wire: already-covered}
 m-predicate-087: {typed: already-covered, wire: already-covered}
@@ -609,22 +609,22 @@ m-predicate-091: {typed: already-covered, wire: already-covered}
 m-predicate-092: {typed: already-covered, wire: already-covered}
 m-predicate-093: {typed: already-covered, wire: already-covered}
 m-predicate-094: {typed: already-covered, wire: already-covered}
-m-predicate-095: {typed: already-covered, wire: already-covered}
-m-predicate-096: {typed: already-covered, wire: already-covered}
+m-predicate-095: {typed: {unreachable: no-typed-constant-is-false}, wire: already-covered}
+m-predicate-096: {typed: exercised, wire: already-covered}
 m-predicate-097: {typed: already-covered, wire: already-covered}
-m-predicate-098: {typed: already-covered, wire: already-covered}
-m-predicate-099: {typed: already-covered, wire: already-covered}
+m-predicate-098: {typed: exercised, wire: already-covered}
+m-predicate-099: {typed: exercised, wire: already-covered}
 m-predicate-100: {typed: already-covered, wire: already-covered}
-m-predicate-101: {typed: already-covered, wire: already-covered}
+m-predicate-101: {typed: exercised, wire: already-covered}
 m-predicate-102: {typed: already-covered, wire: already-covered}
 m-predicate-103: {typed: already-covered, wire: already-covered}
 m-predicate-104: {typed: already-covered, wire: already-covered}
 m-predicate-105: {typed: already-covered, wire: already-covered}
 m-predicate-106: {typed: already-covered, wire: already-covered}
-m-predicate-107: {typed: already-covered, wire: already-covered}
-m-predicate-108: {typed: already-covered, wire: already-covered}
+m-predicate-107: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
+m-predicate-108: {typed: {unreachable: members-name-their-entity}, wire: already-covered}
 m-predicate-109: {typed: already-covered, wire: already-covered}
-m-predicate-110: {typed: already-covered, wire: already-covered}
+m-predicate-110: {typed: exercised, wire: already-covered}
 m-predicate-111: {typed: already-covered, wire: already-covered}
 m-predicate-112: {typed: already-covered, wire: already-covered}
 m-predicate-113: {typed: already-covered, wire: already-covered}
@@ -635,9 +635,9 @@ m-predicate-117: {typed: already-covered, wire: already-covered}
 m-predicate-118: {typed: already-covered, wire: already-covered}
 m-predicate-119: {typed: already-covered, wire: already-covered}
 m-predicate-120: {typed: already-covered, wire: already-covered}
-m-predicate-121: {typed: already-covered, wire: already-covered}
-m-predicate-122: {typed: already-covered, wire: already-covered}
-m-predicate-123: {typed: already-covered, wire: already-covered}
+m-predicate-121: {typed: exercised, wire: already-covered}
+m-predicate-122: {typed: exercised, wire: already-covered}
+m-predicate-123: {typed: exercised, wire: already-covered}
 m-predicate-124: {typed: already-covered, wire: already-covered}
 m-predicate-125: {typed: already-covered, wire: already-covered}
 m-predicate-126: {typed: already-covered, wire: already-covered}
@@ -653,9 +653,9 @@ m-predicate-write-007: {typed: already-covered, wire: already-covered}
 m-predicate-write-009: {typed: already-covered, wire: already-covered}
 m-predicate-write-010: {typed: already-covered, wire: already-covered}
 m-predicate-write-011: {typed: already-covered, wire: already-covered}
-m-predicate-write-012: {typed: already-covered, wire: already-covered}
+m-predicate-write-012: {typed: exercised, wire: already-covered}
 m-predicate-write-013: {typed: already-covered, wire: already-covered}
-m-predicate-write-014: {typed: already-covered, wire: already-covered}
+m-predicate-write-014: {typed: {unreachable: typed-operands-are-native-values}, wire: already-covered}
 m-predicate-write-015: {typed: already-covered, wire: already-covered}
 m-predicate-write-016: {typed: already-covered, wire: already-covered}
 m-predicate-write-017: {typed: already-covered, wire: already-covered}
@@ -678,18 +678,18 @@ m-predicate-write-048: {typed: exercised, wire: already-covered}
 m-predicate-write-049: {typed: exercised, wire: already-covered}
 m-predicate-write-050: {typed: already-covered, wire: already-covered}
 m-predicate-write-051: {typed: already-covered, wire: already-covered}
-m-predicate-write-052: {typed: already-covered, wire: already-covered}
+m-predicate-write-052: {typed: exercised, wire: already-covered}
 m-predicate-write-053: {typed: already-covered, wire: already-covered}
 m-predicate-write-054: {typed: already-covered, wire: already-covered}
 m-predicate-write-055: {typed: {unreachable: instances-are-checked-when-constructed}, wire: already-covered}
-m-predicate-write-056: {typed: already-covered, wire: already-covered}
+m-predicate-write-056: {typed: exercised, wire: already-covered}
 m-predicate-write-057: {typed: already-covered, wire: already-covered}
-m-predicate-write-058: {typed: already-covered, wire: already-covered}
+m-predicate-write-058: {typed: exercised, wire: already-covered}
 m-predicate-write-059: {typed: already-covered, wire: already-covered}
 m-predicate-write-060: {typed: already-covered, wire: already-covered}
 m-predicate-write-061: {typed: already-covered, wire: already-covered}
-m-predicate-write-062: {typed: already-covered, wire: already-covered}
-m-predicate-write-063: {typed: already-covered, wire: already-covered}
+m-predicate-write-062: {typed: {unreachable: typed-operands-are-native-values}, wire: already-covered}
+m-predicate-write-063: {typed: {unreachable: typed-operands-are-native-values}, wire: already-covered}
 m-read-delivery-001: {typed: already-covered, wire: exercised}
 m-read-delivery-002: {typed: exercised, wire: already-covered}
 m-read-delivery-003: {typed: exercised, wire: already-covered}
@@ -727,7 +727,7 @@ m-read-planning-028: {typed: exercised, wire: already-covered}
 m-read-planning-029: {typed: exercised, wire: already-covered}
 m-read-planning-030: {typed: exercised, wire: already-covered}
 m-read-planning-031: {typed: already-covered, wire: already-covered}
-m-read-planning-032: {typed: already-covered, wire: already-covered}
+m-read-planning-032: {typed: exercised, wire: already-covered}
 m-read-planning-033: {typed: already-covered, wire: already-covered}
 m-read-planning-034: {typed: already-covered, wire: already-covered}
 m-read-planning-035: {typed: already-covered, wire: already-covered}
@@ -795,24 +795,24 @@ m-snapshot-read-028: {typed: already-covered, wire: already-covered}
 m-snapshot-read-029: {typed: already-covered, wire: already-covered}
 m-snapshot-read-030: {typed: already-covered, wire: already-covered}
 m-snapshot-read-031: {typed: already-covered, wire: already-covered}
-m-snapshot-read-032: {typed: already-covered, wire: already-covered}
+m-snapshot-read-032: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
 m-snapshot-read-033: {typed: already-covered, wire: already-covered}
 m-snapshot-read-034: {typed: already-covered, wire: already-covered}
 m-snapshot-read-035: {typed: already-covered, wire: already-covered}
 m-snapshot-read-036: {typed: already-covered, wire: already-covered}
 m-snapshot-read-037: {typed: already-covered, wire: already-covered}
-m-snapshot-read-038: {typed: already-covered, wire: already-covered}
-m-snapshot-read-039: {typed: already-covered, wire: already-covered}
-m-snapshot-read-040: {typed: already-covered, wire: already-covered}
-m-snapshot-read-041: {typed: already-covered, wire: already-covered}
-m-snapshot-read-042: {typed: already-covered, wire: already-covered}
-m-snapshot-read-043: {typed: already-covered, wire: already-covered}
-m-snapshot-read-044: {typed: already-covered, wire: already-covered}
-m-snapshot-read-045: {typed: already-covered, wire: already-covered}
+m-snapshot-read-038: {typed: exercised, wire: already-covered}
+m-snapshot-read-039: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
+m-snapshot-read-040: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
+m-snapshot-read-041: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
+m-snapshot-read-042: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
+m-snapshot-read-043: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
+m-snapshot-read-044: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
+m-snapshot-read-045: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
 m-snapshot-read-046: {typed: already-covered, wire: already-covered}
-m-snapshot-read-047: {typed: already-covered, wire: already-covered}
-m-snapshot-read-048: {typed: already-covered, wire: already-covered}
-m-snapshot-read-049: {typed: already-covered, wire: already-covered}
+m-snapshot-read-047: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
+m-snapshot-read-048: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
+m-snapshot-read-049: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
 m-snapshot-read-050: {typed: already-covered, wire: already-covered}
 m-snapshot-read-051: {typed: exercised, wire: already-covered}
 m-snapshot-read-052: {typed: already-covered, wire: already-covered}
@@ -840,7 +840,7 @@ m-storage-layout-020: {typed: already-covered, wire: already-covered}
 m-storage-layout-021: {typed: already-covered, wire: already-covered}
 m-storage-layout-022: {typed: already-covered, wire: already-covered}
 m-storage-layout-023: {typed: already-covered, wire: already-covered}
-m-storage-layout-024: {typed: already-covered, wire: already-covered}
+m-storage-layout-024: {typed: exercised, wire: already-covered}
 m-storage-layout-025: {typed: already-covered, wire: already-covered}
 m-storage-layout-026: {typed: already-covered, wire: already-covered}
 m-storage-layout-027: {typed: already-covered, wire: already-covered}
@@ -853,7 +853,7 @@ m-storage-layout-033: {typed: already-covered, wire: already-covered}
 m-storage-layout-034: {typed: already-covered, wire: already-covered}
 m-storage-layout-035: {typed: already-covered, wire: already-covered}
 m-storage-layout-036: {typed: already-covered, wire: already-covered}
-m-storage-layout-037: {typed: already-covered, wire: already-covered}
+m-storage-layout-037: {typed: exercised, wire: already-covered}
 m-storage-layout-038: {typed: already-covered, wire: already-covered}
 m-storage-layout-039: {typed: already-covered, wire: already-covered}
 m-storage-layout-040: {typed: already-covered, wire: already-covered}
@@ -863,7 +863,7 @@ m-temporal-read-002: {typed: already-covered, wire: already-covered}
 m-temporal-read-003: {typed: exercised, wire: already-covered}
 m-temporal-read-004: {typed: already-covered, wire: already-covered}
 m-temporal-read-005: {typed: already-covered, wire: already-covered}
-m-temporal-read-006: {typed: already-covered, wire: already-covered}
+m-temporal-read-006: {typed: exercised, wire: already-covered}
 m-temporal-read-007: {typed: already-covered, wire: already-covered}
 m-temporal-read-008: {typed: already-covered, wire: already-covered}
 m-temporal-read-009: {typed: already-covered, wire: already-covered}
@@ -872,11 +872,11 @@ m-temporal-read-011: {typed: exercised, wire: already-covered}
 m-temporal-read-013: {typed: already-covered, wire: already-covered}
 m-temporal-read-014: {typed: already-covered, wire: already-covered}
 m-temporal-read-015: {typed: already-covered, wire: already-covered}
-m-temporal-read-016: {typed: already-covered, wire: already-covered}
+m-temporal-read-016: {typed: exercised, wire: already-covered}
 m-temporal-read-017: {typed: already-covered, wire: already-covered}
 m-temporal-read-022: {typed: already-covered, wire: already-covered}
-m-temporal-read-023: {typed: already-covered, wire: already-covered}
-m-temporal-read-024: {typed: already-covered, wire: already-covered}
+m-temporal-read-023: {typed: exercised, wire: already-covered}
+m-temporal-read-024: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
 m-temporal-write-001: {typed: exercised, wire: already-covered}
 m-temporal-write-002: {typed: exercised, wire: already-covered}
 m-temporal-write-003: {typed: exercised, wire: already-covered}
@@ -885,7 +885,7 @@ m-temporal-write-005: {typed: exercised, wire: already-covered}
 m-temporal-write-006: {typed: already-covered, wire: already-covered}
 m-temporal-write-008: {typed: already-covered, wire: already-covered}
 m-temporal-write-010: {typed: already-covered, wire: already-covered}
-m-temporal-write-011: {typed: already-covered, wire: already-covered}
+m-temporal-write-011: {typed: exercised, wire: already-covered}
 m-temporal-write-012: {typed: already-covered, wire: already-covered}
 m-temporal-write-013: {typed: already-covered, wire: already-covered}
 m-temporal-write-014: {typed: already-covered, wire: already-covered}
@@ -911,9 +911,9 @@ m-temporal-write-038: {typed: already-covered, wire: already-covered}
 m-temporal-write-039: {typed: exercised, wire: exercised}
 m-temporal-write-040: {typed: already-covered, wire: already-covered}
 m-temporal-write-041: {typed: already-covered, wire: already-covered}
-m-temporal-write-042: {typed: already-covered, wire: already-covered}
+m-temporal-write-042: {typed: exercised, wire: already-covered}
 m-temporal-write-043: {typed: exercised, wire: already-covered}
-m-temporal-write-044: {typed: already-covered, wire: already-covered}
+m-temporal-write-044: {typed: exercised, wire: already-covered}
 m-temporal-write-045: {typed: already-covered, wire: already-covered}
 m-temporal-write-046: {typed: already-covered, wire: already-covered}
 m-temporal-write-047: {typed: already-covered, wire: already-covered}
@@ -921,9 +921,9 @@ m-temporal-write-048: {typed: already-covered, wire: already-covered}
 m-temporal-write-049: {typed: already-covered, wire: already-covered}
 m-temporal-write-050: {typed: already-covered, wire: already-covered}
 m-temporal-write-051: {typed: already-covered, wire: already-covered}
-m-temporal-write-053: {typed: already-covered, wire: already-covered}
+m-temporal-write-053: {typed: exercised, wire: already-covered}
 m-temporal-write-054: {typed: already-covered, wire: already-covered}
-m-temporal-write-059: {typed: already-covered, wire: already-covered}
+m-temporal-write-059: {typed: exercised, wire: already-covered}
 m-temporal-write-060: {typed: already-covered, wire: already-covered}
 m-temporal-write-061: {typed: already-covered, wire: already-covered}
 m-temporal-write-062: {typed: already-covered, wire: already-covered}
@@ -933,7 +933,7 @@ m-temporal-write-066: {typed: already-covered, wire: already-covered}
 m-temporal-write-067: {typed: already-covered, wire: already-covered}
 m-temporal-write-068: {typed: already-covered, wire: already-covered}
 m-temporal-write-069: {typed: exercised, wire: already-covered}
-m-temporal-write-070: {typed: already-covered, wire: already-covered}
+m-temporal-write-070: {typed: exercised, wire: already-covered}
 m-temporal-write-071: {typed: already-covered, wire: already-covered}
 m-temporal-write-072: {typed: already-covered, wire: already-covered}
 m-temporal-write-073: {typed: already-covered, wire: already-covered}
@@ -949,10 +949,10 @@ m-temporal-write-082: {typed: already-covered, wire: already-covered}
 m-temporal-write-083: {typed: already-covered, wire: already-covered}
 m-temporal-write-084: {typed: exercised, wire: already-covered}
 m-temporal-write-085: {typed: exercised, wire: already-covered}
-m-temporal-write-086: {typed: already-covered, wire: already-covered}
-m-temporal-write-087: {typed: already-covered, wire: already-covered}
-m-temporal-write-088: {typed: already-covered, wire: already-covered}
-m-temporal-write-089: {typed: already-covered, wire: already-covered}
+m-temporal-write-086: {typed: {unreachable: assignments-are-checked-as-written}, wire: already-covered}
+m-temporal-write-087: {typed: {unreachable: assignments-are-checked-as-written}, wire: already-covered}
+m-temporal-write-088: {typed: {unreachable: assignments-are-checked-as-written}, wire: already-covered}
+m-temporal-write-089: {typed: {unreachable: assignments-are-checked-as-written}, wire: already-covered}
 m-temporal-write-090: {typed: already-covered, wire: already-covered}
 m-temporal-write-091: {typed: already-covered, wire: already-covered}
 m-temporal-write-092: {typed: exercised, wire: exercised}
@@ -998,7 +998,7 @@ m-unit-work-043: {typed: already-covered, wire: already-covered}
 m-unit-work-044: {typed: already-covered, wire: already-covered}
 m-unit-work-045: {typed: already-covered, wire: already-covered}
 m-unit-work-046: {typed: already-covered, wire: already-covered}
-m-unit-work-047: {typed: already-covered, wire: already-covered}
+m-unit-work-047: {typed: exercised, wire: already-covered}
 m-unit-work-048: {typed: already-covered, wire: already-covered}
 m-unit-work-049: {typed: already-covered, wire: already-covered}
 m-unit-work-050: {typed: already-covered, wire: already-covered}
@@ -1010,7 +1010,7 @@ m-unit-work-055: {typed: exercised, wire: exercised}
 m-unit-work-056: {typed: exercised, wire: exercised}
 m-unit-work-057: {typed: exercised, wire: exercised}
 m-unit-work-058: {typed: already-covered, wire: already-covered}
-m-unit-work-059: {typed: already-covered, wire: already-covered}
+m-unit-work-059: {typed: exercised, wire: already-covered}
 m-unit-work-060: {typed: already-covered, wire: already-covered}
 m-unit-work-061: {typed: already-covered, wire: already-covered}
 m-unit-work-062: {typed: already-covered, wire: already-covered}
@@ -1022,14 +1022,14 @@ m-unit-work-067: {typed: exercised, wire: already-covered}
 m-unit-work-068: {typed: exercised, wire: already-covered}
 m-unit-work-069: {typed: exercised, wire: already-covered}
 m-unit-work-070: {typed: exercised, wire: already-covered}
-m-unit-work-071: {typed: already-covered, wire: already-covered}
+m-unit-work-071: {typed: exercised, wire: already-covered}
 m-unit-work-072: {typed: already-covered, wire: already-covered}
 m-unit-work-073: {typed: already-covered, wire: already-covered}
 m-unit-work-074: {typed: already-covered, wire: already-covered}
 m-unit-work-075: {typed: already-covered, wire: already-covered}
 m-unit-work-076: {typed: already-covered, wire: already-covered}
 m-unit-work-077: {typed: already-covered, wire: already-covered}
-m-unit-work-078: {typed: already-covered, wire: already-covered}
+m-unit-work-078: {typed: exercised, wire: already-covered}
 m-unit-work-079: {typed: already-covered, wire: already-covered}
 m-unit-work-080: {typed: already-covered, wire: already-covered}
 m-unit-work-081: {typed: already-covered, wire: already-covered}
@@ -1041,7 +1041,7 @@ m-unit-work-086: {typed: already-covered, wire: already-covered}
 m-unit-work-087: {typed: already-covered, wire: already-covered}
 m-unit-work-088: {typed: already-covered, wire: already-covered}
 m-unit-work-089: {typed: already-covered, wire: already-covered}
-m-unit-work-090: {typed: already-covered, wire: already-covered}
+m-unit-work-090: {typed: exercised, wire: already-covered}
 m-unit-work-091: {typed: already-covered, wire: already-covered}
 m-unit-work-092: {typed: already-covered, wire: already-covered}
 m-unit-work-093: {typed: already-covered, wire: already-covered}
@@ -1078,7 +1078,7 @@ m-unit-work-125: {typed: already-covered, wire: already-covered}
 m-unit-work-126: {typed: already-covered, wire: already-covered}
 m-unit-work-127: {typed: already-covered, wire: already-covered}
 m-unit-work-128: {typed: already-covered, wire: already-covered}
-m-unit-work-129: {typed: already-covered, wire: already-covered}
+m-unit-work-129: {typed: exercised, wire: already-covered}
 m-unit-work-130: {typed: already-covered, wire: already-covered}
 m-unit-work-131: {typed: already-covered, wire: already-covered}
 m-unit-work-132: {typed: already-covered, wire: already-covered}
@@ -1101,7 +1101,7 @@ m-unit-work-148: {typed: already-covered, wire: already-covered}
 m-unit-work-149: {typed: already-covered, wire: already-covered}
 m-unit-work-150: {typed: already-covered, wire: already-covered}
 m-unit-work-151: {typed: already-covered, wire: already-covered}
-m-unit-work-152: {typed: already-covered, wire: already-covered}
+m-unit-work-152: {typed: exercised, wire: already-covered}
 m-unit-work-153: {typed: already-covered, wire: already-covered}
 m-unit-work-154: {typed: already-covered, wire: already-covered}
 m-unit-work-155: {typed: already-covered, wire: already-covered}
@@ -1110,27 +1110,27 @@ m-unit-work-157: {typed: already-covered, wire: already-covered}
 m-unit-work-158: {typed: already-covered, wire: already-covered}
 m-unit-work-159: {typed: already-covered, wire: already-covered}
 m-unit-work-160: {typed: already-covered, wire: already-covered}
-m-unit-work-161: {typed: already-covered, wire: already-covered}
+m-unit-work-161: {typed: exercised, wire: already-covered}
 m-unit-work-162: {typed: already-covered, wire: already-covered}
 m-value-object-001: {typed: exercised, wire: already-covered}
 m-value-object-002: {typed: exercised, wire: already-covered}
 m-value-object-004: {typed: already-covered, wire: already-covered}
 m-value-object-005: {typed: already-covered, wire: already-covered}
-m-value-object-006: {typed: already-covered, wire: already-covered}
+m-value-object-006: {typed: exercised, wire: already-covered}
 m-value-object-007: {typed: exercised, wire: already-covered}
 m-value-object-008: {typed: already-covered, wire: already-covered}
-m-value-object-009: {typed: already-covered, wire: already-covered}
-m-value-object-010: {typed: already-covered, wire: already-covered}
-m-value-object-011: {typed: already-covered, wire: already-covered}
-m-value-object-012: {typed: already-covered, wire: already-covered}
+m-value-object-009: {typed: exercised, wire: already-covered}
+m-value-object-010: {typed: exercised, wire: already-covered}
+m-value-object-011: {typed: exercised, wire: already-covered}
+m-value-object-012: {typed: exercised, wire: already-covered}
 m-value-object-013: {typed: already-covered, wire: already-covered}
-m-value-object-014: {typed: already-covered, wire: already-covered}
+m-value-object-014: {typed: exercised, wire: already-covered}
 m-value-object-015: {typed: exercised, wire: already-covered}
 m-value-object-016: {typed: exercised, wire: already-covered}
 m-value-object-017: {typed: exercised, wire: already-covered}
 m-value-object-018: {typed: already-covered, wire: already-covered}
 m-value-object-019: {typed: exercised, wire: already-covered}
-m-value-object-020: {typed: already-covered, wire: already-covered}
+m-value-object-020: {typed: exercised, wire: already-covered}
 m-value-object-021: {typed: already-covered, wire: already-covered}
 m-value-object-022: {typed: already-covered, wire: already-covered}
 m-value-object-023: {typed: exercised, wire: already-covered}
@@ -1156,13 +1156,13 @@ m-value-object-043: {typed: {unreachable: typed-operands-are-native-values}, wir
 m-value-object-044: {typed: {unreachable: instances-are-checked-when-constructed}, wire: already-covered}
 m-value-object-045: {typed: already-covered, wire: already-covered}
 m-value-object-046: {typed: already-covered, wire: already-covered}
-m-value-object-048: {typed: already-covered, wire: already-covered}
+m-value-object-048: {typed: exercised, wire: already-covered}
 m-value-object-049: {typed: already-covered, wire: already-covered}
-m-value-object-050: {typed: already-covered, wire: already-covered}
+m-value-object-050: {typed: exercised, wire: already-covered}
 m-value-object-051: {typed: already-covered, wire: already-covered}
 m-value-object-052: {typed: already-covered, wire: already-covered}
-m-value-object-053: {typed: already-covered, wire: already-covered}
-m-value-object-054: {typed: already-covered, wire: already-covered}
+m-value-object-053: {typed: exercised, wire: already-covered}
+m-value-object-054: {typed: exercised, wire: already-covered}
 m-value-object-055: {typed: already-covered, wire: already-covered}
 m-value-object-056: {typed: already-covered, wire: already-covered}
 m-value-object-057: {typed: already-covered, wire: already-covered}
@@ -1170,7 +1170,7 @@ m-value-object-058: {typed: already-covered, wire: already-covered}
 m-value-object-059: {typed: already-covered, wire: already-covered}
 m-value-object-060: {typed: already-covered, wire: already-covered}
 m-value-object-061: {typed: already-covered, wire: already-covered}
-m-value-object-062: {typed: already-covered, wire: already-covered}
+m-value-object-062: {typed: exercised, wire: already-covered}
 m-value-object-063: {typed: already-covered, wire: already-covered}
 m-value-object-064: {typed: already-covered, wire: already-covered}
 m-value-object-065: {typed: already-covered, wire: already-covered}
@@ -1184,7 +1184,7 @@ m-value-object-073: {typed: {unreachable: instances-are-checked-when-constructed
 m-value-object-074: {typed: {unreachable: typed-operands-are-native-values}, wire: already-covered}
 m-value-object-075: {typed: {unreachable: typed-operands-are-native-values}, wire: already-covered}
 m-value-object-076: {typed: already-covered, wire: already-covered}
-m-value-object-077: {typed: already-covered, wire: already-covered}
+m-value-object-077: {typed: exercised, wire: already-covered}
 m-value-object-078: {typed: already-covered, wire: already-covered}
 m-value-object-079: {typed: already-covered, wire: already-covered}
 m-value-object-080: {typed: already-covered, wire: already-covered}

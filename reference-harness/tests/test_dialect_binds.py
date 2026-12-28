@@ -295,6 +295,7 @@ def test_an_empty_abstract_find_is_graded_on_each_dialects_own_entry(
     del case.scenario[1:]
     case.then["databaseCalls"] = 1
     (find,) = case.scenario
+    find["objectQuery"]["predicate"]["eq"]["value"] = 999
     (authored,) = find["statements"]
     sql = authored["sql"]["postgres"]
     find["statements"] = [{"sql": {named: sql}, "binds": [999]} for named in order]
