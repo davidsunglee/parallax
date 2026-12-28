@@ -2,10 +2,13 @@
 
 use std::env;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{self, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The workspace this package is tested in.
+static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+
 pub(crate) fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
@@ -17,17 +20,29 @@ pub(crate) fn workspace() -> PathBuf {
 pub(crate) struct Application(PathBuf);
 
 impl Application {
+    /// An empty directory. A path already taken is left to whoever made it.
+    fn unused() -> Self {
+        loop {
+            let written = WRITTEN.fetch_add(1, Ordering::Relaxed);
+            let named = format!("parallax-application-{}-{written}", process::id());
+            let path = env::temp_dir().join(named);
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("{}: {error}", path.display()),
+            }
+        }
+    }
+
     /// An application whose program is `main` and whose `[dependencies]` hold one
-    /// line for each of `dependencies`. `name` tells it from the others of this
-    /// process.
+    /// line for each of `dependencies`.
     ///
     /// It starts from the workspace's lockfile. Cargo then resolves to the versions
     /// the build of the workspace has downloaded, whatever else this host holds.
-    pub(crate) fn new(name: &str, dependencies: &[String], main: &str) -> Self {
-        let named = format!("parallax-application-{}-{name}", std::process::id());
-        let application = Self(env::temp_dir().join(named));
+    pub(crate) fn new(dependencies: &[String], main: &str) -> Self {
+        let application = Self::unused();
         let Self(directory) = &application;
-        fs::create_dir_all(directory.join("src")).unwrap();
+        fs::create_dir(directory.join("src")).unwrap();
         let manifest = format!(
             "[package]\nname = \"shop\"\nedition = \"2024\"\n\n[dependencies]\n{}\n",
             dependencies.join("\n")

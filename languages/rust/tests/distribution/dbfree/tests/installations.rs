@@ -32,14 +32,12 @@ const OPTIONAL: [&str; 7] = [
 fn packaged() -> BTreeSet<String> {
     fs::read_dir(workspace().join("public-api"))
         .unwrap()
-        .map(|listing| {
-            let listing = listing.unwrap().path();
-            listing.file_stem().unwrap().to_str().unwrap().to_owned()
-        })
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "txt"))
+        .map(|listing| listing.file_stem().unwrap().to_str().unwrap().to_owned())
         .collect()
 }
 
-/// The line of a manifest that takes each of `crates` from the workspace.
 fn from_workspace<'c>(crates: impl IntoIterator<Item = &'c str>) -> Vec<String> {
     let directory = workspace().join("crates");
     crates
@@ -48,9 +46,8 @@ fn from_workspace<'c>(crates: impl IntoIterator<Item = &'c str>) -> Vec<String> 
         .collect()
 }
 
-/// What Cargo builds for an application that depends on `dependencies`.
-fn installed(name: &str, dependencies: &[String]) -> Vec<Package> {
-    let application = Application::new(name, dependencies, "fn main() {}");
+fn installed(dependencies: &[String]) -> Vec<Package> {
+    let application = Application::new(dependencies, "fn main() {}");
     closure(&application.metadata()).unwrap()
 }
 
@@ -85,7 +82,7 @@ fn an_installation_holds_only_what_it_selects() {
             ],
         ),
     ] {
-        let installed = installed("selected", &from_workspace(crates.iter().copied()));
+        let installed = installed(&from_workspace(crates.iter().copied()));
 
         assert_eq!(
             selected(&installed),
@@ -97,7 +94,7 @@ fn an_installation_holds_only_what_it_selects() {
 
 #[test]
 fn what_an_installation_does_not_select_is_seen() {
-    for (leaked, dependency) in [
+    for (leaked, mut dependencies) in [
         ("tokio-postgres", vec!["tokio-postgres = \"*\"".to_owned()]),
         ("metrics", from_workspace(["parallax-telemetry"])),
         (
@@ -105,8 +102,8 @@ fn what_an_installation_does_not_select_is_seen() {
             from_workspace(["parallax-conformance"]),
         ),
     ] {
-        let dependencies = [from_workspace(["parallax-core"]), dependency].concat();
-        let installed = installed("leaking", &dependencies);
+        dependencies.extend(from_workspace(["parallax-core"]));
+        let installed = installed(&dependencies);
 
         assert!(selected(&installed).contains(leaked), "{leaked}");
     }
@@ -115,10 +112,7 @@ fn what_an_installation_does_not_select_is_seen() {
 #[test]
 fn every_packaged_crate_states_the_release_it_belongs_to() {
     let packaged = packaged();
-    let installed = installed(
-        "packaged",
-        &from_workspace(packaged.iter().map(String::as_str)),
-    );
+    let installed = installed(&from_workspace(packaged.iter().map(String::as_str)));
 
     let expected = packaged
         .iter()
@@ -132,13 +126,20 @@ fn every_packaged_crate_states_the_release_it_belongs_to() {
         .collect();
     for package in &crates {
         assert_eq!(package.unstated(), [""; 0], "{}", package.name);
-        let directory = package.manifest_path.parent().unwrap();
-        let readme = directory.join(package.readme.as_ref().unwrap());
-        assert!(readme.is_file(), "{}", readme.display());
     }
     let releases: BTreeSet<_> = crates
         .iter()
-        .map(|package| (&package.version, &package.license, &package.repository))
+        .map(|package| {
+            let directory = package.manifest_path.parent().unwrap();
+            let readme = directory.join(package.readme.as_ref().unwrap());
+            assert!(readme.is_file(), "{}", readme.display());
+            (
+                &package.version,
+                &package.license,
+                &package.repository,
+                readme.canonicalize().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(releases.len(), 1, "{releases:?}");
 }
@@ -156,13 +157,9 @@ fn the_first_application_of_the_guide_builds() {
         "tokio = { version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }".to_owned(),
     );
 
-    Application::new("guide", &dependencies, &program.code)
-        .build(&workspace().join("target/distribution"));
+    Application::new(&dependencies, &program.code).build(&workspace().join("target/distribution"));
 }
 
-/// Cargo's metadata of an application, `app`, that depends on `library`, which
-/// depends on `script` for its build and on `check` for its tests. `stranger` is
-/// no dependency of any.
 fn metadata() -> Value {
     let package = |name: &str| {
         json!({
@@ -201,8 +198,8 @@ fn metadata() -> Value {
 fn a_closure_follows_the_dependencies_an_application_is_built_from() {
     let closure = closure(&metadata().to_string()).unwrap();
 
-    let names: Vec<&str> = closure.iter().map(|package| &*package.name).collect();
-    assert_eq!(names, ["library", "script"]);
+    let names: BTreeSet<&str> = closure.iter().map(|package| &*package.name).collect();
+    assert_eq!(names, BTreeSet::from(["library", "script"]));
 }
 
 #[test]
@@ -269,10 +266,15 @@ fn a_field_a_manifest_leaves_out_is_unstated() {
         ("readme", Value::Null),
     ] {
         let mut metadata = metadata();
-        metadata["packages"][1][field] = absent;
+        let packages = metadata["packages"].as_array_mut().unwrap();
+        let library = packages
+            .iter_mut()
+            .find(|package| package["name"] == "library");
+        library.unwrap()[field] = absent;
 
         let closure = closure(&metadata.to_string()).unwrap();
 
-        assert_eq!(closure[0].unstated(), [field]);
+        let library = closure.iter().find(|package| package.name == "library");
+        assert_eq!(library.unwrap().unstated(), [field]);
     }
 }

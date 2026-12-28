@@ -15,7 +15,7 @@ struct Metadata {
 
 /// One package as Cargo describes it. A field its manifest leaves out is
 /// `None`, except the version, for which Cargo writes `0.0.0`.
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct Package {
     id: String,
     pub(crate) name: String,
@@ -132,17 +132,12 @@ pub(crate) fn closure(metadata: &str) -> Result<Vec<Package>, String> {
         return Err(format!("`{application}` depends on nothing"));
     }
 
-    let described: BTreeMap<&str, &Package> = packages
-        .iter()
-        .map(|package| (package.id.as_str(), package))
-        .collect();
-    reached
+    let closure = packages
         .into_iter()
-        .map(|id| {
-            described
-                .get(id)
-                .map(|package| (*package).clone())
-                .ok_or(format!("`{id}` is not described"))
-        })
-        .collect()
+        .filter(|package| reached.remove(package.id.as_str()))
+        .collect();
+    match reached.first() {
+        Some(id) => Err(format!("`{id}` is not described")),
+        None => Ok(closure),
+    }
 }
