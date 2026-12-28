@@ -870,10 +870,10 @@ fn the_case_runner_is_reached_by_its_module_s_edges_alone_and_reaches_no_adapter
 #[test]
 fn a_test_surface_without_its_row_fails() {
     let mut repository = Fixture::repository();
-    repository.add(
-        "parallax-test-distribution-dbfree",
-        "tests/distribution/dbfree",
-        &[],
+    replace_once(
+        &mut repository.page,
+        "| `parallax_test_distribution` | (none) |\n",
+        "",
     );
 
     assert_eq!(

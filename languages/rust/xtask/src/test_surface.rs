@@ -12,6 +12,8 @@ use crate::workspace::{Member, Workspace, cargo, normalized};
 pub enum SurfaceError {
     /// The path names no semantic surface directly under the test root.
     NotASurface { path: PathBuf, test_root: PathBuf },
+    /// The surface holds no package, so no test would run.
+    Empty { path: PathBuf },
     /// The test runner could not be started.
     Runner(io::Error),
 }
@@ -29,7 +31,7 @@ fn packages<'w>(workspace: &'w Workspace, surface: &Path) -> Result<Vec<&'w str>
             path: surface.to_path_buf(),
             test_root: test_root.to_path_buf(),
         })?;
-    Ok(workspace
+    let packages: Vec<&str> = workspace
         .members()
         .iter()
         .filter(|member| {
@@ -37,24 +39,21 @@ fn packages<'w>(workspace: &'w Workspace, surface: &Path) -> Result<Vec<&'w str>
                 || (name == Path::new(UNIT_SURFACE) && !member.directory().starts_with(test_root))
         })
         .map(Member::name)
-        .collect())
+        .collect();
+    if packages.is_empty() {
+        return Err(SurfaceError::Empty { path: directory });
+    }
+    Ok(packages)
 }
 
-/// Runs the tests `surface` selects, answering the runner's own exit status. A
-/// surface that selects no package runs nothing and succeeds.
+/// Runs the tests `surface` selects, answering the runner's own exit status.
 ///
 /// # Errors
 ///
-/// When `surface` names no semantic surface, or the runner cannot start.
+/// When `surface` names no semantic surface or holds no package, or the runner
+/// cannot start.
 pub fn run(workspace: &Workspace, surface: &Path) -> Result<ExitCode, SurfaceError> {
     let packages = packages(workspace, surface)?;
-    if packages.is_empty() {
-        println!(
-            "{} holds no test package yet, so there is nothing to run.",
-            surface.display()
-        );
-        return Ok(ExitCode::SUCCESS);
-    }
     let status = Command::new(cargo())
         .current_dir(workspace.root())
         .args(["nextest", "run", "--locked"])
@@ -76,6 +75,7 @@ impl fmt::Display for SurfaceError {
                 path.display(),
                 test_root.display()
             ),
+            Self::Empty { path } => write!(formatter, "`{}` holds no test package", path.display()),
             Self::Runner(error) => write!(formatter, "cargo nextest could not start: {error}"),
         }
     }
@@ -85,7 +85,7 @@ impl std::error::Error for SurfaceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Runner(error) => Some(error),
-            Self::NotASurface { .. } => None,
+            Self::NotASurface { .. } | Self::Empty { .. } => None,
         }
     }
 }

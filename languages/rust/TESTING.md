@@ -138,6 +138,22 @@ to one `git` and `tag`, and refuses one written in another form than
 Rendering checks none of this, so a page can be rendered while the chapter it
 links to is not written yet.
 
+### The applications of the distribution surface
+
+`tests/distribution/dbfree/` writes new applications in the host's temporary
+directory, outside the workspace, whose manifests name the crates by path. Cargo's
+metadata of each gives the packages it would build for that application. The tests
+hold these to what
+[the binding page](spec/rust.md#8-deployable-artifact-topology) lets each
+installation contain, and one test builds the guide's first program.
+
+Each application starts from a copy of the workspace's `Cargo.lock`, and Cargo runs
+with `--offline`. It needs only crates that building the workspace for the same host
+has downloaded, so CI prepares nothing for it. The versions are therefore the
+workspace's, not the newest an application would resolve for itself. The build
+keeps its output in `target/distribution/`, so the first run compiles every
+dependency and a later one only what changed.
+
 ## Scheduling classes
 
 A test's class follows from what its package depends on
@@ -187,8 +203,8 @@ named `replication`, which is what that scheduling selects.
 ## Entrypoints
 
 - `just rust-test-<surface>` runs one surface; the provider surface is
-  `just rust-test-provider-contract`. A selector with no package to run yet
-  says so and passes; `just rust-test-unit` always has the in-crate tests.
+  `just rust-test-provider-contract`. `just rust-test-unit` runs the in-crate
+  tests too.
 - `just rust-test-dbfree` runs every test that reaches no database, leaves an
   lcov report named for the tree it measured, and then runs the documentation
   examples, as the

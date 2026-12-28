@@ -4,6 +4,10 @@ description = "The YAML and JSON document reader and writer shared by the crates
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]
 saphyr-parser.workspace = true

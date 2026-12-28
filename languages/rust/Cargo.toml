@@ -8,6 +8,7 @@ members = [
     "tests/api/dbfree",
     "tests/compatibility/*",
     "tests/dialect/*",
+    "tests/distribution/*",
     "tests/provider_contract/*",
     "tests/unit/*",
     "xtask",
@@ -17,6 +18,10 @@ members = [
 edition = "2024"
 rust-version = "1.100"
 publish = false
+version = "0.1.0"
+license = "Apache-2.0"
+repository = "https://github.com/davidsunglee/parallax"
+readme = "README.md"
 
 [workspace.dependencies]
 allocation-counter = "0.8.1"

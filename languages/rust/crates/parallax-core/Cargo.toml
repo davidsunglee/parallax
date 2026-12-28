@@ -4,6 +4,10 @@ description = "The Parallax common runtime: the lifecycle-neutral engine, with n
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]
 jiff = { workspace = true, optional = true }

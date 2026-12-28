@@ -78,21 +78,27 @@ fn every_spelling_of_one_surface_directory_selects_the_same_packages() {
 }
 
 #[test]
-fn a_surface_holding_no_package_selects_nothing() {
+fn a_surface_holding_no_package_is_refused() {
     let workspace = populated();
 
-    let selected = packages(&workspace, Path::new("tests/dialect")).expect("a surface");
+    let refusal = packages(&workspace, Path::new("tests/dialect"));
 
-    assert!(selected.is_empty(), "{selected:?}");
+    assert!(
+        matches!(refusal, Err(SurfaceError::Empty { .. })),
+        "{refusal:?}"
+    );
 }
 
 #[test]
 fn a_surface_does_not_select_a_sibling_directory_sharing_its_prefix() {
     let workspace = workspace(&[("parallax-test-api-contract-db", "tests/api_contract/db")]);
 
-    let selected = packages(&workspace, Path::new("tests/api")).expect("a surface");
+    let refusal = packages(&workspace, Path::new("tests/api"));
 
-    assert!(selected.is_empty(), "{selected:?}");
+    assert!(
+        matches!(refusal, Err(SurfaceError::Empty { .. })),
+        "{refusal:?}"
+    );
 }
 
 #[test]

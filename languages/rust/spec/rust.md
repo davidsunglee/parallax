@@ -52,7 +52,8 @@ asynchronous only, runs on tokio and shares the descriptor with Python
 |---|---|
 | Shareable handles | `Database`, `ScopedDatabase`, `ServingModel<M>`, `ModelSelection<M>`, `Node<T>` and `NodeList<T>` are cheap to clone, safe to share between tasks (`Clone + Send + Sync`), and print for debugging (`Debug`). A database and a scope can be stored in axum state. |
 | Futures | Standalone operations are `Send`. See [transactions](execution.md#transactions) for the closure bounds and [dropping and deadlines](execution.md#dropping-and-deadlines) for cancellation. |
-| Errors | `parallax::Error`, `Unloaded` and `InvalidRoot` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` and `InvalidRoot` convert into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. `ErrorKind` may gain kinds without a breaking release. |
+| Errors | `parallax::Error`, `Unloaded` and `InvalidRoot` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` and `InvalidRoot` convert into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. |
+| Enums | `ErrorKind` and `BuildError` are open: each may gain variants without a breaking release, and is `#[non_exhaustive]`, so a match on one needs a wildcard arm. Every other public enum is closed, such as `ExecutionEvent` and the outcomes its events carry, `Category`, `Bind`, `Value` and the enums of the database port. A match on one can name every variant, and the compiler then points out each match a new variant leaves incomplete. A new variant of a closed enum is a breaking change, which before 1.0 takes a new minor version. Which enums are closed is decided again for 1.0. |
 | Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
 | Conversions | A stored value converts into the type of the field that declares it, because the compiler refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)), with one exception: `jiff::Timestamp` ends before Parallax's last instant, so a read into such a field of a stored instant past `jiff::Timestamp::MAX` fails as `field-value-out-of-range`, while a `parallax::Timestamp` field and a Wire node hold the same value. The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call as `field-value-unstorable`, or `operand-invalid` for a query's operand. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
 | Community crate majors | A new major version of a supported type crate arrives as a second Cargo feature beside the first. |
@@ -277,6 +278,7 @@ declares.
 | `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_telemetry`, `parallax_telemetry_capture`, `parallax_yaml_json` |
 | `parallax_test_compatibility` | `parallax_case_runner`, `parallax_conformance`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_test_dialect` | `parallax_core`, `parallax_postgres` |
+| `parallax_test_distribution` | (none) |
 | `parallax_test_provider_contract` | `parallax_core`, `parallax_fixture_db`, `parallax_postgres` |
 | `parallax_test_unit` | `parallax_case_runner`, `parallax_core`, `parallax_lifecycle_recorder`, `parallax_telemetry`, `parallax_telemetry_capture`, `parallax_yaml_json` |
 | `parallax_yaml_json` | (none) |
@@ -407,6 +409,20 @@ finds the crate there by name
 The [release notes](../docs/releases.md) say what each release changes for an
 application. Test packages under the test root are workspace members and no artifact.
 
+The *packaged crates* are the production artifacts of the table below, as Cargo
+resolves them from the release tag. Cargo takes the crate an application names, and
+every Parallax crate that one depends on, from the tag's one commit. The packaged
+crates share the version, license, repository and readme that the
+[workspace manifest](../Cargo.toml) states, and an application's tools read them from
+Cargo's metadata.
+
+A release is served by no registry and attaches no `.crate` archive. A tag is an exact
+pin, which is enough while each service chooses its own version. A registry would add
+version ranges, and with them an index to host and a version requirement on every
+dependency between the crates. This is decided again when a library first depends on
+Parallax, or when two services have to share one Parallax version through a crate they
+have in common.
+
 | Artifact/package | Production or development-only | Included source scopes | External runtime dependencies | Depends on artifacts | Public exports/entry points |
 |---|---|---|---|---|---|
 | `parallax-core` (the common runtime) | production | `parallax_core` | `jiff`, `rust_decimal`, `serde`, `sha2`, `uuid` | (none) | `parallax_core`: the engine the other crates build on |
@@ -444,11 +460,13 @@ application. Test packages under the test root are workspace members and no arti
   required topology is therefore a property of one closure: `parallax-core`
   alone; with `parallax`; and with `parallax` and `parallax-postgres`. A
   proc-macro crate in a closure, as `parallax-macros` is in the second and
-  third, runs in the compiler and is linked into no program. The checks that
-  resolve each closure from the packaged crates and prove absent from it
-  everything the
+  third, runs in the compiler and is linked into no program. The `distribution`
+  test surface resolves each closure for an application outside the workspace, and
+  finds in it every crate of this repository and every driver the installation
+  selects and no other, as the
   [required artifact topology](../../../core/spec/modules.md#required-production-artifact-topology)
-  keeps out of that installation belong to the `distribution` test surface.
+  demands. It names the packaged crates by path, which leads Cargo to the manifests
+  a release tag holds.
 
 ## Development configuration
 

@@ -4,6 +4,10 @@ description = "Optional logs, spans and metrics of the work a Parallax Database 
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]
 metrics = { workspace = true, optional = true }

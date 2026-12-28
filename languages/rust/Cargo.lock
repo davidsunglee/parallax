@@ -681,7 +681,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "parallax"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "futures-core",
  "jiff",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "parallax-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "jiff",
  "rust_decimal",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "parallax-descriptor"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "parallax-core",
  "parallax-yaml-json",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "parallax-macros"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "prettyplease",
  "proc-macro2",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "parallax-postgres"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "parallax-core",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "parallax-telemetry"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "metrics",
  "parallax",
@@ -877,6 +877,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "parallax-test-distribution-dbfree"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "parallax-test-provider-contract-db"
 version = "0.0.0"
 dependencies = [
@@ -911,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "parallax-yaml-json"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "saphyr-parser",
  "serde",

@@ -4,6 +4,10 @@ description = "Parallax descriptor interchange: YAML and JSON ingestion and expo
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]
 parallax-core.workspace = true
