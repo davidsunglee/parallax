@@ -18,7 +18,7 @@ from parallax.conformance._lanes.reads import stored_data_records
 from parallax.conformance._mechanism.model_facts import case_entity
 from parallax.conformance.typed_queries import READS
 from parallax.core import Entity, ObjectQuery, ValueObject
-from parallax.core.internal.entity._declaration import WireNames, wire_names_of
+from parallax.core.internal.entity._declaration import WireNames, shape_of, wire_names_of
 from parallax.core.internal.metamodel import CompiledEntity
 from parallax.core.internal.read_delivery import InvalidData
 from parallax.snapshot import SharingScope
@@ -31,7 +31,6 @@ from tests._support.corpus import (
     compare_rows,
     compare_rows_in_order,
     compare_stored_data_issues,
-    instance_document,
     same_wire_value,
     value_object_members,
 )
@@ -60,36 +59,56 @@ def _delivered(
         return list(roots.checked())
 
 
-def _document(value: object) -> object:
-    """``value`` with each Value Object in it as the mapping of its members."""
+def _document(value: object, declared: type | None) -> object:
+    """``value`` as its document: each ``tuple`` as a list, and each instance of the Value
+    Object Class ``declared`` as the mapping of its members. A read publishes no list, and
+    nothing else for a Value Object, so either fails."""
+    assert not isinstance(value, list), value
     if isinstance(value, tuple):
-        return tuple(map(_document, cast("tuple[object, ...]", value)))
-    if isinstance(value, ValueObject):
-        return {name: _document(held) for name, held in value_object_members(value).items()}
-    return value
+        return [_document(item, declared) for item in cast("tuple[object, ...]", value)]
+    if declared is None or value is None:
+        return value
+    assert type(value) is declared, value
+    shape = shape_of(declared)
+    return {
+        name: _document(held, shape.nested_classes.get(shape.name_to_py[name]))
+        for name, held in value_object_members(cast("ValueObject", value)).items()
+    }
 
 
-def _answered(
-    root: Entity | InvalidData, entity: CompiledEntity, projection: ActualWireProjection
-) -> dict[str, object]:
-    """Every member ``root`` answers, or the Object Key alone of a position stored
-    data left without a value. The projection refuses any value but the Python
-    carrier of its member's declared type."""
-    if isinstance(root, InvalidData):
-        assert root.object_key is not None
-        return projection.entity_values(entity, dict(root.object_key.primary_key))
-    members = {name: _document(held) for name, held in instance_document(root).items()}
-    return projection.entity_values(entity, members)
-
-
-def _scalar_columns(names: WireNames) -> dict[str, str]:
-    """The column of each scalar member by its canonical name, which are what the rows
-    of a case state."""
+def _graded(names: WireNames, then: Mapping[str, Any]) -> dict[str, str]:
+    """The canonical name of each member a case grades, with the key it states it under: a
+    graph states every member by that name, and a row each scalar by its column."""
+    if "graph" in then:
+        return {name: name for name in names.name_to_py}
     return {
         names.py_to_name[py_name]: column
         for column, py_name in names.column_to_py.items()
         if py_name not in names.vo_classes
     }
+
+
+def _answered(
+    root: Entity | InvalidData,
+    names: WireNames,
+    graded: Mapping[str, str],
+    entity: CompiledEntity,
+    projection: ActualWireProjection,
+) -> dict[str, object]:
+    """What ``root`` answers for each member of ``graded``, or for the Object Key alone where
+    stored data left the position without a value. :func:`_document` holds the carrier of a
+    collection and of a Value Object, and the projection holds that of a scalar."""
+    if isinstance(root, InvalidData):
+        assert root.object_key is not None
+        held = dict(root.object_key.primary_key)
+    else:
+        held = {
+            name: _document(getattr(root, py_name), names.vo_classes.get(py_name))
+            for py_name, name in names.py_to_name.items()
+            if name in graded
+        }
+    projected = projection.entity_values(entity, held)
+    return {graded[name]: value for name, value in projected.items()}
 
 
 @pytest.mark.parametrize(
@@ -108,26 +127,23 @@ def test_a_typed_query_answers_its_cases_read(case: case_format.Case, profile_ru
     model = engine.load_case_metamodel(case)
     target = when["objectQuery"]["target"]
     entity, projection = case_entity(model, target), ActualWireProjection(model)
+    names = wire_names_of(served_class(served, target))
+    graded = _graded(names, then)
     ordered = "orderBy" in when["objectQuery"]
     for scope in SHARING_SCOPES:
         db = TracedDatabase(profile_run.port, served)
 
         roots = _delivered(db, query, when.get("stream"), scope)
 
-        answered = [_answered(root, entity, projection) for root in roots]
+        answered = [_answered(root, names, graded, entity, projection) for root in roots]
         if "graph" in then:
             (key,) = then["graph"]
             compare_graph(
                 {key: answered}, then["graph"], CollectionKinds(model, ordered_roots=ordered)
             )
         else:
-            columns = _scalar_columns(wire_names_of(served_class(served, target)))
-            rows = [
-                {columns[name]: value for name, value in root.items() if name in columns}
-                for root in answered
-            ]
             compare = compare_rows_in_order if ordered else compare_rows
-            compare(rows, then["rows"])
+            compare(answered, then["rows"])
         compare_stored_data_issues(stored_data_records(roots, model), then.get("storedDataIssues"))
         assert db.observation.database_calls == case_format.database_calls(case, db.dialect_name), (
             scope
