@@ -1,4 +1,4 @@
-error[E0277]: `TypedQuery<Price, ValidTimeUnselected>` is not a query
+error[E0277]: `TypedQuery<Price, NeedsValidTime>` is not a query
   --> ui/a_read_selects_only_the_dimensions_its_entity_declares.rs:26:21
    |
 26 |     let _ = db.find(Price::all());
@@ -6,7 +6,7 @@ error[E0277]: `TypedQuery<Price, ValidTimeUnselected>` is not a query
    |                |
    |                required by a bound introduced by this call
    |
-   = help: the trait `Query` is not implemented for `TypedQuery<Price, ValidTimeUnselected>`
+   = help: the trait `Query` is not implemented for `TypedQuery<Price, NeedsValidTime>`
    = note: a read takes `Order::filter(..)`, `Order::all()` or a `WireQuery`
    = note: a read of a bitemporal entity first selects its Valid Time: `.valid_time(AsOf(instant))` or `.valid_time(Latest)`
 help: the trait `Query` is implemented for `TypedQuery<T>`
@@ -22,7 +22,7 @@ note: required by a bound in `parallax::Readable::find`
    |     fn find<Q: Query>(&self, query: Q) -> Find<'_, Self, Q>
    |                ^^^^^ required by this bound in `Readable::find`
 
-error[E0277]: `TypedQuery<Price, ValidTimeUnselected>` is not a query
+error[E0277]: `TypedQuery<Price, NeedsValidTime>` is not a query
   --> ui/a_read_selects_only_the_dimensions_its_entity_declares.rs:27:21
    |
 27 |     let _ = db.find(Price::all().tx_time(AsOf(june)));
@@ -30,7 +30,7 @@ error[E0277]: `TypedQuery<Price, ValidTimeUnselected>` is not a query
    |                |
    |                required by a bound introduced by this call
    |
-   = help: the trait `Query` is not implemented for `TypedQuery<Price, ValidTimeUnselected>`
+   = help: the trait `Query` is not implemented for `TypedQuery<Price, NeedsValidTime>`
    = note: a read takes `Order::filter(..)`, `Order::all()` or a `WireQuery`
    = note: a read of a bitemporal entity first selects its Valid Time: `.valid_time(AsOf(instant))` or `.valid_time(Latest)`
 help: the trait `Query` is implemented for `TypedQuery<T>`

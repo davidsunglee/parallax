@@ -26,7 +26,7 @@ use instrument::Bond;
 use note::Note;
 use orders::{Order, OrderFields};
 use parallax::prelude::*;
-use parallax::{AsOf, Latest, Numeric, Timestamp, TypedQuery, ValidTimeUnselected};
+use parallax::{AsOf, Latest, NeedsValidTime, Numeric, Timestamp, TypedQuery};
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, Row, TypedCalls};
 use parallax_case_runner::case::Case;
 use position::Position;
@@ -492,7 +492,7 @@ fn a_write_of_a_subtype_reads_its_rows_by_the_key_its_family_declares() {
     let ended = case("m-inheritance-094")
         .mirrored_by(instrument::model().unwrap())
         .unwrap();
-    let checked = |keyed: fn(Vec<i64>) -> TypedQuery<Bond, ValidTimeUnselected>| {
+    let checked = |keyed: fn(Vec<i64>) -> TypedQuery<Bond, NeedsValidTime>| {
         let bonds = EntityCalls::new(
             keyed,
             |_| Err("the check inserts nothing".to_owned()),

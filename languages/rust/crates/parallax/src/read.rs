@@ -496,7 +496,7 @@ pub struct ValidTimeSelected;
 
 /// The state of a Typed query over a bitemporal entity that selects no
 /// Valid Time yet, which no reader reads.
-pub struct ValidTimeUnselected;
+pub struct NeedsValidTime;
 
 impl<T, V> TypedQuery<T, V> {
     pub(crate) fn new(predicate: Predicate<T>) -> Self {
@@ -1047,15 +1047,15 @@ pub trait Readable: sealed::ReadSource {
     }
 
     /// The page of at most `size` roots of `query`, from its first root
-    /// unless [`offset`](Page::offset) says otherwise, read when the request
-    /// is awaited. The roots follow the query's Sort Keys, then its primary
-    /// key ascending, which counts positions totally; a page of no roots is
-    /// refused when the request is awaited.
-    fn page<Q: Query>(&self, query: Q, size: usize) -> Page<'_, Self, Q>
+    /// unless [`offset`](PageRequest::offset) says otherwise, read when the
+    /// request is awaited. The roots follow the query's Sort Keys, then its
+    /// primary key ascending, which counts positions totally; a page of no
+    /// roots is refused when the request is awaited.
+    fn page<Q: Query>(&self, query: Q, size: usize) -> PageRequest<'_, Self, Q>
     where
         Self: Sized,
     {
-        Page {
+        PageRequest {
             reader: self,
             query,
             size,
@@ -1209,14 +1209,14 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for FindOptional<'r, S
 
 /// A page not yet read, which awaiting runs.
 #[must_use = "a read runs only when it is awaited"]
-pub struct Page<'r, S, Q> {
+pub struct PageRequest<'r, S, Q> {
     reader: &'r S,
     query: Q,
     size: usize,
     offset: usize,
 }
 
-impl<S, Q> Page<'_, S, Q> {
+impl<S, Q> PageRequest<'_, S, Q> {
     /// The page starting after the first `count` roots, in place of any
     /// offset it held.
     pub fn offset(self, count: usize) -> Self {
@@ -1227,12 +1227,12 @@ impl<S, Q> Page<'_, S, Q> {
     }
 }
 
-impl<'r, S: sealed::ReadSource, Q: Query + 'r> Page<'r, S, Q> {
+impl<'r, S: sealed::ReadSource, Q: Query + 'r> PageRequest<'r, S, Q> {
     /// The page, a root whose stored data contradicts the model as an
     /// [`InvalidRoot`](crate::InvalidRoot) in its place rather than failing
     /// the read. The offset counts invalid roots as it counts the others.
-    pub fn checked(self) -> PageChecked<'r, S, Q> {
-        PageChecked(self)
+    pub fn checked(self) -> PageCheckedRequest<'r, S, Q> {
+        PageCheckedRequest(self)
     }
 
     /// The page read, published as `publish` does.
@@ -1252,7 +1252,7 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Page<'r, S, Q> {
     }
 }
 
-impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for Page<'r, S, Q> {
+impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for PageRequest<'r, S, Q> {
     type Output = Result<SnapshotPage<Q::Target>, Error>;
     type IntoFuture = Pending<'r, SnapshotPage<Q::Target>>;
 
@@ -1263,9 +1263,9 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for Page<'r, S, Q> {
 
 /// A page not yet read, invalid roots in place, which awaiting runs.
 #[must_use = "a read runs only when it is awaited"]
-pub struct PageChecked<'r, S, Q>(Page<'r, S, Q>);
+pub struct PageCheckedRequest<'r, S, Q>(PageRequest<'r, S, Q>);
 
-impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for PageChecked<'r, S, Q> {
+impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for PageCheckedRequest<'r, S, Q> {
     type Output = Result<CheckedSnapshotPage<Q::Target>, Error>;
     type IntoFuture = Pending<'r, CheckedSnapshotPage<Q::Target>>;
 

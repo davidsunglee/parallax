@@ -364,9 +364,9 @@ pub fn is_a<T: IsA<P>, P: Entity, S>(path: &PositionPath<P>) -> Predicate<S> {
 #[must_use]
 pub fn is_a_where<T: IsA<P>, P: Entity, S>(
     path: &PositionPath<P>,
-    test: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+    test: impl for<'s> FnOnce(&RelationshipScope<'s, T>) -> Predicate<BoundScope<'s, T>>,
 ) -> Predicate<S> {
-    Predicate::related(Some(test(&Scope::new())), |condition| {
+    Predicate::related(Some(test(&RelationshipScope::new())), |condition| {
         path.path.tested(
             T::IDENTITY,
             condition.map_or(parallax_core::Predicate::Constant(true), |condition| {
@@ -386,14 +386,14 @@ pub trait Tokens {
 }
 
 /// The token of one field of type `T` that the scope `S` reaches, which
-/// is the entity's own field or, where `R` is [`Inner`], one a value
+/// is the entity's own field or, where `R` is [`NestedField`], one a value
 /// object or a list element holds. Each operation builds a predicate of `S`
 /// alone: its scope `O` is `S` wherever it compiles.
 ///
 /// The field's type chooses what the token offers: a scalar's operators, a
 /// value object's fields and, where it is optional, presence tests, and a
 /// list's quantifiers.
-pub struct Field<S, T: FieldType, R = Direct> {
+pub struct Field<S, T: FieldType, R = TopLevelField> {
     path: TokenPath,
     name: &'static str,
     nested: T::Nested<S>,
@@ -404,11 +404,11 @@ type Marker<S, T, R> = fn() -> (S, T, R);
 
 /// The reach of a [`Field`] token of the entity's own field, which a Sort
 /// Key may name.
-pub struct Direct;
+pub struct TopLevelField;
 
 /// The reach of a [`Field`] token of a field a value object or a list
 /// element holds, which no Sort Key names.
-pub struct Inner;
+pub struct NestedField;
 
 impl<S, T: FieldType, R> Field<S, T, R> {
     /// The token of the scope's own field `name`.
@@ -891,21 +891,22 @@ sort_key_tuples! {
     (first, second, third, fourth, fifth, sixth),
 }
 
-/// The scope of a relationship's closure, reaching the entity `T`. Its
-/// lifetime is fresh for each closure, so the closure's predicate differs
-/// in type from that of every enclosing scope, even one reaching `T` too.
-pub struct Bound<'s, T>(PhantomData<(Invariant<'s>, fn() -> T)>);
+/// The scope a relationship's or a list quantifier's closure binds, reaching
+/// the entity or element `T`. Its lifetime is fresh for each closure, so the
+/// closure's predicate differs in type from that of every enclosing scope,
+/// even one reaching `T` too.
+pub struct BoundScope<'s, T>(PhantomData<(Invariant<'s>, fn() -> T)>);
 
 /// A type invariant in `'s`, so no other lifetime stands in for it.
 type Invariant<'s> = fn(&'s ()) -> &'s ();
 
 /// The tokens a relationship's closure receives: the target's fields,
 /// building predicates of the closure's own scope.
-pub struct Scope<'s, T: Entity> {
-    fields: T::Fields<Bound<'s, T>>,
+pub struct RelationshipScope<'s, T: Entity> {
+    fields: T::Fields<BoundScope<'s, T>>,
 }
 
-impl<T: Entity> Scope<'_, T> {
+impl<T: Entity> RelationshipScope<'_, T> {
     fn new() -> Self {
         Self {
             fields: Tokens::SCOPE,
@@ -913,8 +914,8 @@ impl<T: Entity> Scope<'_, T> {
     }
 }
 
-impl<'s, T: Entity> Deref for Scope<'s, T> {
-    type Target = T::Fields<Bound<'s, T>>;
+impl<'s, T: Entity> Deref for RelationshipScope<'s, T> {
+    type Target = T::Fields<BoundScope<'s, T>>;
 
     fn deref(&self) -> &Self::Target {
         &self.fields
@@ -973,12 +974,12 @@ impl<S, T: Entity> ToOne<S, T> {
     #[must_use]
     pub fn exists_where<O>(
         &self,
-        condition: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+        condition: impl for<'s> FnOnce(&RelationshipScope<'s, T>) -> Predicate<BoundScope<'s, T>>,
     ) -> Predicate<O>
     where
         S: Within<O>,
     {
-        self.presence(Some(condition(&Scope::new())), false)
+        self.presence(Some(condition(&RelationshipScope::new())), false)
     }
 
     /// The rows whose relationship reaches no entity that the predicate
@@ -986,12 +987,12 @@ impl<S, T: Entity> ToOne<S, T> {
     #[must_use]
     pub fn not_exists_where<O>(
         &self,
-        condition: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+        condition: impl for<'s> FnOnce(&RelationshipScope<'s, T>) -> Predicate<BoundScope<'s, T>>,
     ) -> Predicate<O>
     where
         S: Within<O>,
     {
-        self.presence(Some(condition(&Scope::new())), true)
+        self.presence(Some(condition(&RelationshipScope::new())), true)
     }
 
     /// The token reaching the target only where it is a `U`, whose
@@ -1055,12 +1056,12 @@ impl<S, T: Entity> ToMany<S, T> {
     #[must_use]
     pub fn any<O>(
         &self,
-        condition: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+        condition: impl for<'s> FnOnce(&RelationshipScope<'s, T>) -> Predicate<BoundScope<'s, T>>,
     ) -> Predicate<O>
     where
         S: Within<O>,
     {
-        self.quantified(Quantifier::Any, Some(condition(&Scope::new())))
+        self.quantified(Quantifier::Any, Some(condition(&RelationshipScope::new())))
     }
 
     /// The rows each of whose related entities the predicate `condition`
@@ -1069,12 +1070,12 @@ impl<S, T: Entity> ToMany<S, T> {
     #[must_use]
     pub fn all<O>(
         &self,
-        condition: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+        condition: impl for<'s> FnOnce(&RelationshipScope<'s, T>) -> Predicate<BoundScope<'s, T>>,
     ) -> Predicate<O>
     where
         S: Within<O>,
     {
-        self.quantified(Quantifier::All, Some(condition(&Scope::new())))
+        self.quantified(Quantifier::All, Some(condition(&RelationshipScope::new())))
     }
 
     /// The rows with no related entity that the predicate `condition`
@@ -1082,12 +1083,12 @@ impl<S, T: Entity> ToMany<S, T> {
     #[must_use]
     pub fn none<O>(
         &self,
-        condition: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+        condition: impl for<'s> FnOnce(&RelationshipScope<'s, T>) -> Predicate<BoundScope<'s, T>>,
     ) -> Predicate<O>
     where
         S: Within<O>,
     {
-        self.quantified(Quantifier::None, Some(condition(&Scope::new())))
+        self.quantified(Quantifier::None, Some(condition(&RelationshipScope::new())))
     }
 
     /// The rows without a related entity.

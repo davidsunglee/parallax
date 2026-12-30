@@ -68,7 +68,7 @@ pub struct TypedModel {
 /// Composes a [`TypedModel`] from its entities. `build()` exists once an
 /// entity has been added.
 #[derive(Debug)]
-pub struct TypedModelBuilder<State = Composed> {
+pub struct TypedModelBuilder<State = HasEntities> {
     declarations: Vec<EntityDeclaration>,
     types: Vec<Registration>,
     state: PhantomData<State>,
@@ -104,15 +104,15 @@ impl StructType {
 
 /// A [`TypedModelBuilder`] that holds no entity yet.
 #[derive(Debug)]
-pub enum Empty {}
+pub enum NoEntities {}
 
 /// A [`TypedModelBuilder`] that holds at least one entity.
 #[derive(Debug)]
-pub enum Composed {}
+pub enum HasEntities {}
 
 impl TypedModel {
     #[must_use]
-    pub fn builder() -> TypedModelBuilder<Empty> {
+    pub fn builder() -> TypedModelBuilder<NoEntities> {
         TypedModelBuilder {
             declarations: Vec::new(),
             types: Vec::new(),
@@ -134,7 +134,7 @@ impl TypedModel {
 
 impl<State> TypedModelBuilder<State> {
     #[must_use]
-    pub fn entity<T: Entity>(self) -> TypedModelBuilder<Composed> {
+    pub fn entity<T: Entity>(self) -> TypedModelBuilder<HasEntities> {
         let mut declarations = self.declarations;
         declarations.push(T::declaration());
         let mut types = self.types;
@@ -152,7 +152,7 @@ impl<State> TypedModelBuilder<State> {
     }
 }
 
-impl TypedModelBuilder<Composed> {
+impl TypedModelBuilder<HasEntities> {
     /// Runs Model Formation over the entities, then checks that each
     /// registered subtype's parent struct is the struct registered for the
     /// parent entity formation resolved.

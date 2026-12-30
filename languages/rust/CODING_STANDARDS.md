@@ -66,6 +66,38 @@ A trait is named for what it says about its implementor.
 - **A capability trait has two implementors.** With one, take the concrete
   type as the parameter.
 
+## Type names
+
+A type's name says what the type is to a reader who meets it without its doc
+comment: in a signature, a compiler message or another module.
+
+| The type | Form | Examples |
+|---|---|---|
+| stands for a core concept | core's term | `DatabaseBinding`, `ModelEdition`, `BoundScope` |
+| is a request not yet awaited | the call chain that produces it | `Find`, `FindChecked`, `Insert` |
+| marks a state in a type parameter | the state | `NoEntities`, `NeedsValidFrom`, `ValidTimeSelected` |
+
+- **Core's term keeps the word that tells it apart.** `Binding` alone is also
+  a language binding and a placeholder's bind, and `Bound` is a trait bound.
+  A shorter form is right only when the word that remains means nothing else
+  in Rust or in the crate. [`GLOSSARY.md`](GLOSSARY.md) records each Rust
+  word that differs from core's.
+- **A request ends in `Request` where its method names what it returns.**
+  `page` returns a page, so its requests are `PageRequest` and
+  `PageCheckedRequest`. A verb needs no suffix: no one takes `Find` for a
+  result.
+- **A state marker in a public signature is exported.** The compiler then
+  prints `TypedModelBuilder<NoEntities>`, where it prints an unexported
+  marker with its private module path.
+- **A name says what the value holds, not where it is used or what it becomes.**
+  Read the fields before naming. A type that holds a key, indices or a result
+  set says so: `LogicalRowKey`, `DeliveredRowIndices`, `FetchedResultSet`.
+- **The public names use one word for one meaning.** An enum that says which
+  kind of thing a value is ends in `Kind`, a transaction is written out, and
+  what a stream reads is a page: `DatabaseErrorKind`, `TransactionContext`,
+  `StreamPageStarted`. This outranks core's term, and the glossary records
+  the difference.
+
 ## Guideline exceptions
 
 Each holds only within the bounds listed under it.

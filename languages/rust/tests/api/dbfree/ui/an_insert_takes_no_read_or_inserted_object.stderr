@@ -25,8 +25,8 @@ error[E0277]: `Insert<'_, Node<Wallet>, _>` is not a future
 help: the trait `IntoFuture` is conditionally implemented for `Insert<'_, P>`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
-   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, ValidFromStated> {
+   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |             |
    |             unsatisfied requirement introduced here: `Node<Wallet>: InsertPayload`
 help: remove the `.await`
@@ -46,8 +46,8 @@ error[E0277]: `Insert<'_, Node<Wallet>, _>` is not a future
 help: the trait `IntoFuture` is conditionally implemented for `Insert<'_, P>`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
-   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, ValidFromStated> {
+   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |             |
    |             unsatisfied requirement introduced here: `Node<Wallet>: InsertPayload`
 help: remove the `.await`
@@ -83,8 +83,8 @@ error[E0277]: `Insert<'_, Inserted<Wallet>, _>` is not a future
 help: the trait `IntoFuture` is conditionally implemented for `Insert<'_, P>`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
-   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, ValidFromStated> {
+   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |             |
    |             unsatisfied requirement introduced here: `Inserted<Wallet>: InsertPayload`
 help: remove the `.await`
@@ -120,8 +120,8 @@ error[E0277]: `Insert<'_, Node<parallax::Wire>, _>` is not a future
 help: the trait `IntoFuture` is conditionally implemented for `Insert<'_, P>`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
-   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, ValidFromStated> {
+   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |             |
    |             unsatisfied requirement introduced here: `Node<parallax::Wire>: InsertPayload`
 help: remove the `.await`
@@ -157,8 +157,8 @@ error[E0277]: `Insert<'_, Inserted<parallax::Wire>, _>` is not a future
 help: the trait `IntoFuture` is conditionally implemented for `Insert<'_, P>`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
-   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, ValidFromStated> {
+   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |             |
    |             unsatisfied requirement introduced here: `Inserted<parallax::Wire>: InsertPayload`
 help: remove the `.await`

@@ -260,7 +260,7 @@ fn card_payment_fields() -> proc_macro2::TokenStream {
             #[must_use]
             pub fn is_a_where<T: ::parallax::IsA<P>>(
                 &self,
-                test: impl for<'s> ::core::ops::FnOnce(&::parallax::Scope<'s, T>,) -> ::parallax::Predicate<::parallax::Bound<'s, T>>,
+                test: impl for<'s> ::core::ops::FnOnce(&::parallax::RelationshipScope<'s, T>,) -> ::parallax::Predicate<::parallax::BoundScope<'s, T>>,
             ) -> ::parallax::Predicate<S> {
                 ::parallax::__private::is_a_where::<T, P, S>(&self.__path, test)
             }

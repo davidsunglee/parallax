@@ -130,8 +130,8 @@ pub(super) fn narrowing_methods(
             pub fn is_a_where<#subtype: ::parallax::IsA<#position>>(
                 &self,
                 test: impl for<'s> ::core::ops::FnOnce(
-                    &::parallax::Scope<'s, #subtype>,
-                ) -> ::parallax::Predicate<::parallax::Bound<'s, #subtype>>,
+                    &::parallax::RelationshipScope<'s, #subtype>,
+                ) -> ::parallax::Predicate<::parallax::BoundScope<'s, #subtype>>,
             ) -> ::parallax::Predicate<S> {
                 ::parallax::__private::is_a_where::<#subtype, #position, S>(&self.#field, test)
             }

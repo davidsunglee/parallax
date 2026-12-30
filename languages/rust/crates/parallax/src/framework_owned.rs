@@ -5,8 +5,8 @@ use parallax_core::{
     EntityMetadata, EntityRow, Error, FieldPosition, TemporalIntervals, Value, Version,
 };
 
-use crate::read::{FieldWriter, ValidTimeSelected, ValidTimeUnselected};
-use crate::write::{NeedsValidFrom, Ready};
+use crate::read::{FieldWriter, NeedsValidTime, ValidTimeSelected};
+use crate::write::{NeedsValidFrom, ValidFromStated};
 
 mod sealed {
     pub trait Sealed {}
@@ -16,8 +16,8 @@ mod sealed {
 /// or its milestone's intervals.
 #[doc(hidden)]
 pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
-    /// The Valid-Time state a query of the entity starts in: unselected
-    /// where the entity is bitemporal.
+    /// The Valid-Time state a query of the entity starts in: one that needs
+    /// a selection where the entity is bitemporal.
     type Selection;
 
     /// The state a request stating its own Valid-Time start begins in, an
@@ -112,7 +112,7 @@ impl sealed::Sealed for UnversionedNontemporal {}
 
 impl FrameworkOwned for UnversionedNontemporal {
     type Selection = ValidTimeSelected;
-    type ValidFromState = Ready;
+    type ValidFromState = ValidFromStated;
 
     fn of(
         _: EntityMetadata<'_>,
@@ -137,7 +137,7 @@ impl sealed::Sealed for ExplicitVersion {}
 
 impl FrameworkOwned for ExplicitVersion {
     type Selection = ValidTimeSelected;
-    type ValidFromState = Ready;
+    type ValidFromState = ValidFromStated;
 
     fn of(
         entity: EntityMetadata<'_>,
@@ -181,7 +181,7 @@ impl sealed::Sealed for TransactionTimeIntervals {}
 
 impl FrameworkOwned for TransactionTimeIntervals {
     type Selection = ValidTimeSelected;
-    type ValidFromState = Ready;
+    type ValidFromState = ValidFromStated;
 
     fn of(
         _: EntityMetadata<'_>,
@@ -205,7 +205,7 @@ impl Temporal for TransactionTimeIntervals {
 impl sealed::Sealed for BitemporalIntervals {}
 
 impl FrameworkOwned for BitemporalIntervals {
-    type Selection = ValidTimeUnselected;
+    type Selection = NeedsValidTime;
     type ValidFromState = NeedsValidFrom;
 
     fn of(

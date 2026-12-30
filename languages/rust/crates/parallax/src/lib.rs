@@ -26,8 +26,8 @@ pub use database::{
 };
 pub use edited::{EditSource, Edited};
 pub use entity::{
-    Bound, Direct, ElementScope, Entity, Field, IgnoringCase, IncludePath, Inner, IntoSortKeys,
-    Scope, SortKey, ToMany, ToOne,
+    BoundScope, ElementScope, Entity, Field, IgnoringCase, IncludePath, IntoSortKeys, NestedField,
+    RelationshipScope, SortKey, ToMany, ToOne, TopLevelField,
 };
 pub use family::{AbstractEntity, ConcreteEntity, IsA, StatedTargets};
 pub use field_type::FieldType;
@@ -71,9 +71,9 @@ pub use parallax_core::{
 pub use parallax_macros::{Entity, ValueObject};
 pub use publication::{ModelSelection, ServingModel, prepare_model};
 pub use read::{
-    AsOf, Find, FindChecked, FindOne, FindOptional, History, IncludePathFrom, Latest, Page,
-    PageChecked, Predicate, Query, Readable, TemporalSelection, TypedQuery, ValidTimeSelected,
-    ValidTimeUnselected, WireQuery,
+    AsOf, Find, FindChecked, FindOne, FindOptional, History, IncludePathFrom, Latest,
+    NeedsValidTime, PageCheckedRequest, PageRequest, Predicate, Query, Readable, TemporalSelection,
+    TypedQuery, ValidTimeSelected, WireQuery,
 };
 pub use snapshot::{
     Node, NodeIter, NodeList, Representation, Snapshot, SnapshotPage, Unloaded, Wire, WireField,
@@ -81,13 +81,13 @@ pub use snapshot::{
 };
 pub use stream::{CheckedSnapshotStream, SnapshotStream};
 pub use typed_model::{
-    BuildError, Composed, Empty, RegistrationIssue, TypedModel, TypedModelBuilder,
+    BuildError, HasEntities, NoEntities, RegistrationIssue, TypedModel, TypedModelBuilder,
 };
 pub use value_object::ValueObject;
 pub use write::{
     Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, IntoWriteLicense,
-    NeedsValidFrom, NextKey, Ready, Replace, Replacement, StatedTarget, Terminate, WireDraft,
-    WireKey, WireObjectInput,
+    NeedsValidFrom, NextKey, Replace, Replacement, StatedTarget, Terminate, ValidFromStated,
+    WireDraft, WireKey, WireObjectInput,
 };
 
 /// A request in flight: what awaiting a read, a write or a connect runs.
