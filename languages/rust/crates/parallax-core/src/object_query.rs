@@ -7,7 +7,7 @@ use crate::model::{
     EntityId, EntityIdentity, EntityMetadata, FieldPosition, NullPlacement, SortDirection,
     TemporalDimension,
 };
-use crate::predicate::{Path, Predicate, PredicateScope, Reading, Resolution};
+use crate::predicate::{FieldPath, Predicate, PredicateScope, Reading, Resolution};
 use crate::wire::ScalarInput;
 
 /// The query a reader states, clause by clause, before it is resolved
@@ -186,12 +186,12 @@ pub struct IncludePath {
 /// view of its own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IncludeSegment {
-    pub relationship: Path,
+    pub relationship: FieldPath,
     pub narrow_to: Option<SubtypeSelection>,
 }
 
-impl From<Path> for IncludeSegment {
-    fn from(relationship: Path) -> Self {
+impl From<FieldPath> for IncludeSegment {
+    fn from(relationship: FieldPath) -> Self {
         Self {
             relationship,
             narrow_to: None,
@@ -204,7 +204,7 @@ impl From<Path> for IncludeSegment {
 /// default.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SortKey {
-    pub attribute: Path,
+    pub attribute: FieldPath,
     pub direction: Option<SortDirection>,
     pub nulls: Option<NullPlacement>,
 }

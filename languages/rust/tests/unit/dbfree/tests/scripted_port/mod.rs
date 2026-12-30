@@ -12,29 +12,29 @@ use std::thread;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionFuture, AttributeDeclaration, CellError, CleanupCode, CleanupOccasion,
-    ConnectionReleaseOutcome, ConnectionSource, ContextSource, DatabaseAdapter,
-    DatabaseAuthorization, DatabaseError, DatabasePort, DeclaredRoutes, Dialect, DomainModel,
-    EndedTransaction, EndingFuture, EntityDeclaration, EntityIdentity, IndexDeclaration,
-    IsolationLevel, KeySequence, NativeCell, NativeFailure, NeutralType, OrderedWriteFuture,
-    OrderedWriteResult, OrderedWriteTransport, PendingRelease, PoolMetricsSource, PortConnection,
-    PortError, PortFuture, PrimaryKeyGeneration, ReadPolicy, ReleaseSettlement, ResourceReport,
-    ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities, RouteFailure, Statement,
-    TaskId, TemporalBound, TransactionEnd, TxnAttempt, TxnOpening, Value, acquire_routed,
-    form_model,
+    AttributeDeclaration, CellError, CleanupCode, CleanupOccasion, ConnectionAcquisitionFuture,
+    ConnectionReleaseOutcome, ConnectionReleaseSettlement, ConnectionSource, ContextSource,
+    DatabaseAdapter, DatabaseAuthorization, DatabaseError, DatabasePort, DeclaredRoutes, Dialect,
+    DomainModel, EndedTransaction, EndingFuture, EntityDeclaration, EntityIdentity,
+    IndexDeclaration, IsolationLevel, KeySequence, NativeCell, NativeFailure, NeutralType,
+    OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport, PendingConnectionRelease,
+    PoolMetricsSource, PortConnection, PortError, PortFuture, PrimaryKeyGeneration, ReadPolicy,
+    ResourceReport, ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities,
+    RouteFailure, Statement, TaskId, TemporalBound, TransactionAttempt, TransactionEnd,
+    TransactionOpening, Value, acquire_routed, form_model,
 };
 
 /// Lends a transaction's closure its attempt and nothing beside it.
 pub struct Bare;
 
 impl ContextSource<()> for Bare {
-    type Context = TxnAttempt<()>;
+    type Context = TransactionAttempt<()>;
 
-    fn context_for(attempt: TxnAttempt<()>) -> TxnAttempt<()> {
+    fn context_for(attempt: TransactionAttempt<()>) -> TransactionAttempt<()> {
         attempt
     }
 
-    fn attempt_of(context: TxnAttempt<()>) -> TxnAttempt<()> {
+    fn attempt_of(context: TransactionAttempt<()>) -> TransactionAttempt<()> {
         context
     }
 }
@@ -335,7 +335,7 @@ pub struct ScriptedPort {
     recording: Arc<AtomicBool>,
     sink: Arc<Mutex<ResourceReportSink>>,
     releases: Arc<Mutex<VecDeque<Option<ConnectionReleaseOutcome>>>>,
-    settlements: Arc<Mutex<VecDeque<ReleaseSettlement>>>,
+    settlements: Arc<Mutex<VecDeque<ConnectionReleaseSettlement>>>,
     closes_to: ConnectionReleaseOutcome,
     reader: Option<RouteCapabilities>,
     begins_in: Duration,
@@ -480,7 +480,7 @@ impl ScriptedPort {
     async fn acquired(
         &self,
         route: Route,
-        transaction: Option<TxnOpening<'_>>,
+        transaction: Option<TransactionOpening<'_>>,
     ) -> Result<Box<dyn PortConnection>, PortError> {
         self.record(|| PortCall::Acquire(route));
         self.proceed()?;
@@ -577,8 +577,8 @@ impl ConnectionSource for ScriptedPort {
     fn acquire<'a>(
         &'a self,
         policy: ReadPolicy,
-        transaction: Option<TxnOpening<'a>>,
-    ) -> AcquisitionFuture<'a> {
+        transaction: Option<TransactionOpening<'a>>,
+    ) -> ConnectionAcquisitionFuture<'a> {
         Box::pin(async move {
             let nowhere = ResourceReportSink::inert();
             acquire_routed(policy, Duration::MAX, &nowhere, |step| async move {
@@ -656,15 +656,15 @@ impl PortConnection for ScriptedPort {
             .then_some(self as &dyn OrderedWriteTransport)
     }
 
-    fn release(self: Box<Self>) -> PendingRelease {
+    fn release(self: Box<Self>) -> PendingConnectionRelease {
         self.record(|| PortCall::Release);
         let sink = self.sink.lock().unwrap().clone();
         let release = self.releases.lock().unwrap().pop_front();
         if let Some(outcome) = release.unwrap_or_else(|| Some(ConnectionReleaseOutcome::returned()))
         {
-            return PendingRelease::settled(outcome, &sink);
+            return PendingConnectionRelease::settled(outcome, &sink);
         }
-        let (settlement, release) = PendingRelease::running(&sink);
+        let (settlement, release) = PendingConnectionRelease::running(&sink);
         self.settlements.lock().unwrap().push_back(settlement);
         release
     }

@@ -8,15 +8,16 @@ use std::sync::Arc;
 
 use observed_reads::{page_of, runtime, stream_orders};
 use parallax_core::{
-    AcquisitionError, CellError, CleanupCode, ConnectionAcquisitionReason,
-    ConnectionReleaseDisposition, ConnectionReleaseOutcome, NeutralType, PortError, Runtime,
+    CellError, CleanupCode, ConnectionAcquisitionError, ConnectionAcquisitionReason,
+    ConnectionReleaseDisposition, ConnectionReleaseOutcome, DatabaseRuntime, NeutralType,
+    PortError,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
     Answer, PortCall, SUSPECT, ScriptedPort, dropped_after, run, run_woken, suspect,
 };
 
-fn observed(port: &ScriptedPort) -> (LifecycleRecorder, Arc<Runtime<()>>) {
+fn observed(port: &ScriptedPort) -> (LifecycleRecorder, Arc<DatabaseRuntime<()>>) {
     let recorder = LifecycleRecorder::default();
     let runtime = runtime(port, vec![Box::new(recorder.clone())]);
     (recorder, runtime)
@@ -77,7 +78,7 @@ fn a_failed_statement_fails_its_page_and_that_the_stream() {
 
 #[test]
 fn a_page_that_gets_no_connection_fails_on_its_acquisition_and_releases_nothing() {
-    let refused = AcquisitionError::new(ConnectionAcquisitionReason::Timeout, None);
+    let refused = ConnectionAcquisitionError::new(ConnectionAcquisitionReason::Timeout, None);
     let port = ScriptedPort::answering([Answer::Unacquired(
         PortError::Acquisition(refused),
         suspect(),

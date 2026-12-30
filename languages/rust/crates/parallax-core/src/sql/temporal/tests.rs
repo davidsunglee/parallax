@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
-use crate::database_binding::{DatabaseBinding, Location, resolve};
+use crate::database_binding::{DatabaseBinding, DatabaseLocation, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
 use crate::model::{
@@ -15,7 +15,7 @@ use crate::object_query::{
     IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
 };
 use crate::port::{Bind, NativeCell};
-use crate::predicate::{Comparison, Path, Predicate, Quantifier};
+use crate::predicate::{Comparison, FieldPath, Predicate, Quantifier};
 use crate::read_planning::{Continuation, ReadPlan};
 use crate::row::FetchedCell;
 use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape, Window};
@@ -69,7 +69,7 @@ fn query(
 fn label_is(label: &str) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
-        subject: Path::field("label"),
+        subject: FieldPath::field("label"),
         operand: ScalarInput::Value(Value::String(label.into())),
     }
 }
@@ -92,7 +92,7 @@ fn rendered_as(
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],
@@ -231,7 +231,7 @@ fn an_authored_sort_key_over_a_start_is_not_appended_again() {
         &BALANCE,
         ObjectQuery {
             order_by: vec![SortKey {
-                attribute: Path::field("txStart"),
+                attribute: FieldPath::field("txStart"),
                 direction: Some(SortDirection::Descending),
                 nulls: Some(NullPlacement::default()),
             }],
@@ -270,7 +270,7 @@ fn a_stream_seeking_past_an_end_binds_its_carrier_as_the_bound_it_was_read() {
     let model = model();
     let by_end = ObjectQuery {
         order_by: vec![SortKey {
-            attribute: Path::field("txEnd"),
+            attribute: FieldPath::field("txEnd"),
             direction: Some(SortDirection::Ascending),
             nulls: Some(NullPlacement::default()),
         }],
@@ -743,7 +743,7 @@ fn infinity() -> Bind {
 fn compared(subject: &str, value: Value) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
-        subject: Path::parse(subject).unwrap(),
+        subject: FieldPath::parse(subject).unwrap(),
         operand: ScalarInput::Value(value),
     }
 }
@@ -773,7 +773,7 @@ fn included(query: ObjectQuery, path: &[&'static str]) -> ObjectQuery {
             applies_to: None,
             segments: path
                 .iter()
-                .map(|&segment| IncludeSegment::from(Path::field(segment)))
+                .map(|&segment| IncludeSegment::from(FieldPath::field(segment)))
                 .collect(),
         }],
         ..query
@@ -793,10 +793,10 @@ fn a_relationship_test_reads_its_target_at_the_root_s_coordinates_after_its_cond
         query(
             Predicate::Quantified {
                 quantifier: Quantifier::Any,
-                path: Path::parse("Policy.coverages").unwrap(),
+                path: FieldPath::parse("Policy.coverages").unwrap(),
                 condition: Some(Box::new(Predicate::Compare {
                     operator: Comparison::GreaterThanEquals,
-                    subject: Path::field("amount"),
+                    subject: FieldPath::field("amount"),
                     operand: ScalarInput::Value(Value::Int64(600)),
                 })),
             },

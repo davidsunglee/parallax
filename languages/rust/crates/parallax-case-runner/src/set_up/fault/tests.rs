@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex};
 
 use parallax_core::OrderedWriteResult::{self, Complete, Interrupted};
 use parallax_core::{
-    AccessMode, AcquisitionError, CleanupCode, ConnectionAcquisitionReason,
+    AccessMode, CleanupCode, ConnectionAcquisitionError, ConnectionAcquisitionReason,
     ConnectionReleaseDisposition, ConnectionReleaseOutcome, ConnectionSource, DatabaseAdapter,
     EndedTransaction, EndingFuture, IsolationLevel, OrderedWriteFuture, OrderedWriteTransport,
-    PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ResourceReportSink,
-    ResultSet, Statement, StatementOutcome, TransactionEnd, TxnMode, TxnOpening,
+    PendingConnectionRelease, PortConnection, PortError, PortFuture, ReadPolicy,
+    ResourceReportSink, ResultSet, Statement, StatementOutcome, TransactionEnd, TransactionMode,
+    TransactionOpening,
 };
 
 use super::super::standin::{OfflineAdapter, RefusingConnection};
@@ -54,7 +55,7 @@ impl Recording {
 
 /// A failure of the connection, which no fault injects.
 fn lost() -> PortError {
-    PortError::Acquisition(AcquisitionError::new(
+    PortError::Acquisition(ConnectionAcquisitionError::new(
         ConnectionAcquisitionReason::Unavailable,
         None,
     ))
@@ -81,13 +82,13 @@ impl PortConnection for Recording {
         self.ordered.then_some(self as &dyn OrderedWriteTransport)
     }
 
-    fn release(self: Box<Self>) -> PendingRelease {
+    fn release(self: Box<Self>) -> PendingConnectionRelease {
         let outcome = self
             .unfit
             .map_or_else(ConnectionReleaseOutcome::returned, |code| {
                 ConnectionReleaseOutcome::invalidated(code.into())
             });
-        PendingRelease::settled(outcome, &ResourceReportSink::inert())
+        PendingConnectionRelease::settled(outcome, &ResourceReportSink::inert())
     }
 
     fn finish(self: Box<Self>, _: TransactionEnd) -> EndingFuture {
@@ -188,12 +189,12 @@ async fn source_under(fault: Fault) -> Arc<dyn ConnectionSource> {
 }
 
 /// The opening of a transaction, which tells `checked_out` of its checkout.
-fn opening(checked_out: &(dyn Fn() + Send + Sync)) -> TxnOpening<'_> {
-    let mode = TxnMode {
+fn opening(checked_out: &(dyn Fn() + Send + Sync)) -> TransactionOpening<'_> {
+    let mode = TransactionMode {
         access: AccessMode::ReadOnly,
         isolation: IsolationLevel::ReadCommitted,
     };
-    TxnOpening { mode, checked_out }
+    TransactionOpening { mode, checked_out }
 }
 
 async fn ordered(connection: &FaultingConnection, statements: &[Statement]) -> Vec<String> {

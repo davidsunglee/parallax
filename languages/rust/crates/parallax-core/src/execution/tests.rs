@@ -4,18 +4,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use super::{ModelSelection, Runtime, ServingModel, open_port};
-use crate::database_binding::{DatabaseBinding, Location};
+use super::{DatabaseRuntime, ModelSelection, ServingModel, open_port};
+use crate::database_binding::{DatabaseBinding, DatabaseLocation};
 use crate::dialect::Dialect;
 use crate::error::Error;
 use crate::execution_lifecycle::{BoxError, LifecycleHandler, LifecycleProvider, RootExecution};
 use crate::form_model;
 use crate::model::{AttributeDeclaration, EntityDeclaration, EntityIdentity, PrimaryKeyGeneration};
 use crate::port::{
-    AcquisitionError, CellError, CleanupCode, CleanupOccasion, ConnectionAcquisitionReason,
-    ConnectionReleaseDisposition, ConnectionReleaseOutcome, DatabaseAdapter, DatabasePort,
-    PortError, PortFuture, ResourceReport, ResourceReportSink, Route, RouteFailure, StartupError,
-    StartupPhase,
+    CellError, CleanupCode, CleanupOccasion, ConnectionAcquisitionError,
+    ConnectionAcquisitionReason, ConnectionReleaseDisposition, ConnectionReleaseOutcome,
+    DatabaseAdapter, DatabasePort, DatabaseStartupError, DatabaseStartupPhase, PortError,
+    PortFuture, ResourceReport, ResourceReportSink, Route, RouteFailure,
 };
 use crate::value::NeutralType;
 
@@ -38,7 +38,7 @@ impl DatabaseAdapter for Recorded {
     ) -> PortFuture<'_, Box<dyn DatabasePort>> {
         self.opened.store(true, Ordering::SeqCst);
         Box::pin(async {
-            Err(PortError::Acquisition(AcquisitionError::new(
+            Err(PortError::Acquisition(ConnectionAcquisitionError::new(
                 ConnectionAcquisitionReason::Closed,
                 None,
             )))
@@ -66,9 +66,9 @@ impl DatabaseAdapter for Unready {
             lost_unused: false,
         };
         Box::pin(async move {
-            Err(PortError::Startup(StartupError::new(
+            Err(PortError::Startup(DatabaseStartupError::new(
                 Route::Reader,
-                StartupPhase::Probe,
+                DatabaseStartupPhase::Probe,
                 failure,
             )))
         })
@@ -124,7 +124,7 @@ fn every_provider_hears_what_releasing_a_connection_met_before_the_root_opened()
     ));
     let providers = [Reported::default(), Reported::default()];
     let selection = wallet_selection(&Dialect::POSTGRES, "wallet", "a");
-    let opening = pin!(Runtime::open(
+    let opening = pin!(DatabaseRuntime::open(
         &adapter,
         Arc::new(ServingModel::new(selection)),
         1,
@@ -149,9 +149,9 @@ fn every_provider_hears_what_releasing_a_connection_met_before_the_root_opened()
 
 /// What opening a root on `adapter` with `capacity` statements answers at
 /// its first poll, serving a model placed for Postgres.
-fn opened(adapter: &Recorded, capacity: usize) -> Result<Runtime<()>, Error> {
+fn opened(adapter: &Recorded, capacity: usize) -> Result<DatabaseRuntime<()>, Error> {
     let selection = wallet_selection(&Dialect::POSTGRES, "wallet", "a");
-    let opening = Runtime::open(
+    let opening = DatabaseRuntime::open(
         adapter,
         Arc::new(ServingModel::new(selection)),
         capacity,
@@ -215,7 +215,7 @@ fn wallet_selection(dialect: &'static Dialect, table: &str, edition: &str) -> Mo
     let binding = DatabaseBinding::new(
         dialect,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],

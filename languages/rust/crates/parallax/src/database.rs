@@ -11,10 +11,10 @@ use std::sync::Arc;
 
 use parallax_core::{
     AccessMode, Clock, Concurrency, ContextSource, DatabaseAdapter, DatabaseAuthorization,
-    DatabaseBinding, DeclaredRoutes, DomainModel, EntityIdentity, EntityMetadata, Error, ErrorKind,
-    IsolationLevel, LifecycleProvider, ModelEdition, ModelSelection, ReadPolicy, RetryPolicy,
-    Runtime, ScopedRuntime, StandaloneRead, TaskId, Timestamp, TransactionError,
-    TransactionOptions, TxnAttempt, entity_named,
+    DatabaseBinding, DatabaseRuntime, DeclaredRoutes, DomainModel, EntityIdentity, EntityMetadata,
+    Error, ErrorKind, IsolationLevel, LifecycleProvider, ModelEdition, ModelSelection, ReadPolicy,
+    RetryPolicy, ScopedDatabaseRuntime, StandaloneRead, TaskId, Timestamp, TransactionAttempt,
+    TransactionError, TransactionOptions, entity_named,
 };
 
 use crate::Pending;
@@ -127,7 +127,7 @@ impl<R: Clone> Configured<R> {
 /// The database root: one open adapter serving the model selection of its
 /// Serving Model. It cannot read or write until work is given an identity.
 #[derive(Clone)]
-pub struct Database(Configured<Arc<Runtime<StructIndex>>>);
+pub struct Database(Configured<Arc<DatabaseRuntime<StructIndex>>>);
 
 /// A root not yet opened, which awaiting opens. Its settings chain on it
 /// before the await, and nothing runs and nothing is refused before then.
@@ -230,7 +230,7 @@ impl Database {
     }
 
     /// The scope that runs on `runtime`, starting from this root's options.
-    fn scoped(&self, runtime: ScopedRuntime<StructIndex>) -> ScopedDatabase {
+    fn scoped(&self, runtime: ScopedDatabaseRuntime<StructIndex>) -> ScopedDatabase {
         ScopedDatabase(Configured {
             runtime,
             options: self.0.options.clone(),
@@ -325,7 +325,7 @@ impl<A: DatabaseAdapter + 'static, M: DatabaseModel + Send + 'static> IntoFuture
                 }
                 Served::Published(serving_model) => serving_model,
             };
-            let runtime = Runtime::open(
+            let runtime = DatabaseRuntime::open(
                 &self.adapter,
                 serving_model,
                 self.statement_cache_capacity,
@@ -355,7 +355,7 @@ impl fmt::Debug for Database {
 
 /// A root's work under one identity: it reads, and runs transactions.
 #[derive(Clone)]
-pub struct ScopedDatabase(Configured<ScopedRuntime<StructIndex>>);
+pub struct ScopedDatabase(Configured<ScopedDatabaseRuntime<StructIndex>>);
 
 impl fmt::Debug for ScopedDatabase {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -381,11 +381,11 @@ impl ReadSource for ScopedDatabase {
 
 /// One attempt of a writable transaction, which the closure `transact` runs
 /// is handed.
-pub struct TransactionContext(TxnAttempt<StructIndex>);
+pub struct TransactionContext(TransactionAttempt<StructIndex>);
 
 /// One attempt of a read-only transaction, which the closure `read_only`
 /// runs is handed. It has no write verb.
-pub struct ReadOnlyTransactionContext(TxnAttempt<StructIndex>);
+pub struct ReadOnlyTransactionContext(TransactionAttempt<StructIndex>);
 
 /// The options a read-only transaction resolved, which hold no concurrency
 /// preference.
@@ -408,13 +408,13 @@ impl ReadOnlyTransactionOptions<'_> {
 trait Context: Sync {
     const ACCESS: AccessMode;
 
-    fn attempt(&self) -> &TxnAttempt<StructIndex>;
+    fn attempt(&self) -> &TransactionAttempt<StructIndex>;
 }
 
 impl Context for TransactionContext {
     const ACCESS: AccessMode = AccessMode::ReadWrite;
 
-    fn attempt(&self) -> &TxnAttempt<StructIndex> {
+    fn attempt(&self) -> &TransactionAttempt<StructIndex> {
         &self.0
     }
 }
@@ -422,7 +422,7 @@ impl Context for TransactionContext {
 impl Context for ReadOnlyTransactionContext {
     const ACCESS: AccessMode = AccessMode::ReadOnly;
 
-    fn attempt(&self) -> &TxnAttempt<StructIndex> {
+    fn attempt(&self) -> &TransactionAttempt<StructIndex> {
         &self.0
     }
 }
@@ -434,11 +434,11 @@ struct Lent<C>(PhantomData<C>);
 impl ContextSource<StructIndex> for Lent<TransactionContext> {
     type Context = TransactionContext;
 
-    fn context_for(attempt: TxnAttempt<StructIndex>) -> TransactionContext {
+    fn context_for(attempt: TransactionAttempt<StructIndex>) -> TransactionContext {
         TransactionContext(attempt)
     }
 
-    fn attempt_of(context: TransactionContext) -> TxnAttempt<StructIndex> {
+    fn attempt_of(context: TransactionContext) -> TransactionAttempt<StructIndex> {
         context.0
     }
 }
@@ -446,11 +446,11 @@ impl ContextSource<StructIndex> for Lent<TransactionContext> {
 impl ContextSource<StructIndex> for Lent<ReadOnlyTransactionContext> {
     type Context = ReadOnlyTransactionContext;
 
-    fn context_for(attempt: TxnAttempt<StructIndex>) -> ReadOnlyTransactionContext {
+    fn context_for(attempt: TransactionAttempt<StructIndex>) -> ReadOnlyTransactionContext {
         ReadOnlyTransactionContext(attempt)
     }
 
-    fn attempt_of(context: ReadOnlyTransactionContext) -> TxnAttempt<StructIndex> {
+    fn attempt_of(context: ReadOnlyTransactionContext) -> TransactionAttempt<StructIndex> {
         context.0
     }
 }
@@ -471,7 +471,7 @@ impl TransactionContext {
         self.0.edition()
     }
 
-    pub(crate) fn attempt(&self) -> &TxnAttempt<StructIndex> {
+    pub(crate) fn attempt(&self) -> &TransactionAttempt<StructIndex> {
         &self.0
     }
 
@@ -550,7 +550,7 @@ impl Drop for Polling {
 /// move to another task between polls. The caller pins the transaction, so
 /// the application's future holds it once.
 async fn refusing_reentry_and_nesting<T, E: TransactionError>(
-    runtime: &Runtime<StructIndex>,
+    runtime: &DatabaseRuntime<StructIndex>,
     mut transaction: Pin<&mut impl Future<Output = Result<T, E>>>,
 ) -> Result<T, E> {
     runtime.refuse_reentry()?;
@@ -575,7 +575,7 @@ async fn refusing_reentry_and_nesting<T, E: TransactionError>(
 }
 
 impl ScopedDatabase {
-    fn runtime(&self) -> &Runtime<StructIndex> {
+    fn runtime(&self) -> &DatabaseRuntime<StructIndex> {
         self.0.runtime.runtime()
     }
 
@@ -649,7 +649,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        refusing_reentry_and_nesting(self.runtime(), pin!(self.run_txn(work))).await
+        refusing_reentry_and_nesting(self.runtime(), pin!(self.run_transaction(work))).await
     }
 
     /// Runs `work` in a read-only transaction, on the route the scope's read
@@ -668,12 +668,12 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        refusing_reentry_and_nesting(self.runtime(), pin!(self.run_txn(work))).await
+        refusing_reentry_and_nesting(self.runtime(), pin!(self.run_transaction(work))).await
     }
 
     /// Runs every attempt of a transaction in the context's access mode at
     /// the scope's options, handing each attempt's context to `work`.
-    async fn run_txn<C: Context, T, E: TransactionError>(
+    async fn run_transaction<C: Context, T, E: TransactionError>(
         &self,
         work: impl AsyncFn(&C) -> Result<T, E>,
     ) -> Result<T, E>
@@ -683,7 +683,7 @@ impl ScopedDatabase {
         let scope = &self.0;
         scope
             .runtime
-            .run_txn::<Lent<C>, _, _>(C::ACCESS, scope.read_policy, &scope.options, work)
+            .run_transaction::<Lent<C>, _, _>(C::ACCESS, scope.read_policy, &scope.options, work)
             .await
     }
 }

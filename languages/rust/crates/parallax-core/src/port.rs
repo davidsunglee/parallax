@@ -20,26 +20,28 @@ use crate::temporal_read::TemporalBound;
 use crate::value::{NeutralType, Value};
 
 pub use error::{
-    AcquisitionError, AuthorizationError, CellError, ConfigurationError,
-    ConnectionAcquisitionReason, PortError, RouteFailure, StartupError, StartupPhase,
+    AuthorizationError, CellError, ConfigurationError, ConnectionAcquisitionError,
+    ConnectionAcquisitionReason, DatabaseStartupError, DatabaseStartupPhase, PortError,
+    RouteFailure,
 };
 pub use pool_metrics::{PoolMetrics, PoolMetricsSource, PoolPurpose, PoolSample};
 pub use release::{
     CleanupCode, CleanupIssue, CleanupPhase, ConnectionReleaseDisposition,
-    ConnectionReleaseOutcome, EndedTransaction, EndingFuture, PendingRelease, ReleaseSettlement,
+    ConnectionReleaseOutcome, ConnectionReleaseSettlement, EndedTransaction, EndingFuture,
+    PendingConnectionRelease,
 };
 pub use resource_report::{CleanupOccasion, ResourceReport, ResourceReportSink};
 pub use route_selection::{
-    DeclaredRoutes, FailedAcquisition, FallbackReason, ReadPolicy, Route, RouteCapabilities,
-    RouteReadiness, RouteSelection, RouteStep, RoutedConnection, acquire_routed,
+    DeclaredRoutes, FallbackReason, ReadPolicy, Route, RouteCapabilities, RouteReadiness,
+    RouteSelection, RouteStep, RoutedConnection, RoutedConnectionFailure, acquire_routed,
 };
 
 /// The future of a port call.
 pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PortError>> + Send + 'a>>;
 
 /// The future of an acquisition from a [`ConnectionSource`].
-pub type AcquisitionFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<RoutedConnection, FailedAcquisition>> + Send + 'a>>;
+pub type ConnectionAcquisitionFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<RoutedConnection, RoutedConnectionFailure>> + Send + 'a>>;
 
 /// The future of an ordered write invocation, which reports every failure in
 /// its result.
@@ -62,8 +64,9 @@ pub trait DatabaseAdapter: Send + Sync {
     /// The runtime reports to `sink` what a release meets that no caller is
     /// told of, and that a route's proof was deferred and then how it ended,
     /// each once. What releasing the connection of a failed readiness proof met
-    /// is on the [`StartupError`] alone, which the caller reports. A reader
-    /// whose proof is deferred fails no open, so the runtime reports its.
+    /// is on the [`DatabaseStartupError`] alone, which the caller reports. A
+    /// reader whose proof is deferred fails no open, so the runtime reports
+    /// its.
     fn open(
         &self,
         prepared_statements: NonZeroUsize,
@@ -181,8 +184,8 @@ pub trait ConnectionSource: Send + Sync {
     fn acquire<'a>(
         &'a self,
         policy: ReadPolicy,
-        transaction: Option<TxnOpening<'a>>,
-    ) -> AcquisitionFuture<'a>;
+        transaction: Option<TransactionOpening<'a>>,
+    ) -> ConnectionAcquisitionFuture<'a>;
 }
 
 /// One lease's execution access. Dropping it takes the same release path
@@ -222,7 +225,7 @@ pub trait PortConnection: Send + Sync {
     /// transaction is still open is not idle, and is disposed of. The work
     /// starts before this returns and runs to its end whether or not the
     /// outcome is awaited.
-    fn release(self: Box<Self>) -> PendingRelease;
+    fn release(self: Box<Self>) -> PendingConnectionRelease;
 
     /// Ends the open transaction as `end` asks, then releases the connection
     /// as [`PortConnection::release`] does. The work starts before this
@@ -350,24 +353,24 @@ impl IsolationLevel {
 
 /// What a transaction begins in: its access mode and its isolation level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TxnMode {
+pub struct TransactionMode {
     pub access: AccessMode,
     pub isolation: IsolationLevel,
 }
 
 /// A transaction an acquisition opens on the connection it leases.
 #[derive(Clone, Copy)]
-pub struct TxnOpening<'a> {
-    pub mode: TxnMode,
+pub struct TransactionOpening<'a> {
+    pub mode: TransactionMode,
     /// Called on each route tried, once its connection is ready but for the
     /// transaction and before the transaction is asked for. It never blocks.
     pub checked_out: &'a (dyn Fn() + Sync),
 }
 
-impl From<TxnMode> for TxnOpening<'_> {
+impl From<TransactionMode> for TransactionOpening<'_> {
     /// The opening of a transaction in `mode` that tells nobody when its
     /// connection was checked out.
-    fn from(mode: TxnMode) -> Self {
+    fn from(mode: TransactionMode) -> Self {
         Self {
             mode,
             checked_out: &|| {},

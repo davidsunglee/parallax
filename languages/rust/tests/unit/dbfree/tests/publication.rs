@@ -11,8 +11,9 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 
 use parallax_core::{
-    AttributeDeclaration, DatabaseBinding, Dialect, EntityDeclaration, EntityIdentity, ErrorKind,
-    Location, ModelSelection, NeutralType, PrimaryKeyGeneration, Runtime, ServingModel, form_model,
+    AttributeDeclaration, DatabaseBinding, DatabaseLocation, DatabaseRuntime, Dialect,
+    EntityDeclaration, EntityIdentity, ErrorKind, ModelSelection, NeutralType,
+    PrimaryKeyGeneration, ServingModel, form_model,
 };
 use scripted_port::ScriptedPort;
 
@@ -29,7 +30,7 @@ fn wallet(edition: &str) -> ModelSelection<()> {
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],
@@ -38,8 +39,8 @@ fn wallet(edition: &str) -> ModelSelection<()> {
 }
 
 /// A root on `port` serving what `serving_model` holds.
-fn root(port: &ScriptedPort, serving_model: &Arc<ServingModel<()>>) -> Runtime<()> {
-    let opening = Runtime::open(
+fn root(port: &ScriptedPort, serving_model: &Arc<ServingModel<()>>) -> DatabaseRuntime<()> {
+    let opening = DatabaseRuntime::open(
         port,
         Arc::clone(serving_model),
         8,

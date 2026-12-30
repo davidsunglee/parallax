@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::inheritance::{SubtypeSelection, identities};
 use crate::model::{EntityIdentity, EntityMetadata};
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery};
-use crate::predicate::{Path, Resolution};
+use crate::predicate::{FieldPath, Resolution};
 use crate::value::Value;
 use crate::wire::ScalarInput;
 
@@ -76,7 +76,7 @@ pub(super) fn includes(followed: &[ResolvedPath<'_>]) -> Vec<IncludePath> {
             let segments = path.segments.iter().map(|segment| {
                 let (declaring, name) = segment.relationship;
                 IncludeSegment {
-                    relationship: Path::qualified(declaring, name),
+                    relationship: FieldPath::qualified(declaring, name),
                     narrow_to: naming(&segment.narrow_to),
                 }
             });

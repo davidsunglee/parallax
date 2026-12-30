@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use parallax_core::{
     Comparison, ConversionError, EntityDeclaration, EntityIdentity, EntityReference, Error,
-    IncludeSegment, Inheritance, InheritanceStrategy, NullPlacement, Path, Quantifier,
+    FieldPath, IncludeSegment, Inheritance, InheritanceStrategy, NullPlacement, Quantifier,
     RelationshipCardinality, RelationshipDeclaration, ScalarInput, SortDirection, StorageLayout,
     StringMatch, SubtypeSelection,
 };
@@ -176,11 +176,11 @@ impl TokenPath {
 
     /// The path to the field `name` past these steps, as a Sort Key names
     /// it, or the bound element itself.
-    fn to(&self, name: &'static str) -> Path {
+    fn to(&self, name: &'static str) -> FieldPath {
         if self.element {
-            Path::element()
+            FieldPath::element()
         } else {
-            Path::through(names(self.steps()).chain([name]))
+            FieldPath::through(names(self.steps()).chain([name]))
         }
     }
 
@@ -193,7 +193,7 @@ impl TokenPath {
                 .steps()
                 .iter()
                 .map(|navigation| IncludeSegment {
-                    relationship: Path::field(navigation.name),
+                    relationship: FieldPath::field(navigation.name),
                     narrow_to: navigation.narrow_to.as_ref().map(selection),
                 })
                 .collect(),
@@ -218,22 +218,25 @@ impl TokenPath {
     fn lowered(
         &self,
         tail: &[&'static str],
-        build: impl FnOnce(Path) -> parallax_core::Predicate,
+        build: impl FnOnce(FieldPath) -> parallax_core::Predicate,
     ) -> parallax_core::Predicate {
         if self.element {
-            return build(Path::element());
+            return build(FieldPath::element());
         }
         let navigations = self.steps();
         match navigations
             .iter()
             .rposition(|navigation| navigation.narrow_to.is_some())
         {
-            None => build(Path::through(
+            None => build(FieldPath::through(
                 names(navigations).chain(tail.iter().copied()),
             )),
             Some(narrowed) => {
                 let relative = names(&navigations[narrowed + 1..]).chain(tail.iter().copied());
-                narrowing(&navigations[..=narrowed], build(Path::through(relative)))
+                narrowing(
+                    &navigations[..=narrowed],
+                    build(FieldPath::through(relative)),
+                )
             }
         }
     }
@@ -243,7 +246,7 @@ impl TokenPath {
     /// the subtype the last relationship's own narrowing names.
     fn related(
         &self,
-        build: impl FnOnce(Path, Option<EntityIdentity>) -> parallax_core::Predicate,
+        build: impl FnOnce(FieldPath, Option<EntityIdentity>) -> parallax_core::Predicate,
     ) -> parallax_core::Predicate {
         let (last, before) = self.steps().split_last().unwrap_or_else(|| unreachable!());
         Self::new(Some(before.into())).lowered(&[last.name], |relationship| {
@@ -292,7 +295,7 @@ fn narrowing(
         .iter()
         .rposition(|navigation| navigation.narrow_to.is_some())
         .map_or(0, |narrowed| narrowed + 1);
-    let path = Path::through(names(&navigations[start..]));
+    let path = FieldPath::through(names(&navigations[start..]));
     narrowing(&navigations[..start], narrow(Some(path), to, operand))
 }
 
@@ -335,7 +338,7 @@ impl<P> PositionPath<P> {
 /// The narrowing of the position `path` reaches, or of the scope's own
 /// where it names none, to `to`, where `operand` holds.
 fn narrow(
-    path: Option<Path>,
+    path: Option<FieldPath>,
     to: &EntityIdentity,
     operand: parallax_core::Predicate,
 ) -> parallax_core::Predicate {
@@ -442,7 +445,7 @@ impl<S, T: FieldType, R> Field<S, T, R> {
     }
 
     /// The path to the field, as a Sort Key and a refusal name it.
-    fn subject(&self) -> Path {
+    fn subject(&self) -> FieldPath {
         self.path.to(self.name)
     }
 
@@ -450,7 +453,7 @@ impl<S, T: FieldType, R> Field<S, T, R> {
     /// narrowing the path to it takes.
     fn lowered(
         &self,
-        build: impl FnOnce(Path) -> parallax_core::Predicate,
+        build: impl FnOnce(FieldPath) -> parallax_core::Predicate,
     ) -> parallax_core::Predicate {
         self.path.lowered(&[self.name], build)
     }
@@ -811,7 +814,7 @@ pub struct SortKey<E> {
 }
 
 impl<E> SortKey<E> {
-    fn new(attribute: Path, direction: SortDirection) -> Self {
+    fn new(attribute: FieldPath, direction: SortDirection) -> Self {
         Self {
             key: parallax_core::SortKey {
                 attribute,

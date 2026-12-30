@@ -182,12 +182,13 @@ A scope works on the runtime that created it and on no other. The core rule
 that refuses any other use is met by the compiler, so it has no error code:
 `ScopedDatabase` holds its runtime and its authority together, and no operation
 takes a second runtime. `parallax_core` holds its direct callers to the same.
-Only a `Runtime` makes a `ScopedRuntime`, by `using_database_login` or
-`using_principal`, over itself and the authority it captured there.
-`ScopedRuntime::run_txn` and `StandaloneRead::begin` start from that one value,
-and a `TxnAttempt` holds its runtime. The closure of `run_txn` borrows a context
-that owns the attempt and returns only its result, so it has no attempt to keep
-or to hand to another transaction.
+Only a `DatabaseRuntime` makes a `ScopedDatabaseRuntime`, by
+`using_database_login` or `using_principal`, over itself and the authority it
+captured there. `ScopedDatabaseRuntime::run_transaction` and
+`StandaloneRead::begin` start from that one value, and a `TransactionAttempt`
+holds its runtime. The closure of `run_transaction` borrows a context that owns
+the attempt and returns only its result, so it has no attempt to keep or to hand
+to another transaction.
 
 Each transaction attempt and standalone read takes the role on the connection it
 leases, before `BEGIN`, and the connection resets it before other work has it. A

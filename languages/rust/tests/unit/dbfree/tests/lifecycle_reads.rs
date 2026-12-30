@@ -13,17 +13,17 @@ use std::task::{Context, Poll, Waker};
 
 use observed_reads::{answering, held, orders, read, read_orders, runtime};
 use parallax_core::{
-    AcquisitionError, AttemptPhase, CellError, CleanupCode, ConnectionAcquisitionReason,
+    AttemptPhase, CellError, CleanupCode, ConnectionAcquisitionError, ConnectionAcquisitionReason,
     ConnectionReleaseDisposition, ConnectionReleaseOutcome, DatabaseCallKind, DatabaseErrorKind,
-    Error, ErrorKind, FlushTrigger, NeutralType, PortError, ReadPolicy, ReadPurpose, RootExecution,
-    RootExecutionKind, Runtime, StandaloneRead,
+    DatabaseRuntime, Error, ErrorKind, FlushTrigger, NeutralType, PortError, ReadPolicy,
+    ReadPurpose, RootExecution, RootExecutionKind, StandaloneRead,
 };
 use parallax_lifecycle_recorder::{EventField, FieldValue, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
     Answer, SUSPECT, ScriptedPort, dropped_after, run, run_woken, sqlstate, suspect,
 };
 
-fn observed(port: &ScriptedPort) -> (LifecycleRecorder, Arc<Runtime<()>>) {
+fn observed(port: &ScriptedPort) -> (LifecycleRecorder, Arc<DatabaseRuntime<()>>) {
     let recorder = LifecycleRecorder::default();
     let runtime = runtime(port, vec![Box::new(recorder.clone())]);
     (recorder, runtime)
@@ -234,7 +234,8 @@ fn a_failure_after_the_calls_is_the_read_s_own() {
 
 #[test]
 fn a_failed_acquisition_fails_the_read_and_reports_the_connection_it_took_once() {
-    let unavailable = AcquisitionError::new(ConnectionAcquisitionReason::Unavailable, None);
+    let unavailable =
+        ConnectionAcquisitionError::new(ConnectionAcquisitionReason::Unavailable, None);
     let cases = [
         (PortError::Acquisition(unavailable), "unavailable"),
         (

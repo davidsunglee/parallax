@@ -7,11 +7,11 @@ mod scripted_port;
 use std::sync::Arc;
 
 use parallax_core::{
-    AttributeDeclaration, Bind, DatabaseBinding, Dialect, DomainModel, EntityDeclaration,
-    EntityIdentity, EntityReference, Error, ErrorKind, FetchedGraph, IncludePath, Location,
-    ModelSelection, NeutralType, ObjectLocation, ObjectQuery, Path, Predicate,
-    PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipCardinality,
-    RelationshipDeclaration, RootOutcomes, Route, Runtime, ServingModel, StandaloneRead, Statement,
+    AttributeDeclaration, Bind, DatabaseBinding, DatabaseLocation, DatabaseRuntime, Dialect,
+    DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, ErrorKind,
+    FetchedGraph, FieldPath, IncludePath, ModelSelection, NeutralType, ObjectLocation, ObjectQuery,
+    Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipCardinality,
+    RelationshipDeclaration, RootOutcomes, Route, ServingModel, StandaloneRead, Statement,
     StoredDataIssue, TreePositionEntries, Value, form_model,
 };
 use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run};
@@ -104,7 +104,10 @@ fn following(model: &DomainModel, entity: &EntityIdentity, paths: &[&[&'static s
                 .iter()
                 .map(|path| IncludePath {
                     applies_to: None,
-                    segments: path.iter().map(|name| Path::field(name).into()).collect(),
+                    segments: path
+                        .iter()
+                        .map(|name| FieldPath::field(name).into())
+                        .collect(),
                 })
                 .collect(),
             ..ObjectQuery::filtered(Predicate::Constant(true))
@@ -122,13 +125,13 @@ fn fetched(
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],
     );
     let selection = ModelSelection::prepare(model.clone(), &binding, "scripted", ()).unwrap();
-    let opening = Runtime::open(
+    let opening = DatabaseRuntime::open(
         port,
         Arc::new(ServingModel::new(selection)),
         1,
@@ -329,7 +332,7 @@ fn a_page_starting_at_its_query_s_cap_issues_no_statement() {
             limit: Some(2),
             includes: vec![IncludePath {
                 applies_to: None,
-                segments: vec![Path::field("items").into()],
+                segments: vec![FieldPath::field("items").into()],
             }],
             ..ObjectQuery::filtered(Predicate::Constant(true))
         },

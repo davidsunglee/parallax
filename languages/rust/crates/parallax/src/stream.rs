@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use parallax_core::{
-    Error, InvalidRoot, ModelEdition, ModelSelection, ReadPlan, Runtime, StreamAfterPage,
+    DatabaseRuntime, Error, InvalidRoot, ModelEdition, ModelSelection, ReadPlan, StreamAfterPage,
     StreamRead,
 };
 
@@ -120,7 +120,7 @@ enum State<'r, R: Representation> {
     /// A page being read on `runtime`.
     Fetching {
         page: PendingPage<'r, R>,
-        runtime: Arc<Runtime<StructIndex>>,
+        runtime: Arc<DatabaseRuntime<StructIndex>>,
     },
     /// A `try_next()` was dropped while its page was read.
     Abandoned,

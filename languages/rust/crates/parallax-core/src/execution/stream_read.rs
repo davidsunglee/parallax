@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use super::{AdoptedSelection, Runtime, StandaloneRead, TxnAttempt};
+use super::{AdoptedSelection, DatabaseRuntime, StandaloneRead, TransactionAttempt};
 use crate::error::{Error, ErrorKind};
 use crate::execution_lifecycle::StreamActivity;
-use crate::provenance::Origin;
+use crate::provenance::ObjectOrigin;
 use crate::read_delivery::FetchedGraph;
 use crate::read_planning::ReadPlan;
 
@@ -19,7 +19,7 @@ enum PageReader<'r, X> {
     /// Each on a connection leased for it.
     Standalone(StandaloneRead<X>),
     /// Each on the attempt's connection, after the writes buffered before it.
-    Attempt(&'r TxnAttempt<X>),
+    Attempt(&'r TransactionAttempt<X>),
 }
 
 impl<'r, X> StreamRead<'r, X> {
@@ -30,7 +30,7 @@ impl<'r, X> StreamRead<'r, X> {
         }
     }
 
-    pub(super) fn of_attempt(attempt: &'r TxnAttempt<X>, activity: StreamActivity) -> Self {
+    pub(super) fn of_attempt(attempt: &'r TransactionAttempt<X>, activity: StreamActivity) -> Self {
         Self {
             reader: PageReader::Attempt(attempt),
             activity,
@@ -39,7 +39,7 @@ impl<'r, X> StreamRead<'r, X> {
 
     /// The runtime the stream reads on.
     #[must_use]
-    pub fn runtime(&self) -> &Arc<Runtime<X>> {
+    pub fn runtime(&self) -> &Arc<DatabaseRuntime<X>> {
         match &self.reader {
             PageReader::Standalone(read) => read.runtime(),
             PageReader::Attempt(attempt) => attempt.runtime(),
@@ -62,9 +62,10 @@ impl<'r, X> StreamRead<'r, X> {
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`], and when no connection could be acquired
-    /// or a statement fails. In an attempt, as [`TxnAttempt::read`].
-    pub async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
+    /// As [`DatabaseRuntime::refuse_reentry`], and when no connection could be
+    /// acquired or a statement fails. In an attempt, as
+    /// [`TransactionAttempt::read`].
+    pub async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, ObjectOrigin), Error> {
         match &self.reader {
             PageReader::Standalone(read) => read.page(&self.activity, plan).await,
             PageReader::Attempt(attempt) => attempt.page(&self.activity, plan).await,

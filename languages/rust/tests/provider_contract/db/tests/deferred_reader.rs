@@ -10,14 +10,14 @@ use common::{
 };
 use parallax_core::{
     AccessMode, CleanupCode, CleanupOccasion, ConnectionAcquisitionReason, Credentials,
-    DatabasePort, FailedAcquisition, FallbackReason, IsolationLevel, Password, PoolPurpose,
-    PortError, ReadPolicy, Route, RouteReadiness, StartupError, StartupPhase, TransactionEnd,
-    TxnMode,
+    DatabasePort, DatabaseStartupError, DatabaseStartupPhase, FallbackReason, IsolationLevel,
+    Password, PoolPurpose, PortError, ReadPolicy, Route, RouteReadiness, RoutedConnectionFailure,
+    TransactionEnd, TransactionMode,
 };
 use parallax_fixture_db::{DEFAULT_ROLE, TENANT_ROLE, TcpRelay, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresEndpoint, PostgresRole, ReaderStartup};
 
-const READING: TxnMode = TxnMode {
+const READING: TransactionMode = TransactionMode {
     access: AccessMode::ReadOnly,
     isolation: IsolationLevel::RepeatableRead,
 };
@@ -90,7 +90,11 @@ impl Deferred {
         self.runtime.login_source().acquire(policy, None).await
     }
 
-    async fn acquire_as_tenant(&self, policy: ReadPolicy, mode: Option<TxnMode>) -> Acquired {
+    async fn acquire_as_tenant(
+        &self,
+        policy: ReadPolicy,
+        mode: Option<TransactionMode>,
+    ) -> Acquired {
         let role = PostgresRole::new(TENANT_ROLE).unwrap();
         let source = self.runtime.principal_source(role.into()).unwrap();
         source.acquire(policy, mode.map(Into::into)).await
@@ -148,7 +152,7 @@ fn assert_reached(reports: &Reports, readiness: RouteReadiness) {
 }
 
 /// Asserts that `failed` met a reader refused for the login it authenticated.
-fn assert_refused(failed: &FailedAcquisition, release: Option<Established>) {
+fn assert_refused(failed: &RoutedConnectionFailure, release: Option<Established>) {
     assert_eq!(failed.selection, ON_THE_READER);
     assert_eq!(
         ended(failed),
@@ -162,7 +166,7 @@ fn assert_refused(failed: &FailedAcquisition, release: Option<Established>) {
     assert!(told.contains("another login than the writer"), "{told}");
 }
 
-fn unready(refused: Result<Box<dyn DatabasePort>, PortError>) -> StartupError {
+fn unready(refused: Result<Box<dyn DatabasePort>, PortError>) -> DatabaseStartupError {
     match refused.err() {
         Some(PortError::Startup(startup)) => startup,
         other => panic!("the open fails its readiness, not {other:?}"),
@@ -323,7 +327,7 @@ async fn a_proof_unanswered_within_the_budget_fails_the_open_or_defers_the_reade
                 ),
                 (
                     Route::Reader,
-                    StartupPhase::Probe,
+                    DatabaseStartupPhase::Probe,
                     Some(ConnectionAcquisitionReason::Timeout),
                     DISPOSED
                 )
@@ -379,28 +383,28 @@ async fn deferral_opens_over_no_other_failure_of_the_reader() {
     for (reader, phase, reason) in [
         (
             wrong().min_size(0),
-            StartupPhase::Acquire,
+            DatabaseStartupPhase::Acquire,
             Some(ConnectionAcquisitionReason::AuthenticationRefused),
         ),
         // Retried until the budget is spent, with the refusal on record.
         (
             wrong(),
-            StartupPhase::Acquire,
+            DatabaseStartupPhase::Acquire,
             Some(ConnectionAcquisitionReason::AuthenticationRefused),
         ),
         (
             database.reader_endpoint_with(refusing).min_size(0),
-            StartupPhase::Acquire,
+            DatabaseStartupPhase::Acquire,
             Some(ConnectionAcquisitionReason::CredentialsRefused),
         ),
         (
             database.missing_database_endpoint().min_size(0),
-            StartupPhase::Acquire,
+            DatabaseStartupPhase::Acquire,
             Some(ConnectionAcquisitionReason::PreparationFailed),
         ),
         (
             database.driver_managed_endpoint_on(Route::Reader),
-            StartupPhase::Probe,
+            DatabaseStartupPhase::Probe,
             None,
         ),
     ] {

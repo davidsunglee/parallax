@@ -6,7 +6,7 @@ use std::fmt;
 use std::iter::FusedIterator;
 use std::sync::Arc;
 
-use parallax_core::{ClassifiedRoot, Error, FetchedGraph, InvalidRoot, ModelEdition, Origin};
+use parallax_core::{ClassifiedRoot, Error, FetchedGraph, InvalidRoot, ModelEdition, ObjectOrigin};
 
 use crate::snapshot::{Node, Publisher, Representation, Snapshot};
 
@@ -23,7 +23,7 @@ impl<R: Representation> CheckedSnapshot<R> {
     pub(crate) fn publish(
         publisher: Publisher<'_>,
         fetched: FetchedGraph,
-        origin: Origin,
+        origin: ObjectOrigin,
     ) -> Result<Self, Error> {
         let (roots, failure) = Self::prefix(publisher, fetched, origin);
         failure.map_or(Ok(roots), Err)
@@ -34,7 +34,7 @@ impl<R: Representation> CheckedSnapshot<R> {
     pub(crate) fn prefix(
         publisher: Publisher<'_>,
         fetched: FetchedGraph,
-        origin: Origin,
+        origin: ObjectOrigin,
     ) -> (Self, Option<Error>) {
         let (nodes, outcomes) = Snapshot::classified(publisher, fetched, origin);
         let roots = Self {
@@ -127,7 +127,7 @@ impl<R: Representation> CheckedSnapshotPage<R> {
     pub(crate) fn publish(
         publisher: Publisher<'_>,
         fetched: FetchedGraph,
-        origin: Origin,
+        origin: ObjectOrigin,
     ) -> Result<Self, Error> {
         let has_next = fetched.has_next();
         Ok(Self {

@@ -4,8 +4,8 @@
 use std::sync::{Arc, OnceLock};
 
 use parallax_core::{
-    AcquisitionError, Bind, CellError, ConnectionAcquisitionReason, NeutralType, PortConnection,
-    PortError, ResultSet, Route, RouteReadiness, Statement, Value,
+    Bind, CellError, ConnectionAcquisitionError, ConnectionAcquisitionReason, NeutralType,
+    PortConnection, PortError, ResultSet, Route, RouteReadiness, Statement, Value,
 };
 
 use crate::pool::{Pool, PostgresConnection};
@@ -37,7 +37,10 @@ pub(crate) async fn prove(
         match connection.unavailable_if_ended(error) {
             PortError::Database(refused) => {
                 let reason = ConnectionAcquisitionReason::PreparationFailed;
-                PortError::Acquisition(AcquisitionError::new(reason, Some(Arc::new(refused))))
+                PortError::Acquisition(ConnectionAcquisitionError::new(
+                    reason,
+                    Some(Arc::new(refused)),
+                ))
             }
             unproved => unproved,
         }
@@ -81,7 +84,7 @@ pub(crate) struct ReaderRoute {
     /// Unset while the proof is pending, and never changed once set: that the
     /// reader serves the writer's login, or the refusal of every acquisition on
     /// it.
-    verdict: OnceLock<Result<(), AcquisitionError>>,
+    verdict: OnceLock<Result<(), ConnectionAcquisitionError>>,
 }
 
 impl ReaderRoute {
@@ -138,7 +141,7 @@ impl ReaderProof<'_> {
     /// # Errors
     ///
     /// The refusal of a reader that a proof found not to match.
-    pub(crate) fn owed(self) -> Result<Option<Self>, AcquisitionError> {
+    pub(crate) fn owed(self) -> Result<Option<Self>, ConnectionAcquisitionError> {
         match self.reader.verdict.get() {
             None => Ok(Some(self)),
             Some(verdict) => verdict.clone().map(|()| None),
@@ -153,7 +156,7 @@ impl ReaderProof<'_> {
     pub(crate) async fn run(self, connection: &PostgresConnection) -> Result<(), PortError> {
         let proved = match prove(connection, Some(self.login)).await {
             Ok(_) => Ok(()),
-            Err(PortError::Cell(mismatch)) => Err(AcquisitionError::new(
+            Err(PortError::Cell(mismatch)) => Err(ConnectionAcquisitionError::new(
                 ConnectionAcquisitionReason::PreparationFailed,
                 Some(Arc::new(mismatch)),
             )),

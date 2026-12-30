@@ -12,12 +12,12 @@ use common::{
 use parallax_core::{
     AccessMode, CleanupCode, DatabaseAdapter, DatabasePort, IsolationLevel, OrderedWriteResult,
     PortConnection, PortError, ResourceReportSink, Statement, StatementOutcome, TransactionEnd,
-    TxnMode, Value,
+    TransactionMode, Value,
 };
 use parallax_fixture_db::TestDatabase;
 use parallax_postgres::{PostgresAdapter, PostgresEndpoint};
 
-const READ_WRITE: TxnMode = TxnMode {
+const READ_WRITE: TransactionMode = TransactionMode {
     access: AccessMode::ReadWrite,
     isolation: IsolationLevel::ReadCommitted,
 };
@@ -194,7 +194,7 @@ async fn exactly_the_connections_acquired_in_a_transaction_hold_the_operation() 
     let alone = runtime.login_source().lease(None).await.unwrap();
     let reserving = runtime.acquire_for_reservation().await.unwrap();
     let writing = transaction(runtime.as_ref()).await;
-    let read_only = TxnMode {
+    let read_only = TransactionMode {
         access: AccessMode::ReadOnly,
         ..READ_WRITE
     };

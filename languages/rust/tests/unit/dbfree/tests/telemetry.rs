@@ -12,10 +12,10 @@ use observed_reads::{
     amend, answering, orders, read, read_orders, runtime, stream_orders, transact,
 };
 use parallax_core::{
-    AccessMode, AcquisitionError, BoxError, ConnectionAcquisitionReason, Error, ExecutionEvent,
-    LifecycleHandler, LifecycleProvider, OrderedWriteResult, PoolMetrics, PoolMetricsSource,
-    PoolPurpose, PoolSample, PortError, ReadPolicy, ReadPurpose, ResourceReport, RetryPolicy,
-    RootExecution, Route, RouteReadiness, Runtime, StandaloneRead, StatementOutcome,
+    AccessMode, BoxError, ConnectionAcquisitionError, ConnectionAcquisitionReason, DatabaseRuntime,
+    Error, ExecutionEvent, LifecycleHandler, LifecycleProvider, OrderedWriteResult, PoolMetrics,
+    PoolMetricsSource, PoolPurpose, PoolSample, PortError, ReadPolicy, ReadPurpose, ResourceReport,
+    RetryPolicy, RootExecution, Route, RouteReadiness, StandaloneRead, StatementOutcome,
     TransactionOptions,
 };
 use parallax_telemetry::{LIFECYCLE_TARGET, RESOURCES_TARGET, Telemetry};
@@ -29,7 +29,7 @@ use tracing::subscriber::set_default;
 use tracing::{Event, Level, Metadata, Span, Subscriber, info_span};
 use tracing_core::span::Current;
 
-type Observed = Arc<Runtime<()>>;
+type Observed = Arc<DatabaseRuntime<()>>;
 
 /// What `operation` traces over `port`, run in a span of its caller's.
 fn traced(
@@ -101,7 +101,7 @@ fn interrupted(unconfirmed: usize, unsent: usize) -> Answer {
 }
 
 fn unavailable() -> PortError {
-    PortError::Acquisition(AcquisitionError::new(
+    PortError::Acquisition(ConnectionAcquisitionError::new(
         ConnectionAcquisitionReason::Unavailable,
         None,
     ))
@@ -1023,8 +1023,11 @@ fn a_failed_acquisition_is_timed_under_its_reason_whose_key_an_observed_pool_has
         ConnectionAcquisitionReason::AuthenticationRefused,
         ConnectionAcquisitionReason::CredentialsRefused,
     ];
-    let refused =
-        |reason| Answer::Failure(PortError::Acquisition(AcquisitionError::new(reason, None)));
+    let refused = |reason| {
+        Answer::Failure(PortError::Acquisition(ConnectionAcquisitionError::new(
+            reason, None,
+        )))
+    };
     for reason in reasons {
         let port = ScriptedPort::answering([refused(reason)]);
         let metrics = measured(&port, async |runtime| {

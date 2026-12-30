@@ -23,11 +23,11 @@ use parallax_yaml_json::to_json;
 use super::fixtures;
 use crate::wire::Cell;
 use parallax_core::{
-    AcquisitionFuture, Bind, CellError, ConnectionReleaseOutcome, ConnectionSource,
+    Bind, CellError, ConnectionAcquisitionFuture, ConnectionReleaseOutcome, ConnectionSource,
     DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect,
-    EndedTransaction, EndingFuture, NativeCell, PendingRelease, PoolMetricsSource, PortConnection,
-    PortError, PortFuture, ReadPolicy, ResourceReportSink, ResultSet, ResultSetRow, Statement,
-    TaskId, TemporalBound, TransactionEnd, TxnOpening, acquire_routed,
+    EndedTransaction, EndingFuture, NativeCell, PendingConnectionRelease, PoolMetricsSource,
+    PortConnection, PortError, PortFuture, ReadPolicy, ResourceReportSink, ResultSet, ResultSetRow,
+    Statement, TaskId, TemporalBound, TransactionEnd, TransactionOpening, acquire_routed,
 };
 
 /// One row a case states: each field's cell by its name.
@@ -242,8 +242,8 @@ impl<C: OfflineConnection> ConnectionSource for OfflineSource<C> {
     fn acquire<'a>(
         &'a self,
         policy: ReadPolicy,
-        _: Option<TxnOpening<'a>>,
-    ) -> AcquisitionFuture<'a> {
+        _: Option<TransactionOpening<'a>>,
+    ) -> ConnectionAcquisitionFuture<'a> {
         Box::pin(async move {
             let nowhere = ResourceReportSink::inert();
             acquire_routed(policy, Duration::MAX, &nowhere, |_| async {
@@ -305,8 +305,8 @@ impl PortConnection for StandinConnection {
         Box::pin(async move { Ok(u64::try_from(carried).unwrap_or(u64::MAX)) })
     }
 
-    fn release(self: Box<Self>) -> PendingRelease {
-        PendingRelease::settled(
+    fn release(self: Box<Self>) -> PendingConnectionRelease {
+        PendingConnectionRelease::settled(
             ConnectionReleaseOutcome::returned(),
             &ResourceReportSink::inert(),
         )
@@ -456,8 +456,8 @@ impl PortConnection for RefusingConnection {
         Box::pin(async { Err(Self::refused()) })
     }
 
-    fn release(self: Box<Self>) -> PendingRelease {
-        PendingRelease::settled(
+    fn release(self: Box<Self>) -> PendingConnectionRelease {
+        PendingConnectionRelease::settled(
             ConnectionReleaseOutcome::returned(),
             &ResourceReportSink::inert(),
         )

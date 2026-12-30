@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex};
 use allocation_counter::{AllocationInfo, measure};
 use observed_reads::{drained, page_of};
 use parallax_core::{
-    AccessMode, Assignments, AuthoredPayload, BoxError, Concurrency, DatabaseBinding, Dialect,
-    Error, ExecutionEvent, LifecycleHandler, LifecycleProvider, Location, ModelSelection,
-    ObjectQuery, OrderedWriteResult, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy,
-    RootExecution, Route, Runtime, ScopedRuntime, ServingModel, StandaloneRead, StatedKey,
-    StatedRevision, StatementOutcome, TransactionEnd, TransactionOptions, TxnAttempt, Value,
-    Version, WireInputs, WriteEvidence, WriteIntent,
+    AccessMode, Assignments, AuthoredPayload, BoxError, Concurrency, DatabaseBinding,
+    DatabaseLocation, DatabaseRuntime, Dialect, Error, ExecutionEvent, LifecycleHandler,
+    LifecycleProvider, ModelSelection, ObjectQuery, OrderedWriteResult, Predicate, ReadPlan,
+    ReadPolicy, ReadPurpose, RetryPolicy, RootExecution, Route, ScopedDatabaseRuntime,
+    ServingModel, StandaloneRead, StatedKey, StatedRevision, StatementOutcome, TransactionAttempt,
+    TransactionEnd, TransactionOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
 };
 use parallax_telemetry::Telemetry;
 use scripted_port::{
@@ -62,25 +62,25 @@ fn allocations(port: &ScriptedPort, operation: impl Fn()) -> (Vec<PortCall>, u64
     (calls, measure(operation).count_total)
 }
 
-fn runtime(port: &ScriptedPort) -> Arc<Runtime<()>> {
+fn runtime(port: &ScriptedPort) -> Arc<DatabaseRuntime<()>> {
     observed_runtime(port, Vec::new())
 }
 
 fn observed_runtime(
     port: &ScriptedPort,
     providers: Vec<Box<dyn LifecycleProvider>>,
-) -> Arc<Runtime<()>> {
+) -> Arc<DatabaseRuntime<()>> {
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],
     );
     let selection =
         ModelSelection::prepare(model(&["owner", "note"]), &binding, "scripted", ()).unwrap();
-    let opening = Runtime::open(
+    let opening = DatabaseRuntime::open(
         port,
         Arc::new(ServingModel::new(selection)),
         8,
@@ -91,7 +91,7 @@ fn observed_runtime(
 }
 
 /// The plan reading every wallet.
-fn every_wallet(runtime: &Runtime<()>) -> ReadPlan {
+fn every_wallet(runtime: &DatabaseRuntime<()>) -> ReadPlan {
     let every = ObjectQuery::filtered(Predicate::Constant(true));
     ReadPlan::new(runtime.adopt().model().entity(&WALLET).unwrap(), every).unwrap()
 }
@@ -109,7 +109,7 @@ fn twice<const N: usize>(answers: impl Fn() -> [Answer; N]) -> ScriptedPort {
 }
 
 /// Runs a writable transaction of `body` under `scope`, which commits.
-fn transact(scope: &ScopedRuntime<()>, body: &impl AsyncFn(&TxnAttempt<()>)) {
+fn transact(scope: &ScopedDatabaseRuntime<()>, body: &impl AsyncFn(&TransactionAttempt<()>)) {
     let options =
         TransactionOptions::default().with_concurrency_preference(Concurrency::Optimistic);
     transact_with(&options, scope, body);
@@ -118,10 +118,10 @@ fn transact(scope: &ScopedRuntime<()>, body: &impl AsyncFn(&TxnAttempt<()>)) {
 /// As [`transact`], with these `options`.
 fn transact_with(
     options: &TransactionOptions,
-    scope: &ScopedRuntime<()>,
-    body: &impl AsyncFn(&TxnAttempt<()>),
+    scope: &ScopedDatabaseRuntime<()>,
+    body: &impl AsyncFn(&TransactionAttempt<()>),
 ) {
-    run(scope.run_txn::<Bare, _, _>(
+    run(scope.run_transaction::<Bare, _, _>(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
         options,
@@ -133,18 +133,18 @@ fn transact_with(
     .unwrap();
 }
 
-async fn insert_wallet(attempt: &TxnAttempt<()>, id: i64) {
+async fn insert_wallet(attempt: &TransactionAttempt<()>, id: i64) {
     let adopted = attempt.adopted_selection();
     let wallets = adopted.model().entity(&WALLET).unwrap();
     let row = WireInputs::default().set("id", Value::Int64(id));
-    let opening = attempt
+    let insertion = attempt
         .open(wallets, (None, None), || AuthoredPayload::Wire(row))
         .unwrap();
-    attempt.insert(wallets, opening).await.unwrap();
+    attempt.insert(wallets, insertion).await.unwrap();
 }
 
 /// Reads `plan` in `attempt`.
-async fn read_wallets(attempt: &TxnAttempt<()>, plan: &ReadPlan) {
+async fn read_wallets(attempt: &TransactionAttempt<()>, plan: &ReadPlan) {
     attempt
         .read(plan, ReadPurpose::Wire, |fetched, _| Ok(fetched))
         .await
@@ -153,7 +153,7 @@ async fn read_wallets(attempt: &TxnAttempt<()>, plan: &ReadPlan) {
 }
 
 /// Assigns `field` of account `id`, stated at version 1.
-async fn amend(attempt: &TxnAttempt<()>, id: i64, field: &'static str) {
+async fn amend(attempt: &TransactionAttempt<()>, id: i64, field: &'static str) {
     let evidence = WriteEvidence::Stated {
         entity: attempt
             .adopted_selection()
@@ -465,7 +465,7 @@ fn wallet_pages(pages: i64) -> impl Iterator<Item = Answer> {
 }
 
 /// Streams every wallet in pages of one, outside any transaction.
-fn stream_wallets(scope: &ScopedRuntime<()>, plan: &ReadPlan) {
+fn stream_wallets(scope: &ScopedDatabaseRuntime<()>, plan: &ReadPlan) {
     let read = StandaloneRead::begin(scope, ReadPolicy::WriterOnly).unwrap();
     let (stream, first) = read.stream(plan.clone(), 1, ReadPurpose::Wire).unwrap();
     run(drained(stream, first)).unwrap();

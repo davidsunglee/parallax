@@ -74,7 +74,7 @@ from ancestors.
 | Does not compile | Boundary |
 |---|---|
 | A read or write on `Database` | The root has no modeled verb. `using_principal` and `using_database_login` return the `ScopedDatabase` that has them. |
-| An execution scope's authority used on another runtime | `ScopedDatabase`, and `parallax_core`'s `ScopedRuntime` and `TxnAttempt`, which each hold the one runtime they work on ([Identity and options](execution.md#identity-and-options)). |
+| An execution scope's authority used on another runtime | `ScopedDatabase`, and `parallax_core`'s `ScopedDatabaseRuntime` and `TransactionAttempt`, which each hold the one runtime they work on ([Identity and options](execution.md#identity-and-options)). |
 | A publication of another kind of model than its Serving Model holds, or a binding beside a Serving Model | `ServingModel<M>::publish` takes a `ModelSelection<M>` of its own `M`. `Database::connect_serving_model` takes no binding, since each selection carries its own ([Declarations](declarations.md#composition-and-publication)). |
 | A transaction closure returning an error that implements only `From<parallax::Error>` | [Transactions](execution.md#transactions) require `parallax::TransactionError`. |
 | A write in a read-only transaction | `ReadOnlyTransactionContext` has no write verb. |

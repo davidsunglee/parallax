@@ -13,11 +13,12 @@ use std::task::Poll;
 use std::time::Duration;
 
 use parallax_core::{
-    AccessMode, AcquisitionError, CleanupCode, CleanupIssue, ConnectionAcquisitionReason,
-    ConnectionReleaseOutcome, CredentialError, Credentials, DatabaseError, EndedTransaction,
-    EndingFuture, IsolationLevel, LruCache, NativeFailure, OrderedWriteTransport, PendingRelease,
-    PoolMetrics, PortConnection, PortError, PortFuture, ReleaseSettlement, ResourceReportSink,
-    ResultSet, RouteFailure, Statement, TransactionEnd, TxnMode, TxnOpening,
+    AccessMode, CleanupCode, CleanupIssue, ConnectionAcquisitionError, ConnectionAcquisitionReason,
+    ConnectionReleaseOutcome, ConnectionReleaseSettlement, CredentialResolutionError, Credentials,
+    DatabaseError, EndedTransaction, EndingFuture, IsolationLevel, LruCache, NativeFailure,
+    OrderedWriteTransport, PendingConnectionRelease, PoolMetrics, PortConnection, PortError,
+    PortFuture, ResourceReportSink, ResultSet, RouteFailure, Statement, TransactionEnd,
+    TransactionMode, TransactionOpening,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, TryAcquireError};
@@ -113,14 +114,14 @@ struct DialFailure {
     cause: Arc<dyn Error + Send + Sync>,
 }
 
-impl From<DialFailure> for AcquisitionError {
+impl From<DialFailure> for ConnectionAcquisitionError {
     fn from(failure: DialFailure) -> Self {
         Self::new(failure.reason, Some(failure.cause))
     }
 }
 
 impl DialFailure {
-    fn credentials(error: CredentialError) -> Self {
+    fn credentials(error: CredentialResolutionError) -> Self {
         Self {
             reason: ConnectionAcquisitionReason::CredentialsRefused,
             cause: Arc::new(error),
@@ -219,12 +220,12 @@ pub(crate) struct Pool {
     state: Mutex<State>,
 }
 
-fn closed() -> AcquisitionError {
-    AcquisitionError::new(ConnectionAcquisitionReason::Closed, None)
+fn closed() -> ConnectionAcquisitionError {
+    ConnectionAcquisitionError::new(ConnectionAcquisitionReason::Closed, None)
 }
 
-fn timed_out() -> AcquisitionError {
-    AcquisitionError::new(ConnectionAcquisitionReason::Timeout, None)
+fn timed_out() -> ConnectionAcquisitionError {
+    ConnectionAcquisitionError::new(ConnectionAcquisitionReason::Timeout, None)
 }
 
 /// The pause after the first refused connection while a pool is proved.
@@ -350,7 +351,7 @@ impl Pool {
     /// nor past `deadline`, whatever the pool's latest dial met. The clock is
     /// read under the state's lock, so that a close before the deadline is
     /// never reported as a timeout.
-    fn admission(&self, deadline: Instant) -> Result<(), AcquisitionError> {
+    fn admission(&self, deadline: Instant) -> Result<(), ConnectionAcquisitionError> {
         let state = self.state();
         if state.closed {
             Err(closed())
@@ -365,13 +366,15 @@ impl Pool {
     /// no idle connection to serve with regardless: a permit for one caller at
     /// a time, and that outage for every other. A pool in no such outage asks
     /// for no permit, and a closed one refuses every caller as closed.
-    pub(crate) fn probe_outage(&self) -> Result<Option<SemaphorePermit<'_>>, AcquisitionError> {
+    pub(crate) fn probe_outage(
+        &self,
+    ) -> Result<Option<SemaphorePermit<'_>>, ConnectionAcquisitionError> {
         self.outage()?
             .map(|outage| self.probing.try_acquire().map_err(|_| outage.into()))
             .transpose()
     }
 
-    fn outage(&self) -> Result<Option<DialFailure>, AcquisitionError> {
+    fn outage(&self) -> Result<Option<DialFailure>, ConnectionAcquisitionError> {
         let state = self.state();
         if state.closed {
             return Err(closed());
@@ -401,7 +404,7 @@ impl Pool {
         deadline: Instant,
         proof: Option<ReaderProof<'_>>,
         set_role: Option<&str>,
-        transaction: Option<TxnOpening<'_>>,
+        transaction: Option<TransactionOpening<'_>>,
     ) -> Result<PostgresConnection, RouteFailure> {
         let mut connection = self.acquire_until(deadline).await?;
         let set_up = connection.set_up(deadline, proof, set_role, transaction);
@@ -475,7 +478,10 @@ impl Pool {
         }
     }
 
-    async fn permit(&self, deadline: Instant) -> Result<OwnedSemaphorePermit, AcquisitionError> {
+    async fn permit(
+        &self,
+        deadline: Instant,
+    ) -> Result<OwnedSemaphorePermit, ConnectionAcquisitionError> {
         match Arc::clone(&self.permits).try_acquire_owned() {
             Ok(permit) => return Ok(permit),
             Err(TryAcquireError::Closed) => return Err(closed()),
@@ -492,7 +498,7 @@ impl Pool {
     /// A spent budget reports a pool that closed meanwhile, then the latest
     /// establishment failure still on record, and a timeout when there is
     /// neither.
-    fn expired(&self) -> AcquisitionError {
+    fn expired(&self) -> ConnectionAcquisitionError {
         let state = self.state();
         if state.closed {
             return closed();
@@ -500,7 +506,7 @@ impl Pool {
         state
             .last_dial
             .clone()
-            .map_or_else(timed_out, AcquisitionError::from)
+            .map_or_else(timed_out, ConnectionAcquisitionError::from)
     }
 
     /// The most recently returned idle connection that can still be reused,
@@ -533,7 +539,7 @@ impl Pool {
         &self,
         reservation: Reservation<'_>,
         deadline: Instant,
-    ) -> Result<Physical, AcquisitionError> {
+    ) -> Result<Physical, ConnectionAcquisitionError> {
         match timeout_at(deadline, self.dial()).await {
             Ok(Ok(physical)) => {
                 reservation.keep();
@@ -697,11 +703,11 @@ async fn upkeep(pool: Weak<Pool>, period: Duration) {
 struct Waiter<'p>(&'p AtomicUsize);
 
 impl<'p> Waiter<'p> {
-    fn enter(pool: &'p Pool) -> Result<Self, AcquisitionError> {
+    fn enter(pool: &'p Pool) -> Result<Self, ConnectionAcquisitionError> {
         let waiter = Self(&pool.waiting);
         let waiting = pool.waiting.fetch_add(1, Ordering::SeqCst) + 1;
         match pool.options.max_waiting {
-            Some(max_waiting) if waiting > max_waiting => Err(AcquisitionError::new(
+            Some(max_waiting) if waiting > max_waiting => Err(ConnectionAcquisitionError::new(
                 ConnectionAcquisitionReason::QueueRejected,
                 None,
             )),
@@ -784,7 +790,7 @@ impl Checkout {
     /// Resets the role on the pool's runtime and settles `settlement` with
     /// what that and the handoff established, holding the connection's permit
     /// until the acquisition budget is spent at the latest.
-    fn reset_in_background(self, settlement: ReleaseSettlement) {
+    fn reset_in_background(self, settlement: ConnectionReleaseSettlement) {
         let runtime = self.pool.runtime.clone();
         let deadline = self.pool.deadline();
         runtime.spawn(async move {
@@ -830,7 +836,7 @@ pub(crate) struct PostgresConnection {
     /// session in a state nothing established.
     end_failed: bool,
     /// Where the release of a connection whose transaction is ending settles.
-    ending: Option<ReleaseSettlement>,
+    ending: Option<ConnectionReleaseSettlement>,
     /// When every statement must have answered by, where they are bounded.
     deadline: Option<Instant>,
 }
@@ -895,12 +901,12 @@ impl PostgresConnection {
         }
     }
 
-    fn release_checkout(&self, checkout: Checkout) -> PendingRelease {
+    fn release_checkout(&self, checkout: Checkout) -> PendingConnectionRelease {
         let sink = checkout.pool.sink.clone();
         match self.hand_back(checkout) {
-            HandBack::Done(outcome) => PendingRelease::settled(outcome, &sink),
+            HandBack::Done(outcome) => PendingConnectionRelease::settled(outcome, &sink),
             HandBack::OwesReset(checkout) => {
-                let (settlement, release) = PendingRelease::running(&sink);
+                let (settlement, release) = PendingConnectionRelease::running(&sink);
                 checkout.reset_in_background(settlement);
                 release
             }
@@ -909,7 +915,7 @@ impl PostgresConnection {
 
     /// Releases the connection of a transaction that has ended, whose ending
     /// already holds the release `settlement` settles.
-    fn settle_ending(&self, checkout: Checkout, settlement: ReleaseSettlement) {
+    fn settle_ending(&self, checkout: Checkout, settlement: ConnectionReleaseSettlement) {
         match self.hand_back(checkout) {
             HandBack::Done(outcome) => settlement.settle(outcome),
             HandBack::OwesReset(checkout) => checkout.reset_in_background(settlement),
@@ -1048,7 +1054,7 @@ impl PostgresConnection {
         deadline: Instant,
         proof: Option<ReaderProof<'_>>,
         set_role: Option<&str>,
-        transaction: Option<TxnOpening<'_>>,
+        transaction: Option<TransactionOpening<'_>>,
     ) -> Result<(), RouteFailure> {
         let proof = proof.map(ReaderProof::owed).transpose()?.flatten();
         if let Some(proof) = proof {
@@ -1097,7 +1103,9 @@ impl PostgresConnection {
                 } else {
                     ConnectionAcquisitionReason::AuthorizationFailed
                 };
-                Err(PortError::Acquisition(AcquisitionError::new(reason, None)))
+                Err(PortError::Acquisition(ConnectionAcquisitionError::new(
+                    reason, None,
+                )))
             }
             Err(spent) => Err(spent),
         }
@@ -1106,7 +1114,7 @@ impl PostgresConnection {
     /// Opens a transaction in `mode`. One the server opened is on record even
     /// where its answer came past the connection's deadline. A session lost
     /// instead leaves the acquisition without a connection.
-    async fn begin(&self, mode: TxnMode) -> Result<(), PortError> {
+    async fn begin(&self, mode: TransactionMode) -> Result<(), PortError> {
         let isolation = match mode.isolation {
             IsolationLevel::ReadCommitted => "read committed",
             IsolationLevel::RepeatableRead => "repeatable read",
@@ -1132,7 +1140,10 @@ impl PostgresConnection {
         match error {
             PortError::Database(lost) if self.ended.load(Ordering::SeqCst) => {
                 let reason = ConnectionAcquisitionReason::Unavailable;
-                PortError::Acquisition(AcquisitionError::new(reason, Some(Arc::new(lost))))
+                PortError::Acquisition(ConnectionAcquisitionError::new(
+                    reason,
+                    Some(Arc::new(lost)),
+                ))
             }
             other => other,
         }
@@ -1203,7 +1214,7 @@ impl PortConnection for PostgresConnection {
             .then_some(self as &dyn OrderedWriteTransport)
     }
 
-    fn release(mut self: Box<Self>) -> PendingRelease {
+    fn release(mut self: Box<Self>) -> PendingConnectionRelease {
         let checkout = self.take_checkout();
         self.release_checkout(checkout)
     }
@@ -1213,7 +1224,7 @@ impl PortConnection for PostgresConnection {
     /// still says what became of it.
     fn finish(mut self: Box<Self>, end: TransactionEnd) -> EndingFuture {
         let pool = Arc::clone(&self.checkout().pool);
-        let (settlement, release) = PendingRelease::running(&pool.sink);
+        let (settlement, release) = PendingConnectionRelease::running(&pool.sink);
         self.ending = Some(settlement);
         let ending = pool.runtime.spawn(self.end(end));
         Box::pin(async move {

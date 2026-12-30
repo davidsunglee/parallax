@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
-use crate::database_binding::{DatabaseBinding, Location, resolve};
+use crate::database_binding::{DatabaseBinding, DatabaseLocation, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
 use crate::model::{
@@ -11,7 +11,7 @@ use crate::model::{
 };
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery, SortKey};
 use crate::port::Bind;
-use crate::predicate::{Comparison, Path, Predicate, Quantifier, StringMatch};
+use crate::predicate::{Comparison, FieldPath, Predicate, Quantifier, StringMatch};
 use crate::read_planning::{Continuation, ReadPlan};
 use crate::row::FetchedCell;
 use crate::sql::tests::{
@@ -142,7 +142,7 @@ fn a_read_of_concretes_in_tables_of_their_own_unions_one_padded_branch_per_table
         &FINANCIAL,
         ObjectQuery::filtered(Predicate::Compare {
             operator: Comparison::Eq,
-            subject: Path::field("currency"),
+            subject: FieldPath::field("currency"),
             operand: ScalarInput::Value(Value::String("EUR".into())),
         }),
     );
@@ -224,13 +224,13 @@ fn a_branch_outside_a_narrowing_skips_every_operand_its_condition_binds() {
             &["docs.Invoice"],
             Predicate::And(vec![
                 Predicate::Between {
-                    subject: Path::field("title"),
+                    subject: FieldPath::field("title"),
                     lower: title("a"),
                     upper: title("m"),
                 },
                 Predicate::Match {
                     operator: StringMatch::StartsWith,
-                    subject: Path::field("title"),
+                    subject: FieldPath::field("title"),
                     pattern: "50%".to_owned(),
                     case_insensitive: None,
                 },
@@ -252,7 +252,7 @@ fn a_branch_outside_a_narrowing_skips_every_operand_its_condition_binds() {
 fn a_join_through_a_relationship_one_concrete_declares_is_read_in_that_concrete_s_branch_alone() {
     let binder_cover = || Predicate::Compare {
         operator: Comparison::Eq,
-        subject: Path::through(["binder", "coverId"]),
+        subject: FieldPath::through(["binder", "coverId"]),
         operand: ScalarInput::Value(Value::Int64(5)),
     };
     let (model, plan) = documents_read(
@@ -304,10 +304,10 @@ fn a_join_s_owner_results_are_read_in_the_branch_that_reads_the_join_alone() {
             &["docs.Invoice"],
             Predicate::Quantified {
                 quantifier: Quantifier::Any,
-                path: Path::through(["binder", "labels"]),
+                path: FieldPath::through(["binder", "labels"]),
                 condition: Some(Box::new(Predicate::Compare {
                     operator: Comparison::Eq,
-                    subject: Path::element(),
+                    subject: FieldPath::element(),
                     operand: ScalarInput::Value(Value::String("tax".to_owned())),
                 })),
             },
@@ -356,7 +356,7 @@ fn a_narrowed_target_in_tables_of_their_own_is_answered_by_each_branch_of_its_su
     assert_eq!(
         condition(Predicate::Compare {
             operator: Comparison::GreaterThan,
-            subject: Path::field("currency"),
+            subject: FieldPath::field("currency"),
             operand: ScalarInput::Value(Value::String("EUR".to_owned())),
         }),
         (
@@ -374,7 +374,7 @@ fn a_narrowed_target_in_tables_of_their_own_is_answered_by_each_branch_of_its_su
 #[test]
 fn a_capped_union_bounds_each_branch_by_the_rows_its_window_reaches() {
     let title = SortKey {
-        attribute: Path::field("title"),
+        attribute: FieldPath::field("title"),
         direction: Some(SortDirection::Descending),
         nulls: Some(NullPlacement::NullsFirst),
     };
@@ -691,7 +691,7 @@ fn vessels_read(query: ObjectQuery) -> (DomainModel, ReadPlan) {
 
 fn by_name() -> SortKey {
     SortKey {
-        attribute: Path::field("name"),
+        attribute: FieldPath::field("name"),
         direction: Some(SortDirection::Ascending),
         nulls: Some(NullPlacement::NullsLast),
     }
@@ -739,7 +739,7 @@ fn int(value: i64) -> Bind {
 fn an_uncapped_locking_union_locks_each_branch_inside_an_enclosure_of_its_own() {
     let (model, below) = vessels_read(ObjectQuery::filtered(Predicate::Compare {
         operator: Comparison::LessThan,
-        subject: Path::field("id"),
+        subject: FieldPath::field("id"),
         operand: ScalarInput::Value(Value::Int64(3)),
     }));
     let enclosed = format!(
@@ -943,7 +943,7 @@ fn a_locking_include_over_tables_of_their_own_locks_each_branch_of_its_union() {
             includes: vec![IncludePath {
                 applies_to: None,
                 segments: vec![IncludeSegment {
-                    relationship: Path::field("vessels"),
+                    relationship: FieldPath::field("vessels"),
                     narrow_to: None,
                 }],
             }],
@@ -954,7 +954,7 @@ fn a_locking_include_over_tables_of_their_own_locks_each_branch_of_its_union() {
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],

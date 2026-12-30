@@ -14,12 +14,12 @@ use common::{
 use parallax_core::{
     AccessMode, CleanupCode, CleanupOccasion, ConnectionAcquisitionReason, ConnectionSource,
     DatabasePort, FallbackReason, IsolationLevel, Password, PortConnection, ReadPolicy, Route,
-    RouteSelection, RoutedConnection, TransactionEnd, TxnMode, TxnOpening,
+    RouteSelection, RoutedConnection, TransactionEnd, TransactionMode, TransactionOpening,
 };
 use parallax_fixture_db::{DEFAULT_ROLE, REFUSED_ROLE, TENANT_ROLE, TcpRelay, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresEndpoint, PostgresRole};
 
-const READING: TxnMode = TxnMode {
+const READING: TransactionMode = TransactionMode {
     access: AccessMode::ReadOnly,
     isolation: IsolationLevel::RepeatableRead,
 };
@@ -453,7 +453,7 @@ async fn a_checkout_is_told_on_each_route_before_the_transaction_begins_there() 
     let checked_out = || {
         checkouts.fetch_add(1, Ordering::SeqCst);
     };
-    let opening = TxnOpening {
+    let opening = TransactionOpening {
         mode: READING,
         checked_out: &checked_out,
     };

@@ -11,8 +11,8 @@ use crate::value::NeutralType;
 pub enum PortError {
     Configuration(ConfigurationError),
     Authorization(AuthorizationError),
-    Startup(StartupError),
-    Acquisition(AcquisitionError),
+    Startup(DatabaseStartupError),
+    Acquisition(ConnectionAcquisitionError),
     Database(DatabaseError),
     Cell(CellError),
 }
@@ -135,12 +135,12 @@ impl ConnectionAcquisitionReason {
 
 /// An acquisition that produced no usable connection.
 #[derive(Debug, Clone)]
-pub struct AcquisitionError {
+pub struct ConnectionAcquisitionError {
     reason: ConnectionAcquisitionReason,
     cause: Option<Arc<dyn Error + Send + Sync>>,
 }
 
-impl AcquisitionError {
+impl ConnectionAcquisitionError {
     #[must_use]
     pub fn new(
         reason: ConnectionAcquisitionReason,
@@ -155,7 +155,7 @@ impl AcquisitionError {
     }
 }
 
-impl fmt::Display for AcquisitionError {
+impl fmt::Display for ConnectionAcquisitionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let reason = match self.reason {
             ConnectionAcquisitionReason::Timeout => "the acquisition budget was spent",
@@ -177,7 +177,7 @@ impl fmt::Display for AcquisitionError {
     }
 }
 
-impl Error for AcquisitionError {
+impl Error for ConnectionAcquisitionError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         self.cause
             .as_deref()
@@ -196,9 +196,9 @@ pub struct RouteFailure {
     pub lost_unused: bool,
 }
 
-impl From<AcquisitionError> for RouteFailure {
+impl From<ConnectionAcquisitionError> for RouteFailure {
     /// The failure of an acquisition that took no connection.
-    fn from(error: AcquisitionError) -> Self {
+    fn from(error: ConnectionAcquisitionError) -> Self {
         Self {
             error: PortError::Acquisition(error),
             release: None,
@@ -209,7 +209,7 @@ impl From<AcquisitionError> for RouteFailure {
 
 /// The readiness phase that stopped an open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StartupPhase {
+pub enum DatabaseStartupPhase {
     /// Taking the connection readiness proves.
     Acquire,
     /// Reading a value back through it.
@@ -219,16 +219,16 @@ pub enum StartupPhase {
 /// A runtime that did not become ready: the route and the phase that stopped
 /// it, and what releasing the connection acquired there established.
 #[derive(Debug, Clone)]
-pub struct StartupError {
+pub struct DatabaseStartupError {
     route: Route,
-    phase: StartupPhase,
+    phase: DatabaseStartupPhase,
     cause: Box<PortError>,
     release: Option<ConnectionReleaseOutcome>,
 }
 
-impl StartupError {
+impl DatabaseStartupError {
     #[must_use]
-    pub fn new(route: Route, phase: StartupPhase, failure: RouteFailure) -> Self {
+    pub fn new(route: Route, phase: DatabaseStartupPhase, failure: RouteFailure) -> Self {
         Self {
             route,
             phase,
@@ -243,7 +243,7 @@ impl StartupError {
     }
 
     #[must_use]
-    pub fn phase(&self) -> StartupPhase {
+    pub fn phase(&self) -> DatabaseStartupPhase {
         self.phase
     }
 
@@ -258,11 +258,11 @@ impl StartupError {
     }
 }
 
-impl fmt::Display for StartupError {
+impl fmt::Display for DatabaseStartupError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let phase = match self.phase {
-            StartupPhase::Acquire => "acquiring a connection",
-            StartupPhase::Probe => "probing the connection",
+            DatabaseStartupPhase::Acquire => "acquiring a connection",
+            DatabaseStartupPhase::Probe => "probing the connection",
         };
         write!(
             formatter,
@@ -272,7 +272,7 @@ impl fmt::Display for StartupError {
     }
 }
 
-impl Error for StartupError {
+impl Error for DatabaseStartupError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&*self.cause)
     }

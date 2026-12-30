@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use parallax::InheritanceMetadata;
-use parallax_core::{NodeKind, ObjectQuery, Predicate, SortKey, SubtypeSelection};
+use parallax_core::{ObjectQuery, Predicate, PredicateNodeKind, SortKey, SubtypeSelection};
 use parallax_yaml_json::JsonValue;
 
 use crate::case::Case;
@@ -227,7 +227,11 @@ fn selected(selection: &SubtypeSelection, met: &mut Met) {
 /// What the predicate `node`, an operand of a node of the kind `within`, meets.
 /// `and` and `or` each join their operands in one list, and an `or` within an
 /// `and` is grouped.
-fn predicate(node: &Predicate, within: Option<NodeKind>, met: &mut Met) -> Result<(), Unassembled> {
+fn predicate(
+    node: &Predicate,
+    within: Option<PredicateNodeKind>,
+    met: &mut Met,
+) -> Result<(), Unassembled> {
     let kind = node.kind();
     let mut operand = |operand: &Predicate| predicate(operand, Some(kind), met);
     match node {
@@ -256,14 +260,16 @@ fn predicate(node: &Predicate, within: Option<NodeKind>, met: &mut Met) -> Resul
             Ok(())
         }
         Predicate::Not(negated) => operand(negated),
-        Predicate::Group(grouped) if within == Some(NodeKind::And) => match **grouped {
+        Predicate::Group(grouped) if within == Some(PredicateNodeKind::And) => match **grouped {
             Predicate::Or(_) => operand(grouped),
             _ => Err(unknown("a group of anything but an or")),
         },
-        Predicate::And(operands) if within != Some(NodeKind::And) => {
+        Predicate::And(operands) if within != Some(PredicateNodeKind::And) => {
             operands.iter().try_for_each(operand)
         }
-        Predicate::Or(operands) if !matches!(within, Some(NodeKind::And | NodeKind::Or)) => {
+        Predicate::Or(operands)
+            if !matches!(within, Some(PredicateNodeKind::And | PredicateNodeKind::Or)) =>
+        {
             operands.iter().try_for_each(operand)
         }
         Predicate::Group(_) | Predicate::And(_) | Predicate::Or(_) => {

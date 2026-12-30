@@ -15,11 +15,12 @@ use std::time::Duration;
 
 use observed_reads::{TICKET, amend, answering, drained, held, orders, runtime, serving, transact};
 use parallax_core::{
-    AccessMode, AcquisitionError, BoxError, CleanupCode, Concurrency, ConnectionAcquisitionReason,
-    ConnectionReleaseDisposition, Error, ExecutionEvent, IsolationLevel, KeySequence,
-    LifecycleHandler, LifecycleProvider, OrderedWriteResult, PortError, ReadPlan, ReadPurpose,
-    ResourceReport, RetryPolicy, RootExecution, Runtime, StatementOutcome, StreamRead,
-    TransactionEnd, TransactionError, TransactionOptions, TxnAttempt, Value,
+    AccessMode, BoxError, CleanupCode, Concurrency, ConnectionAcquisitionError,
+    ConnectionAcquisitionReason, ConnectionReleaseDisposition, DatabaseRuntime, Error,
+    ExecutionEvent, IsolationLevel, KeySequence, LifecycleHandler, LifecycleProvider,
+    OrderedWriteResult, PortError, ReadPlan, ReadPurpose, ResourceReport, RetryPolicy,
+    RootExecution, StatementOutcome, StreamRead, TransactionAttempt, TransactionEnd,
+    TransactionError, TransactionOptions, Value,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
@@ -31,14 +32,14 @@ use scripted_port::{
 struct Observed {
     port: ScriptedPort,
     recorder: LifecycleRecorder,
-    runtime: Arc<Runtime<()>>,
+    runtime: Arc<DatabaseRuntime<()>>,
 }
 
 /// The work of one attempt of a transaction over `observed`.
 #[derive(Clone, Copy)]
-struct Txn<'a> {
+struct Transaction<'a> {
     observed: &'a Observed,
-    attempt: &'a TxnAttempt<()>,
+    attempt: &'a TransactionAttempt<()>,
 }
 
 impl Observed {
@@ -65,12 +66,12 @@ impl Observed {
         &self,
         access: AccessMode,
         options: &TransactionOptions,
-        body: impl AsyncFn(Txn<'_>) -> Result<(), E>,
+        body: impl AsyncFn(Transaction<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
         let body = &body;
         transact(&self.runtime, access, options, async |attempt| {
             let observed = self;
-            body(Txn { observed, attempt }).await
+            body(Transaction { observed, attempt }).await
         })
         .await
     }
@@ -79,7 +80,7 @@ impl Observed {
     async fn writing<E: TransactionError>(
         &self,
         retries: u32,
-        body: impl AsyncFn(Txn<'_>) -> Result<(), E>,
+        body: impl AsyncFn(Transaction<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
         self.transact(AccessMode::ReadWrite, &optimistic(retries), body)
             .await
@@ -112,7 +113,7 @@ fn optimistic(retries: u32) -> TransactionOptions {
         .with_concurrency_preference(Concurrency::Optimistic)
 }
 
-impl<'a> Txn<'a> {
+impl<'a> Transaction<'a> {
     /// The stream of every order in pages of one, and its first page's plan.
     fn stream(self) -> Result<(StreamRead<'a, ()>, ReadPlan), Error> {
         let runtime = &self.observed.runtime;
@@ -201,23 +202,20 @@ fn a_read_only_transaction_reports_no_concurrency_preference() {
 fn together(access: AccessMode, observed: [&Observed; 2]) -> [Result<(), Error>; 2] {
     let (conflicts, reads) = (Cell::new(true), Cell::new(0));
     let options = optimistic(1);
-    let reading = async |txn: Txn<'_>| {
-        assert_eq!(
-            txn.attempt.edition(),
-            txn.observed.runtime.adopt().edition()
-        );
-        let read = txn.read().await;
+    let reading = async |tx: Transaction<'_>| {
+        assert_eq!(tx.attempt.edition(), tx.observed.runtime.adopt().edition());
+        let read = tx.read().await;
         reads.set(reads.get() + 1);
         while reads.get() < 2 {
             yielded().await;
         }
         read
     };
-    let first = observed[0].transact(access, &options, async |txn| {
+    let first = observed[0].transact(access, &options, async |tx| {
         if conflicts.replace(false) {
             return Ok(());
         }
-        reading(txn).await
+        reading(tx).await
     });
     let second = observed[1].transact(access, &options, reading);
     let (first, second) = run(both(first, second));
@@ -346,11 +344,11 @@ fn each_flush_precedes_what_waits_on_it_and_holds_the_calls_it_makes() {
             StatementOutcome::Affected(1),
         ])),
     ]);
-    run(observed.writing(0, async |txn| {
-        txn.amend(1, "owner").await?;
-        txn.read().await?;
-        txn.amend(2, "owner").await?;
-        txn.amend(3, "note").await
+    run(observed.writing(0, async |tx| {
+        tx.amend(1, "owner").await?;
+        tx.read().await?;
+        tx.amend(2, "owner").await?;
+        tx.amend(3, "note").await
     }))
     .unwrap();
     assert_eq!(
@@ -446,8 +444,8 @@ fn a_failed_read_ends_its_attempt_in_the_callback_whatever_the_closure_returns()
     for (code, eligible) in [("40P01", true), ("22012", false)] {
         for returns_it in [true, false] {
             let observed = Observed::answering([Answer::Proceed, Answer::Proceed, sqlstate(code)]);
-            run(observed.writing(0, async |txn| {
-                let failed = txn.read().await;
+            run(observed.writing(0, async |tx| {
+                let failed = tx.read().await;
                 if returns_it { failed } else { Ok(()) }
             }))
             .unwrap_err();
@@ -503,7 +501,7 @@ impl TransactionError for AppError {
 fn an_attempt_blames_a_failure_its_caller_propagates_and_not_one_its_caller_replaces() {
     let failing = || Observed::answering([Answer::Proceed, Answer::Proceed, sqlstate("40P01")]);
     let wrapping = failing();
-    run(wrapping.writing(0, async |txn| Ok::<_, AppError>(txn.read().await?))).unwrap_err();
+    run(wrapping.writing(0, async |tx| Ok::<_, AppError>(tx.read().await?))).unwrap_err();
     let wrapped = last(&wrapping, "transactionAttemptFinished");
     assert_eq!(
         wrapped.to_string(),
@@ -512,8 +510,8 @@ fn an_attempt_blames_a_failure_its_caller_propagates_and_not_one_its_caller_repl
     assert_eq!(wrapped.flag(EventField::RetryEligible), Some(true));
 
     let refusing = failing();
-    run(refusing.writing(0, async |txn| {
-        txn.read().await.unwrap_err();
+    run(refusing.writing(0, async |tx| {
+        tx.read().await.unwrap_err();
         Err(AppError::Refused)
     }))
     .unwrap_err();
@@ -537,7 +535,8 @@ fn an_attempt_blames_a_failure_its_caller_propagates_and_not_one_its_caller_repl
 
 #[test]
 fn an_attempt_that_cannot_begin_is_caused_by_its_acquisition_and_has_no_verdict() {
-    let unavailable = AcquisitionError::new(ConnectionAcquisitionReason::Unavailable, None);
+    let unavailable =
+        ConnectionAcquisitionError::new(ConnectionAcquisitionReason::Unavailable, None);
     let cases = [
         (
             vec![Answer::Unacquired(
@@ -585,7 +584,7 @@ fn a_failed_rollback_is_told_beside_what_the_attempt_rolled_back_for() {
         sqlstate("40P01"),
         sqlstate("08006"),
     ]);
-    let failure = run(observed.writing(3, async |txn| txn.read().await)).unwrap_err();
+    let failure = run(observed.writing(3, async |tx| tx.read().await)).unwrap_err();
     let native_code = |error: &Error| {
         let database = error.as_database_error().unwrap();
         database.native_code().map(str::to_owned)
@@ -611,7 +610,7 @@ fn a_failed_rollback_is_told_beside_what_the_attempt_rolled_back_for() {
 #[test]
 fn a_transaction_dropped_in_an_operation_finishes_it_first_and_blames_it() {
     let observed = Observed::answering([Answer::Proceed, Answer::Proceed, Answer::Never]);
-    dropped_after(1, observed.writing(3, async |txn| txn.read().await));
+    dropped_after(1, observed.writing(3, async |tx| tx.read().await));
     assert_eq!(
         observed.transcript_after(&BEGUN),
         [
@@ -671,8 +670,8 @@ fn a_transaction_dropped_between_operations_is_abandoned_in_its_callback() {
 #[test]
 fn an_operation_a_closure_drops_ends_its_attempt_with_the_failure_the_caller_sees() {
     let observed = Observed::answering([Answer::Proceed, Answer::Proceed, Answer::Never]);
-    let failure = run(observed.writing(3, async |txn| {
-        dropped_after(1, txn.read());
+    let failure = run(observed.writing(3, async |tx| {
+        dropped_after(1, tx.read());
         Ok::<_, Error>(())
     }))
     .unwrap_err();
@@ -697,11 +696,11 @@ fn an_operation_dropped_after_a_conflict_leaves_the_conflict_to_decide_the_repla
         sqlstate("40001"),
     ]);
     let conflicts = Cell::new(true);
-    run(observed.writing(1, async |txn| {
+    run(observed.writing(1, async |tx| {
         if conflicts.replace(false) {
-            let mut open = pin!(txn.read());
+            let mut open = pin!(tx.read());
             assert!(poll_fn(|cx| Poll::Ready(open.as_mut().poll(cx).is_pending())).await);
-            txn.read().await.unwrap_err();
+            tx.read().await.unwrap_err();
         }
         Ok::<_, Error>(())
     }))
@@ -734,9 +733,9 @@ fn a_transaction_dropped_in_its_last_flush_leaves_its_ordered_calls_unconfirmed(
     let observed = Observed::over(port.with_ordered_writes());
     dropped_after(
         1,
-        observed.writing(3, async |txn| {
-            txn.amend(1, "owner").await?;
-            txn.amend(2, "note").await
+        observed.writing(3, async |tx| {
+            tx.amend(1, "owner").await?;
+            tx.amend(2, "note").await
         }),
     );
     assert_eq!(
@@ -811,7 +810,7 @@ fn a_transaction_dropped_as_it_rolls_back_reports_what_it_rolled_back_for() {
         sqlstate("40P01"),
         Answer::Never,
     ]);
-    dropped_after(2, observed.writing(3, async |txn| txn.read().await));
+    dropped_after(2, observed.writing(3, async |tx| tx.read().await));
     let attempt = last(&observed, "transactionAttemptFinished");
     assert_eq!(
         attempt.to_string(),
@@ -849,9 +848,9 @@ fn a_transaction_dropped_as_it_backs_off_is_abandoned_with_no_attempt_to_blame()
 /// flush, whose statements `answer` answers.
 fn flushed(amended: &[(i64, &'static str)], answer: Answer) -> (Vec<String>, Observed) {
     let observed = Observed::answering([Answer::Proceed, Answer::Proceed, answer]);
-    let ended = run(observed.writing(0, async |txn| {
+    let ended = run(observed.writing(0, async |tx| {
         for (id, field) in amended {
-            txn.amend(*id, field).await?;
+            tx.amend(*id, field).await?;
         }
         Ok::<_, Error>(())
     }));
@@ -1031,9 +1030,9 @@ fn only_a_spent_reservation_is_read_and_on_a_connection_of_its_own() {
         Answer::Proceed,
         reserved(1),
     ]);
-    run(observed.writing(0, async |txn| {
+    run(observed.writing(0, async |tx| {
         for key in 1..=KeySequence::DEFAULT_BATCH_SIZE {
-            assert_eq!(txn.next_ticket().await?, Value::Int64(key));
+            assert_eq!(tx.next_ticket().await?, Value::Int64(key));
         }
         Ok::<_, Error>(())
     }))
@@ -1069,8 +1068,8 @@ fn a_reservation_reports_the_database_s_failure_and_its_caller_an_exhausted_sequ
         Answer::Proceed,
         sqlstate("2200H"),
     ]);
-    run(observed.writing(0, async |txn| {
-        let refused = txn.next_ticket().await.unwrap_err();
+    run(observed.writing(0, async |tx| {
+        let refused = tx.next_ticket().await.unwrap_err();
         assert_eq!(refused.code(), "key-sequence-exhausted");
         Ok::<_, Error>(())
     }))
@@ -1091,8 +1090,8 @@ fn a_reservation_reports_the_database_s_failure_and_its_caller_an_exhausted_sequ
 #[test]
 fn a_reservation_with_no_connection_is_blamed_on_its_acquisition() {
     let observed = Observed::answering([Answer::Proceed, Answer::Proceed, sqlstate("08006")]);
-    run(observed.writing(0, async |txn| {
-        txn.next_ticket().await.unwrap_err();
+    run(observed.writing(0, async |tx| {
+        tx.next_ticket().await.unwrap_err();
         Ok::<_, Error>(())
     }))
     .unwrap();
@@ -1123,8 +1122,8 @@ fn a_write_that_locks_its_row_reads_it_apart_from_any_flush() {
     ]);
     let locking = optimistic(0).with_concurrency_preference(Concurrency::Locking);
     run(
-        observed.transact(AccessMode::ReadWrite, &locking, async |txn| {
-            txn.amend(1, "owner").await
+        observed.transact(AccessMode::ReadWrite, &locking, async |tx| {
+            tx.amend(1, "owner").await
         }),
     )
     .unwrap();
@@ -1182,9 +1181,9 @@ fn a_panic_at_any_event_gives_the_connection_back_and_ends_delivery() {
             one_order(),
         ]
     };
-    let work = async |txn: Txn<'_>| {
-        txn.amend(1, "owner").await?;
-        txn.read().await
+    let work = async |tx: Transaction<'_>| {
+        tx.amend(1, "owner").await?;
+        tx.read().await
     };
     let whole = Observed::answering(script());
     run(whole.writing(0, work)).unwrap();
@@ -1263,14 +1262,14 @@ fn a_reservation_s_release_under_way_as_the_last_handler_fails_is_waited_on_no_l
             port,
             recorder,
         };
-        run_woken(observed.writing(0, async |txn| {
+        run_woken(observed.writing(0, async |tx| {
             let reading = async {
-                while !txn.observed.port.has_running_release() {
+                while !tx.observed.port.has_running_release() {
                     yielded().await;
                 }
-                txn.read().await
+                tx.read().await
             };
-            let (key, read) = both(txn.next_ticket(), reading).await;
+            let (key, read) = both(tx.next_ticket(), reading).await;
             assert_eq!(key?, Value::Int64(1));
             read
         }))
@@ -1289,11 +1288,11 @@ fn a_reservation_s_release_under_way_as_the_last_handler_fails_is_waited_on_no_l
 /// with.
 fn failed_stream(amending: bool, answer: Answer) -> (Vec<String>, Error) {
     let observed = Observed::answering([Answer::Proceed, Answer::Proceed, answer]);
-    let failure = run(observed.writing(0, async |txn| {
+    let failure = run(observed.writing(0, async |tx| {
         if amending {
-            txn.amend(1, "owner").await?;
+            tx.amend(1, "owner").await?;
         }
-        let (stream, first) = txn.stream()?;
+        let (stream, first) = tx.stream()?;
         drained(stream, first).await
     }))
     .unwrap_err();
@@ -1337,11 +1336,11 @@ fn a_transaction_is_blamed_on_the_stream_whose_page_failed_or_on_the_flush_befor
 #[test]
 fn a_page_a_closure_drops_fails_alone_and_the_attempt_opens_no_other_stream() {
     let observed = Observed::answering([Answer::Proceed, Answer::Proceed, Answer::Never]);
-    let failure = run(observed.writing(0, async |txn| {
-        let (stream, first) = txn.stream()?;
+    let failure = run(observed.writing(0, async |tx| {
+        let (stream, first) = tx.stream()?;
         dropped_after(1, stream.page(&first));
         drop(stream);
-        txn.stream().map(drop)
+        tx.stream().map(drop)
     }))
     .unwrap_err();
     assert_eq!(failure.code(), "attempt-rollback-only");

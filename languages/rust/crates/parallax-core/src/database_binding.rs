@@ -28,9 +28,9 @@ pub use document::BindingDocument;
 /// A location's qualifier: the components that place a table or a sequence,
 /// in the backend's order, each a raw identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Location(Vec<String>);
+pub struct DatabaseLocation(Vec<String>);
 
-impl Location {
+impl DatabaseLocation {
     #[must_use]
     pub fn new(components: Vec<String>) -> Self {
         Self(components)
@@ -40,13 +40,13 @@ impl Location {
 /// One mapping owner's override: a location, a table name, or both.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableOverride {
-    location: Option<Location>,
+    location: Option<DatabaseLocation>,
     table: Option<String>,
 }
 
 impl TableOverride {
     #[must_use]
-    pub fn new(location: Option<Location>, table: Option<String>) -> Self {
+    pub fn new(location: Option<DatabaseLocation>, table: Option<String>) -> Self {
         Self { location, table }
     }
 }
@@ -54,13 +54,13 @@ impl TableOverride {
 /// One logical allocator's override: a location, a sequence name, or both.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SequenceOverride {
-    location: Option<Location>,
+    location: Option<DatabaseLocation>,
     sequence: Option<String>,
 }
 
 impl SequenceOverride {
     #[must_use]
-    pub fn new(location: Option<Location>, sequence: Option<String>) -> Self {
+    pub fn new(location: Option<DatabaseLocation>, sequence: Option<String>) -> Self {
         Self { location, sequence }
     }
 }
@@ -72,8 +72,8 @@ pub struct DatabaseBinding {
     backend: &'static Dialect,
     /// The name of the location's one component in the binding document.
     component: &'static str,
-    default: Option<Location>,
-    namespaces: BTreeMap<String, Location>,
+    default: Option<DatabaseLocation>,
+    namespaces: BTreeMap<String, DatabaseLocation>,
     entities: BTreeMap<EntityIdentity, TableOverride>,
     sequences: BTreeMap<String, SequenceOverride>,
     /// Whether the definition rules are known to hold: a document's walk
@@ -88,8 +88,8 @@ impl DatabaseBinding {
     pub fn new(
         backend: &'static Dialect,
         component: &'static str,
-        default: Option<Location>,
-        namespaces: impl IntoIterator<Item = (String, Location)>,
+        default: Option<DatabaseLocation>,
+        namespaces: impl IntoIterator<Item = (String, DatabaseLocation)>,
         entities: impl IntoIterator<Item = (EntityIdentity, TableOverride)>,
         sequences: impl IntoIterator<Item = (String, SequenceOverride)>,
     ) -> Self {
@@ -106,7 +106,7 @@ impl DatabaseBinding {
 
     /// This binding with `location` as its default.
     #[must_use]
-    pub fn with_default(self, location: Location) -> Self {
+    pub fn with_default(self, location: DatabaseLocation) -> Self {
         Self {
             default: Some(location),
             defined: false,
@@ -117,7 +117,7 @@ impl DatabaseBinding {
     /// This binding placing the exact Entity Namespace `namespace` at
     /// `location`, in place of any earlier location for it.
     #[must_use]
-    pub fn with_namespace(mut self, namespace: String, location: Location) -> Self {
+    pub fn with_namespace(mut self, namespace: String, location: DatabaseLocation) -> Self {
         self.namespaces.insert(namespace, location);
         Self {
             defined: false,
@@ -550,7 +550,7 @@ fn refused(phase: BindingPhase, mut issues: Vec<BindingIssue>) -> Result<(), Bin
 
 impl DatabaseBinding {
     /// Every place a location of this binding is written, with its path.
-    fn locations(&self) -> impl Iterator<Item = (Vec<String>, &Location)> {
+    fn locations(&self) -> impl Iterator<Item = (Vec<String>, &DatabaseLocation)> {
         let component = self.component;
         let default = self
             .default
@@ -864,11 +864,11 @@ fn sequence_issues<'m>(
 
 /// Where an entry or a section of the binding supplies a location, and the
 /// path of that position.
-type Supplied<'b> = Option<(&'b Location, Vec<String>)>;
+type Supplied<'b> = Option<(&'b DatabaseLocation, Vec<String>)>;
 
 /// The location a section supplies at `section_path`.
 fn supplied<'b>(
-    location: Option<&'b Location>,
+    location: Option<&'b DatabaseLocation>,
     section_path: Vec<String>,
     component: &str,
 ) -> Supplied<'b> {

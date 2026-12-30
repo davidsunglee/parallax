@@ -4,9 +4,10 @@ use std::future::{self, Future};
 use parallax_core::{
     AccessMode, CellError, CleanupCode, Concurrency, ConfigurationError,
     ConnectionAcquisitionReason, ConnectionReleaseDisposition, ConnectionReleaseOutcome,
-    CredentialSource, Credentials, DatabaseAuthorization, DatabaseErrorKind, DriverManaged,
-    FallbackReason, IsolationLevel, NeutralType, Password, PendingRelease, PoolObservation,
-    PortError, ReadPolicy, ResourceReportSink, Route, RouteFailure, StartupError, StartupPhase,
+    CredentialSource, Credentials, DatabaseAuthorization, DatabaseErrorKind, DatabaseStartupError,
+    DatabaseStartupPhase, DriverManaged, FallbackReason, IsolationLevel, NeutralType, Password,
+    PendingConnectionRelease, PoolObservation, PortError, ReadPolicy, ResourceReportSink, Route,
+    RouteFailure,
 };
 
 struct Vault;
@@ -126,8 +127,8 @@ fn each_vocabulary_is_spelled_as_core_spells_it() {
 #[test]
 fn a_release_reports_nothing_until_it_is_awaited() {
     let sink = ResourceReportSink::new(|_| {});
-    let release = PendingRelease::settled(ConnectionReleaseOutcome::returned(), &sink);
-    let (settlement, _) = PendingRelease::running(&sink);
+    let release = PendingConnectionRelease::settled(ConnectionReleaseOutcome::returned(), &sink);
+    let (settlement, _) = PendingConnectionRelease::running(&sink);
     assert_eq!(
         [
             format!("{release:?}"),
@@ -136,8 +137,8 @@ fn a_release_reports_nothing_until_it_is_awaited() {
             format!("{:?}", ResourceReportSink::inert()),
         ],
         [
-            "PendingRelease(..)",
-            "ReleaseSettlement(..)",
+            "PendingConnectionRelease(..)",
+            "ConnectionReleaseSettlement(..)",
             "ResourceReportSink::Live",
             "ResourceReportSink::Inert",
         ]
@@ -147,9 +148,9 @@ fn a_release_reports_nothing_until_it_is_awaited() {
 #[test]
 fn a_failed_probe_names_its_route_phase_cause_and_release() {
     let cause = PortError::Cell(CellError::new(0, NeutralType::Int64, "a different value"));
-    let startup = StartupError::new(
+    let startup = DatabaseStartupError::new(
         Route::Reader,
-        StartupPhase::Probe,
+        DatabaseStartupPhase::Probe,
         RouteFailure {
             error: cause,
             release: Some(ConnectionReleaseOutcome::invalidated(
@@ -169,7 +170,7 @@ fn a_failed_probe_names_its_route_phase_cause_and_release() {
         ),
         (
             Route::Reader,
-            StartupPhase::Probe,
+            DatabaseStartupPhase::Probe,
             Some(ConnectionReleaseDisposition::Invalidated),
             "the database's reader did not become ready while probing the connection".to_owned(),
             Some("column 0 cannot be read as Int64: a different value".to_owned()),

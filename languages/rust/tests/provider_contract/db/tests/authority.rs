@@ -12,7 +12,7 @@ use common::{
 use parallax_core::{
     AccessMode, CleanupCode, ConnectionAcquisitionReason, ConnectionReleaseDisposition,
     ConnectionSource, DatabaseAuthorization, DatabasePort, EndedTransaction, IsolationLevel,
-    NeutralType, PortConnection, PortError, TransactionEnd, TxnMode, Value,
+    NeutralType, PortConnection, PortError, TransactionEnd, TransactionMode, Value,
 };
 use parallax_fixture_db::{
     APPLICATION_LOGIN, DEFAULT_ROLE, QUOTED_ROLE, REFUSED_ROLE, TENANT_ROLE, TestDatabase,
@@ -20,7 +20,7 @@ use parallax_fixture_db::{
 use parallax_postgres::PostgresRole;
 use tokio::time::timeout;
 
-const WRITABLE: TxnMode = TxnMode {
+const WRITABLE: TransactionMode = TransactionMode {
     access: AccessMode::ReadWrite,
     isolation: IsolationLevel::ReadCommitted,
 };
@@ -374,7 +374,7 @@ fn a_reset_answered_after_the_budget_is_spent_disposes_of_the_session() {
 /// proved to be another session, under the login's role, and free exactly once.
 async fn unanswered_setup(
     text: &'static str,
-    transaction: Option<TxnMode>,
+    transaction: Option<TransactionMode>,
 ) -> Option<ConnectionAcquisitionReason> {
     let database = database().await;
     let relay = database.relay().await;

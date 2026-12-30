@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionError, AcquisitionFuture, ConnectionAcquisitionReason, ConnectionSource,
-    DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect,
-    PoolMetricsSource, PortConnection, PortError, PortFuture, ReadPolicy, ResourceReportSink,
-    RouteFailure, TaskId, TxnOpening, acquire_routed,
+    ConnectionAcquisitionError, ConnectionAcquisitionFuture, ConnectionAcquisitionReason,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
+    Dialect, PoolMetricsSource, PortConnection, PortError, PortFuture, ReadPolicy,
+    ResourceReportSink, RouteFailure, TaskId, TransactionOpening, acquire_routed,
 };
 
 use super::options::Options;
@@ -22,7 +22,7 @@ struct Unreachable;
 
 impl Unreachable {
     fn unavailable() -> PortError {
-        PortError::Acquisition(AcquisitionError::new(
+        PortError::Acquisition(ConnectionAcquisitionError::new(
             ConnectionAcquisitionReason::Unavailable,
             None,
         ))
@@ -90,8 +90,8 @@ impl ConnectionSource for Unreachable {
     fn acquire<'a>(
         &'a self,
         policy: ReadPolicy,
-        _: Option<TxnOpening<'a>>,
-    ) -> AcquisitionFuture<'a> {
+        _: Option<TransactionOpening<'a>>,
+    ) -> ConnectionAcquisitionFuture<'a> {
         Box::pin(async move {
             let nowhere = ResourceReportSink::inert();
             acquire_routed(policy, Duration::MAX, &nowhere, |_| async {

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::{
     AccessMode, ConnectionAcquisitionReason, ConnectionReleaseDisposition,
-    ConnectionReleaseOutcome, IsolationLevel, PendingRelease, PortConnection, PortError,
+    ConnectionReleaseOutcome, IsolationLevel, PendingConnectionRelease, PortConnection, PortError,
     ResourceReportSink, RouteFailure,
 };
 use crate::error::{Error, ErrorKind};
@@ -210,18 +210,18 @@ pub struct RoutedConnection {
 /// failed there. Its release is that of the last connection it had taken,
 /// which the reader gave where the writer it moved to gave none.
 #[derive(Debug, Clone)]
-pub struct FailedAcquisition {
+pub struct RoutedConnectionFailure {
     pub selection: RouteSelection,
     pub failure: RouteFailure,
 }
 
-impl fmt::Display for FailedAcquisition {
+impl fmt::Display for RoutedConnectionFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "on {}, {}", self.selection, self.failure.error)
     }
 }
 
-impl std::error::Error for FailedAcquisition {
+impl std::error::Error for RoutedConnectionFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.failure.error.source()
     }
@@ -276,7 +276,7 @@ pub async fn acquire_routed<F>(
     budget: Duration,
     sink: &ResourceReportSink,
     serve: impl Fn(RouteStep) -> F,
-) -> Result<RoutedConnection, FailedAcquisition>
+) -> Result<RoutedConnection, RoutedConnectionFailure>
 where
     F: Future<Output = Result<Box<dyn PortConnection>, RouteFailure>>,
 {
@@ -304,7 +304,7 @@ where
         Err(failure) => failure,
     };
     let Some(reason) = fallback_reason(&failure).filter(|_| may_fall_back) else {
-        return Err(FailedAcquisition { selection, failure });
+        return Err(RoutedConnectionFailure { selection, failure });
     };
     let selection = RouteSelection {
         route: Route::Writer,
@@ -318,7 +318,7 @@ where
     // Dropped unawaited, by a cancellation too, it reports itself.
     let left = failure
         .release
-        .map(|release| PendingRelease::settled(release, sink));
+        .map(|release| PendingConnectionRelease::settled(release, sink));
     let last = match serve(step).await {
         Ok(connection) => {
             return Ok(RoutedConnection {
@@ -332,7 +332,7 @@ where
         (None, Some(left)) => Some(left.await),
         (release, _) => release,
     };
-    Err(FailedAcquisition {
+    Err(RoutedConnectionFailure {
         selection,
         failure: RouteFailure { release, ..last },
     })

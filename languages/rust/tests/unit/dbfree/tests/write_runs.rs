@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use parallax_core::{
     AccessMode, Assignments, AuthoredPayload, Bind, Concurrency, DatabaseBinding, DatabaseError,
-    Dialect, EntityRow, Error, ErrorKind, Location, ModelSelection, NeutralType, ObjectQuery,
-    OrderedWriteResult, Origin, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route,
-    Runtime, ServingModel, Source, StatedKey, StatedRevision, Statement, StatementOutcome,
-    TransactionEnd, TransactionOptions, TxnAttempt, Value, Version, WireInputs, WriteEvidence,
-    WriteIntent,
+    DatabaseLocation, DatabaseRuntime, Dialect, EntityRow, Error, ErrorKind, ModelSelection,
+    NeutralType, ObjectOrigin, ObjectQuery, OrderedWriteResult, Predicate, ReadPlan, ReadPolicy,
+    ReadPurpose, RetryPolicy, Route, ServingModel, StatedKey, StatedRevision, Statement,
+    StatementOutcome, TransactionAttempt, TransactionEnd, TransactionOptions, Value, Version,
+    WireInputs, WriteEvidence, WriteIntent, WriteSource,
 };
 use scripted_port::{
     ACCOUNT, Answer, Bare, PortCall, ScriptedPort, ScriptedRows, WALLET, database_failure, model,
@@ -35,7 +35,7 @@ fn flushing(port: &ScriptedPort, writes: &[Write]) -> Result<(), Error> {
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],
@@ -43,7 +43,7 @@ fn flushing(port: &ScriptedPort, writes: &[Write]) -> Result<(), Error> {
     let selection =
         ModelSelection::prepare(model(&["owner", "note", "code"]), &binding, "scripted", ())
             .unwrap();
-    let opening = Runtime::open(
+    let opening = DatabaseRuntime::open(
         port,
         Arc::new(ServingModel::new(selection)),
         8,
@@ -54,27 +54,29 @@ fn flushing(port: &ScriptedPort, writes: &[Write]) -> Result<(), Error> {
     let options = TransactionOptions::default()
         .with_retry_policy(RetryPolicy::new(0))
         .with_concurrency_preference(Concurrency::Optimistic);
-    run(runtime.using_database_login().run_txn::<Bare, _, _>(
-        AccessMode::ReadWrite,
-        ReadPolicy::WriterOnly,
-        &options,
-        async |attempt| {
-            let reads = |write: &Write| matches!(write, Write::DeleteWallet(_));
-            let wallets = if writes.iter().any(reads) {
-                Some(read_wallets(attempt).await)
-            } else {
-                None
-            };
-            for write in writes {
-                buffer(attempt, *write, wallets).await.unwrap();
-            }
-            Ok(())
-        },
-    ))
+    run(runtime
+        .using_database_login()
+        .run_transaction::<Bare, _, _>(
+            AccessMode::ReadWrite,
+            ReadPolicy::WriterOnly,
+            &options,
+            async |attempt| {
+                let reads = |write: &Write| matches!(write, Write::DeleteWallet(_));
+                let wallets = if writes.iter().any(reads) {
+                    Some(read_wallets(attempt).await)
+                } else {
+                    None
+                };
+                for write in writes {
+                    buffer(attempt, *write, wallets).await.unwrap();
+                }
+                Ok(())
+            },
+        ))
 }
 
 /// The origin of the wallets `attempt` reads.
-async fn read_wallets(attempt: &TxnAttempt<()>) -> Origin {
+async fn read_wallets(attempt: &TransactionAttempt<()>) -> ObjectOrigin {
     let adopted = attempt.adopted_selection();
     let every = ObjectQuery::filtered(Predicate::Constant(true));
     let plan = ReadPlan::new(adopted.model().entity(&WALLET).unwrap(), every).unwrap();
@@ -84,7 +86,11 @@ async fn read_wallets(attempt: &TxnAttempt<()>) -> Origin {
         .unwrap()
 }
 
-async fn buffer(attempt: &TxnAttempt<()>, write: Write, read: Option<Origin>) -> Result<(), Error> {
+async fn buffer(
+    attempt: &TransactionAttempt<()>,
+    write: Write,
+    read: Option<ObjectOrigin>,
+) -> Result<(), Error> {
     let adopted = Arc::clone(attempt.adopted_selection());
     let [accounts, wallets] =
         [&ACCOUNT, &WALLET].map(|identity| adopted.model().entity(identity).unwrap());
@@ -109,13 +115,13 @@ async fn buffer(attempt: &TxnAttempt<()>, write: Write, read: Option<Origin>) ->
         }
         Write::InsertWallet(id) => {
             let row = WireInputs::default().set("id", Value::Int64(id));
-            let opening = attempt.open(wallets, (None, None), || AuthoredPayload::Wire(row))?;
-            attempt.insert(wallets, opening).await.map(drop)
+            let insertion = attempt.open(wallets, (None, None), || AuthoredPayload::Wire(row))?;
+            attempt.insert(wallets, insertion).await.map(drop)
         }
         Write::DeleteWallet(id) => {
             let key = wallets.key_fields().map(|field| (field, Value::Int64(id)));
             let row: EntityRow = key.collect();
-            let source = Source::new(attempt.root(), read.unwrap(), wallets, &row, None);
+            let source = WriteSource::new(attempt.root(), read.unwrap(), wallets, &row, None);
             let evidence = WriteEvidence::Source(source);
             attempt
                 .write(evidence, (None, None), WriteIntent::Delete)

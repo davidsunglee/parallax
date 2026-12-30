@@ -1,8 +1,8 @@
 //! Where one deployment places a model's tables and sequences in Postgres.
 
 use parallax_core::{
-    BindingDocument, BindingRefusal, DatabaseBinding, EntityIdentity, Location, SequenceOverride,
-    TableOverride,
+    BindingDocument, BindingRefusal, DatabaseBinding, DatabaseLocation, EntityIdentity,
+    SequenceOverride, TableOverride,
 };
 
 use crate::DIALECT;
@@ -115,8 +115,8 @@ impl PostgresBinding {
     }
 }
 
-fn location(schema: String) -> Location {
-    Location::new(vec![schema])
+fn location(schema: String) -> DatabaseLocation {
+    DatabaseLocation::new(vec![schema])
 }
 
 /// Reads a binding document whose `backend` is `postgres`.

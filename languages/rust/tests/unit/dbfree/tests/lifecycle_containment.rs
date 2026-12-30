@@ -17,11 +17,12 @@ use observed_reads::{
     ORDER, TICKET, answering, orders, page_of, read, read_orders, runtime, stream_orders,
 };
 use parallax_core::{
-    AccessMode, AuthoredPayload, BoxError, CleanupCode, CleanupOccasion, ContextSource, Error,
-    ErrorKind, ExecutionEvent, FailureDiagnostic, LifecycleHandler, LifecycleHandlerError,
-    LifecycleProvider, ReadPolicy, ReadPurpose, ResourceReport, RootExecution, Route, Runtime,
-    ScopedRuntime, StandaloneRead, StatedKey, StatedRevision, StreamRead, TransactionEnd,
-    TransactionOptions, TxnAttempt, Value, Version, WireInputs, WriteEvidence, WriteIntent,
+    AccessMode, AuthoredPayload, BoxError, CleanupCode, CleanupOccasion, ContextSource,
+    DatabaseRuntime, Error, ErrorKind, ExecutionEvent, FailureDiagnostic, LifecycleHandler,
+    LifecycleHandlerError, LifecycleProvider, ReadPolicy, ReadPurpose, ResourceReport,
+    RootExecution, Route, ScopedDatabaseRuntime, StandaloneRead, StatedKey, StatedRevision,
+    StreamRead, TransactionAttempt, TransactionEnd, TransactionOptions, Value, Version, WireInputs,
+    WriteEvidence, WriteIntent,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder};
 use scripted_port::{Answer, Bare, PortCall, SUSPECT, ScriptedPort, dropped_after, run, suspect};
@@ -274,7 +275,7 @@ impl LifecycleProvider for OpensNothing {
 #[test]
 fn a_failed_acquisition_s_release_goes_to_the_provider_where_no_handler_returned_from_it() {
     let refused = || {
-        let error = parallax_core::AcquisitionError::new(
+        let error = parallax_core::ConnectionAcquisitionError::new(
             parallax_core::ConnectionAcquisitionReason::Unavailable,
             None,
         );
@@ -456,7 +457,7 @@ fn a_publication_that_panics_finishes_its_read_as_abandoned() {
 }
 
 /// What reading the root `slot` holds comes to, inside a callback of it.
-fn read_inside(slot: &OnceLock<Arc<Runtime<()>>>) -> Result<(), Error> {
+fn read_inside(slot: &OnceLock<Arc<DatabaseRuntime<()>>>) -> Result<(), Error> {
     run(read_orders(slot.get().unwrap()))
 }
 
@@ -480,10 +481,10 @@ fn a_handler_reading_its_own_database_is_refused_and_quarantined_if_it_fails_wit
 
 /// What is begun on a root outside its callbacks and kept where one finds it.
 struct Begun {
-    runtime: Arc<Runtime<()>>,
+    runtime: Arc<DatabaseRuntime<()>>,
     read: StandaloneRead<()>,
     stream: StreamRead<'static, ()>,
-    attempt: Arc<TxnAttempt<()>>,
+    attempt: Arc<TransactionAttempt<()>>,
 }
 
 impl Begun {
@@ -498,7 +499,7 @@ impl Begun {
         let plan = orders(runtime, &[]);
         let model = attempt.adopted_selection().model();
         let tickets = model.entity(&TICKET).unwrap();
-        let opening = attempt
+        let insertion = attempt
             .open(tickets, (None, None), || {
                 AuthoredPayload::Wire(WireInputs::default())
             })
@@ -515,15 +516,19 @@ impl Begun {
                 .stream(plan.clone(), 1, ReadPurpose::Wire)
                 .map(drop)
                 .unwrap_err(),
-            run(runtime.using_database_login().run_txn::<Bare, _, _>(
-                AccessMode::ReadWrite,
-                ReadPolicy::WriterOnly,
-                &TransactionOptions::default(),
-                async |_| Ok::<_, Error>(()),
-            ))
+            run(runtime
+                .using_database_login()
+                .run_transaction::<Bare, _, _>(
+                    AccessMode::ReadWrite,
+                    ReadPolicy::WriterOnly,
+                    &TransactionOptions::default(),
+                    async |_| Ok::<_, Error>(()),
+                ))
             .unwrap_err(),
             run(attempt.read(&plan, ReadPurpose::Wire, |_, _| Ok(()))).unwrap_err(),
-            run(attempt.insert(tickets, opening)).map(drop).unwrap_err(),
+            run(attempt.insert(tickets, insertion))
+                .map(drop)
+                .unwrap_err(),
             run(attempt.next_key(tickets)).unwrap_err(),
             run(attempt.write(stated, (None, None), WriteIntent::Delete)).unwrap_err(),
             self.read
@@ -539,13 +544,13 @@ impl Begun {
 struct Shared;
 
 impl ContextSource<()> for Shared {
-    type Context = Arc<TxnAttempt<()>>;
+    type Context = Arc<TransactionAttempt<()>>;
 
-    fn context_for(attempt: TxnAttempt<()>) -> Self::Context {
+    fn context_for(attempt: TransactionAttempt<()>) -> Self::Context {
         Arc::new(attempt)
     }
 
-    fn attempt_of(context: Self::Context) -> TxnAttempt<()> {
+    fn attempt_of(context: Self::Context) -> TransactionAttempt<()> {
         Arc::into_inner(context).unwrap()
     }
 }
@@ -572,7 +577,7 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
     ]);
     let runtime = runtime(&port, vec![Box::new(reentering)]);
     let scope = runtime.using_database_login();
-    run(scope.run_txn::<Shared, _, _>(
+    run(scope.run_transaction::<Shared, _, _>(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
         &TransactionOptions::default(),
@@ -612,11 +617,11 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
 }
 
 /// A scope of `runtime`, on which the run of a transaction was dropped.
-fn scope_past_a_dropped_run(runtime: &Arc<Runtime<()>>) -> ScopedRuntime<()> {
+fn scope_past_a_dropped_run(runtime: &Arc<DatabaseRuntime<()>>) -> ScopedDatabaseRuntime<()> {
     let scope = runtime.using_database_login();
     dropped_after(
         1,
-        scope.run_txn::<Bare, _, _>(
+        scope.run_transaction::<Bare, _, _>(
             AccessMode::ReadWrite,
             ReadPolicy::WriterOnly,
             &TransactionOptions::default(),
@@ -628,7 +633,7 @@ fn scope_past_a_dropped_run(runtime: &Arc<Runtime<()>>) -> ScopedRuntime<()> {
 
 #[test]
 fn what_a_port_meets_as_it_closes_is_reported_once_the_last_holder_lets_go() {
-    type Holding = fn(&Arc<Runtime<()>>) -> Box<dyn Any>;
+    type Holding = fn(&Arc<DatabaseRuntime<()>>) -> Box<dyn Any>;
     let holders: [(&str, Holding); 2] = [
         ("the runtime", |runtime| Box::new(Arc::clone(runtime))),
         ("a scope", |runtime| {
@@ -672,7 +677,7 @@ fn a_provider_reading_its_own_database_as_it_opens_fails_with_that_as_its_cause(
 #[test]
 fn a_provider_told_of_a_release_may_not_read_the_database_it_observes() {
     struct Reentering(
-        Arc<OnceLock<Arc<Runtime<()>>>>,
+        Arc<OnceLock<Arc<DatabaseRuntime<()>>>>,
         Arc<Mutex<Vec<&'static str>>>,
     );
 
@@ -722,7 +727,7 @@ fn a_handler_may_read_another_database_whose_own_callbacks_still_refuse_the_firs
 
 #[test]
 fn an_operation_begun_in_a_handler_and_run_elsewhere_is_accepted() {
-    let slot = Arc::new(OnceLock::<Arc<Runtime<()>>>::new());
+    let slot = Arc::new(OnceLock::<Arc<DatabaseRuntime<()>>>::new());
     let inside = Arc::clone(&slot);
     let spawning = Scripted::acting_at(1, move || {
         let runtime = Arc::clone(inside.get().unwrap());

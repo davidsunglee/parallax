@@ -12,7 +12,7 @@ use crate::execution_lifecycle::event::{
 };
 use crate::port::{
     CleanupCode, CleanupOccasion, ConnectionAcquisitionReason, ConnectionReleaseOutcome,
-    PendingRelease, PortError, ReadPolicy, ResourceReportSink, RouteSelection,
+    PendingConnectionRelease, PortError, ReadPolicy, ResourceReportSink, RouteSelection,
 };
 
 /// What releasing a connection established. Where it is dropped before a
@@ -259,7 +259,10 @@ impl ConnectionHold {
 
     /// Ends the hold by giving the connection back as `release` does, which
     /// starts now. Only a release some handler is told of is waited on.
-    pub(crate) fn release(mut self, release: impl FnOnce() -> PendingRelease) -> ReleaseActivity {
+    pub(crate) fn release(
+        mut self,
+        release: impl FnOnce() -> PendingConnectionRelease,
+    ) -> ReleaseActivity {
         let observed = self.0.take().and_then(ObservedRelease::start);
         let pending = release();
         ReleaseActivity(observed.map(|observed| (observed, pending)))
@@ -282,7 +285,7 @@ fn not_awaited() -> ConnectionReleaseOutcome {
 /// the sink once no handler is left to be told of it. Dropping it first
 /// finishes it with the outcome already there, or as not awaited.
 #[must_use = "an observed release is awaited"]
-pub(crate) struct ReleaseActivity(Option<(ObservedRelease, PendingRelease)>);
+pub(crate) struct ReleaseActivity(Option<(ObservedRelease, PendingConnectionRelease)>);
 
 struct ObservedRelease {
     activity: ObservedActivity,

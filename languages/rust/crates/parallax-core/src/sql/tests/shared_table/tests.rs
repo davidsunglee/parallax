@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
-use crate::database_binding::{DatabaseBinding, Location, resolve};
+use crate::database_binding::{DatabaseBinding, DatabaseLocation, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
 use crate::inheritance::SubtypeSelection;
@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery};
 use crate::port::Bind;
-use crate::predicate::{Comparison, Path, Predicate, Quantifier};
+use crate::predicate::{Comparison, FieldPath, Predicate, Quantifier};
 use crate::read_planning::ReadPlan;
 use crate::sql::tests::{
     IN_STORE, ONLINE, PAYMENT, billing, narrowed, path, presence, quantified, rendered, selecting,
@@ -70,7 +70,7 @@ fn an_authored_narrowing_to_the_whole_family_guards_a_shared_table_and_caches_ap
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],
@@ -306,7 +306,7 @@ fn a_quantifier_over_a_shared_table_binds_each_narrowing_s_operand_before_its_ta
     };
     let bark = || Predicate::Compare {
         operator: Comparison::GreaterThan,
-        subject: Path::field("bark"),
+        subject: FieldPath::field("bark"),
         operand: ScalarInput::Value(Value::Int32(3)),
     };
     assert_eq!(
@@ -350,7 +350,7 @@ fn a_quantifier_over_a_shared_table_binds_each_narrowing_s_operand_before_its_ta
             Some(narrowed(
                 &["kennel.Dog"],
                 Predicate::Presence {
-                    path: Path::field("trainer"),
+                    path: FieldPath::field("trainer"),
                     condition: None,
                     negated: false,
                 }
@@ -385,7 +385,7 @@ fn included(applies_to: Option<&[&str]>, segment: Option<&[&str]>) -> ObjectQuer
         includes: vec![IncludePath {
             applies_to: applies_to.map(selecting),
             segments: vec![IncludeSegment {
-                relationship: Path::field("animals"),
+                relationship: FieldPath::field("animals"),
                 narrow_to: segment.map(selecting),
             }],
         }],
@@ -479,7 +479,7 @@ fn an_attribute_a_narrowing_does_not_cover_is_outside_its_scope_however_it_is_sp
         "subtype-attribute-outside-narrow-scope"
     );
     assert_eq!(
-        refusal(&model, &ANIMAL, cats_where(barks(Path::field("bark")))),
+        refusal(&model, &ANIMAL, cats_where(barks(FieldPath::field("bark")))),
         "subtype-attribute-outside-narrow-scope"
     );
     assert_eq!(
@@ -645,7 +645,7 @@ fn a_narrowed_to_one_target_is_tested_at_its_join_or_inside_its_scalar_subquery(
     };
     let bark = || Predicate::Compare {
         operator: Comparison::GreaterThan,
-        subject: Path::field("bark"),
+        subject: FieldPath::field("bark"),
         operand: ScalarInput::Value(Value::Int32(3)),
     };
     assert_eq!(

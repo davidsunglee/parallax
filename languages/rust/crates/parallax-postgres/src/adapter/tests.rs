@@ -5,8 +5,8 @@ use std::num::NonZeroUsize;
 use std::thread;
 
 use parallax_core::{
-    ConfigurationError, ConnectionAcquisitionReason, DatabaseAdapter, Password, PortError,
-    ResourceReportSink, StartupPhase,
+    ConfigurationError, ConnectionAcquisitionReason, DatabaseAdapter, DatabaseStartupPhase,
+    Password, PortError, ResourceReportSink,
 };
 
 use super::PostgresAdapter;
@@ -104,14 +104,16 @@ async fn a_handshake_broken_off_is_an_outage_and_one_gone_wrong_is_a_refusal() {
         let refused = refusal(trusting(&agreeing_to_tls(handshake)).min_size(0)).await;
         assert_eq!(
             unready(refused.as_ref()),
-            Some((StartupPhase::Acquire, reason))
+            Some((DatabaseStartupPhase::Acquire, reason))
         );
     }
 }
 
 /// Where readiness stopped and why, for a startup failure an acquisition
 /// caused before any connection was taken.
-fn unready(refused: Option<&PortError>) -> Option<(StartupPhase, ConnectionAcquisitionReason)> {
+fn unready(
+    refused: Option<&PortError>,
+) -> Option<(DatabaseStartupPhase, ConnectionAcquisitionReason)> {
     match refused {
         Some(PortError::Startup(startup)) => match startup.cause() {
             PortError::Acquisition(error) if startup.release().is_none() => {
@@ -129,7 +131,7 @@ async fn an_unreachable_server_fails_readiness_as_unavailable() {
     assert_eq!(
         unready(refused.as_ref()),
         Some((
-            StartupPhase::Acquire,
+            DatabaseStartupPhase::Acquire,
             ConnectionAcquisitionReason::Unavailable
         ))
     );

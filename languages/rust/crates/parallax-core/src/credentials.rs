@@ -80,14 +80,14 @@ impl Credentials {
     /// # Errors
     ///
     /// When the source produces no password.
-    pub async fn resolve(&self) -> Result<Option<Password>, CredentialError> {
+    pub async fn resolve(&self) -> Result<Option<Password>, CredentialResolutionError> {
         match &self.0 {
             Kind::Password(password) => Ok(Some(password.clone())),
             Kind::Source(source) => source
                 .password()
                 .await
                 .map(Some)
-                .map_err(|cause| CredentialError(cause.into())),
+                .map_err(|cause| CredentialResolutionError(cause.into())),
             Kind::DriverManaged => Ok(None),
         }
     }
@@ -124,15 +124,15 @@ impl fmt::Debug for Credentials {
 /// A Credential Source produced no credential. Its text is fixed, and the
 /// source's own failure is its cause.
 #[derive(Debug, Clone)]
-pub struct CredentialError(Arc<dyn Error + Send + Sync>);
+pub struct CredentialResolutionError(Arc<dyn Error + Send + Sync>);
 
-impl fmt::Display for CredentialError {
+impl fmt::Display for CredentialResolutionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("the credential source produced no credential")
     }
 }
 
-impl Error for CredentialError {
+impl Error for CredentialResolutionError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&*self.0)
     }

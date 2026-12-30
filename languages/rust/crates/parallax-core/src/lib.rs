@@ -50,14 +50,15 @@ pub use cache::LruCache;
 pub use concurrency::Concurrency;
 pub use database_binding::{
     AllocatorSettingsChanged, BindingDocument, BindingIssue, BindingPhase, BindingRefusal,
-    BreakingChange, DatabaseBinding, Location, ResolvedBinding, ResolvedSequence, ResolvedTable,
-    SequenceOverride, SequenceRelocated, TableOverride, TableRelocated, TemporalConstraintNames,
-    derived_name, resolve,
+    BreakingChange, DatabaseBinding, DatabaseLocation, ResolvedBinding, ResolvedSequence,
+    ResolvedTable, SequenceOverride, SequenceRelocated, TableOverride, TableRelocated,
+    TemporalConstraintNames, derived_name, resolve,
 };
 pub use error::{Error, ErrorKind, PublicationConflict, TemporalConflict, WriteEffect};
 pub use execution::{
-    AdoptedSelection, Clock, ContextSource, ModelSelection, Runtime, ScopedRuntime, ServingModel,
-    StandaloneRead, StreamRead, TransactionError, TransactionOptions, TxnAttempt,
+    AdoptedSelection, Clock, ContextSource, DatabaseRuntime, ModelSelection, ScopedDatabaseRuntime,
+    ServingModel, StandaloneRead, StreamRead, TransactionAttempt, TransactionError,
+    TransactionOptions,
 };
 pub use execution_authority::{ExecutionActor, ExecutionAuthority};
 pub use execution_lifecycle::{
@@ -77,10 +78,12 @@ pub use object_query::{
     IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
 };
 pub use predicate::{
-    Comparison, DocumentPath, NodeKind, Path, Predicate, Quantifier, StringMatch,
-    is_entity_spelling,
+    Comparison, DocumentPath, FieldPath, Predicate, PredicateNodeKind, Quantifier, StringMatch,
+    is_entity_name,
 };
-pub use provenance::{AttemptId, InsertionAuthority, ModelEdition, Origin, ReadEvidence, RootId};
+pub use provenance::{
+    AttemptId, InsertionAuthority, ModelEdition, ObjectOrigin, ReadEvidence, RootId,
+};
 pub use read_delivery::{
     ClassifiedRoot, FetchedConcreteRows, FetchedGraph, FetchedRow, InvalidRoot, ObjectKey,
     ObjectLocation, RejectedValue, RelatedEntries, RootOutcomes, StoredDataIssue, StreamAfterPage,
@@ -95,11 +98,13 @@ pub use temporal_read::{
     TemporalBound, TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin,
 };
 pub use unit_work::{
-    Assignments, AuthoredPayload, DeferredAssignments, DeferredPayload, KeyedChange, Opening,
-    Source, StatedKey, StatedRevision, WriteEvidence, WriteIntent, judge_keyed,
+    AdmittedInsertion, Assignments, AuthoredPayload, DeferredAssignments, DeferredPayload,
+    KeyedChange, StatedKey, StatedRevision, WriteEvidence, WriteIntent, WriteSource, judge_keyed,
 };
 
-pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};
+pub use credentials::{
+    CredentialResolutionError, CredentialSource, Credentials, DriverManaged, Password,
+};
 pub use db_error::{DatabaseError, DatabaseErrorKind, NativeFailure, PhysicalTable};
 pub use dialect::{Dialect, NativeErrorCode};
 pub use document_codec::{DocumentValue, FieldValue, StoredValuePathStep};
@@ -118,17 +123,18 @@ pub use model::{
     ValueObjectDeclaration, ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,
 };
 pub use port::{
-    AccessMode, AcquisitionError, AcquisitionFuture, AuthorizationError, Bind, CellError,
-    CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, ConfigurationError,
+    AccessMode, AuthorizationError, Bind, CellError, CleanupCode, CleanupIssue, CleanupOccasion,
+    CleanupPhase, ConfigurationError, ConnectionAcquisitionError, ConnectionAcquisitionFuture,
     ConnectionAcquisitionReason, ConnectionReleaseDisposition, ConnectionReleaseOutcome,
-    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
-    EndedTransaction, EndingFuture, FailedAcquisition, FallbackReason, IsolationLevel, NativeCell,
-    OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport, PendingRelease, PoolMetrics,
+    ConnectionReleaseSettlement, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
+    DatabasePort, DatabaseStartupError, DatabaseStartupPhase, DeclaredRoutes, EndedTransaction,
+    EndingFuture, FallbackReason, IsolationLevel, NativeCell, OrderedWriteFuture,
+    OrderedWriteResult, OrderedWriteTransport, PendingConnectionRelease, PoolMetrics,
     PoolMetricsSource, PoolPurpose, PoolSample, PortConnection, PortError, PortFuture, ReadPolicy,
-    ReleaseSettlement, ResourceReport, ResourceReportSink, ResultSet, ResultSetRow, Route,
-    RouteCapabilities, RouteFailure, RouteReadiness, RouteSelection, RouteStep, RoutedConnection,
-    StartupError, StartupPhase, Statement, StatementOutcome, TaskId, TransactionEnd, TxnMode,
-    TxnOpening, acquire_routed,
+    ResourceReport, ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities,
+    RouteFailure, RouteReadiness, RouteSelection, RouteStep, RoutedConnection,
+    RoutedConnectionFailure, Statement, StatementOutcome, TaskId, TransactionEnd, TransactionMode,
+    TransactionOpening, acquire_routed,
 };
 pub use row::{EntityRow, RowValue};
 pub use value::{

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
 use super::{InputSupplier, ReadInput, ReadInputs, ReadLock, StatementCache, StatementShape};
-use crate::database_binding::{DatabaseBinding, Location, resolve};
+use crate::database_binding::{DatabaseBinding, DatabaseLocation, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
 use crate::inheritance::SubtypeSelection;
@@ -14,7 +14,7 @@ use crate::model::{
 };
 use crate::object_query::{ObjectQuery, SortKey};
 use crate::port::Bind;
-use crate::predicate::{Comparison, Path, Predicate, Quantifier};
+use crate::predicate::{Comparison, FieldPath, Predicate, Quantifier};
 use crate::read_planning::ReadPlan;
 use crate::value::{NeutralType, Value};
 use crate::wire::ScalarInput;
@@ -41,7 +41,7 @@ fn planned(model: &DomainModel, query: ObjectQuery) -> ReadPlan {
 fn id_is(value: i64) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
-        subject: Path::field("id"),
+        subject: FieldPath::field("id"),
         operand: ScalarInput::Value(Value::Int64(value)),
     }
 }
@@ -70,7 +70,7 @@ fn rendered_with(model: &DomainModel, plan: &ReadPlan, lock: ReadLock) -> (Strin
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],
@@ -139,14 +139,14 @@ fn a_contained_element_binds_its_candidate_as_one_document_and_no_value() {
     .unwrap();
     let equals = |path, value| Predicate::Compare {
         operator: Comparison::Eq,
-        subject: Path::parse(path).unwrap(),
+        subject: FieldPath::parse(path).unwrap(),
         operand: ScalarInput::Value(value),
     };
     let plan = planned(
         &model,
         ObjectQuery::filtered(Predicate::Quantified {
             quantifier: Quantifier::Any,
-            path: Path::parse("Wallet.addresses").unwrap(),
+            path: FieldPath::parse("Wallet.addresses").unwrap(),
             condition: Some(Box::new(Predicate::And(vec![
                 equals("geo.country", Value::String("NO".to_owned())),
                 equals("geo.score", Value::Int32(7)),
@@ -204,14 +204,14 @@ fn a_junction_joins_its_operands_as_authored_and_only_a_group_or_a_negation_pare
 
 fn sort(field: &'static str, direction: SortDirection, nulls: NullPlacement) -> SortKey {
     SortKey {
-        attribute: Path::field(field),
+        attribute: FieldPath::field(field),
         direction: Some(direction),
         nulls: Some(nulls),
     }
 }
 
-fn path(text: &str) -> Path {
-    Path::parse(text).unwrap()
+fn path(text: &str) -> FieldPath {
+    FieldPath::parse(text).unwrap()
 }
 
 fn quantified(
@@ -301,7 +301,7 @@ fn narrowed(to: &[&str], operand: Predicate) -> Predicate {
 fn text_eq(field: &'static str, value: &str) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
-        subject: Path::field(field),
+        subject: FieldPath::field(field),
         operand: ScalarInput::Value(Value::String(value.to_owned())),
     }
 }
