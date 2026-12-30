@@ -294,8 +294,9 @@ impl AliasedRow<'_> {
 /// What one `select` of a read, and each nested one numbering its aliases
 /// with it, is written from: the model, its binding, the Temporal Selections
 /// of the row whose predicate it writes, the aliases handed out so far, the
-/// text it joins verbatim, and the placeholder of each `?` written so far,
-/// the predicate's operands counted among them.
+/// text it joins verbatim, and each placeholder registered with it so far,
+/// the predicate's operands counted among them. A `?` in verbatim text, or
+/// one its caller writes itself, is the caller's to account for.
 pub(super) struct SelectBuilder<'t> {
     pub(super) model: &'t DomainModel,
     pub(super) binding: &'t ResolvedBinding,
@@ -357,8 +358,8 @@ impl<'t> SelectBuilder<'t> {
         self.placeholder(Placeholder::Scalar(self.next_operand()))
     }
 
-    /// The text written, its aliases numbered, and the placeholder of each
-    /// `?` in it.
+    /// The text written, its aliases numbered, and the placeholders
+    /// registered with this builder, in registration order.
     pub(super) fn finish(self, sql: &str) -> (String, Vec<Placeholder<ReadInput>>) {
         (
             numbered(sql, &self.verbatim.borrow()),

@@ -349,10 +349,11 @@ impl<'m> Scope<'m> {
     /// `reference` with the row of the field it reads shared, which reads a
     /// joined row only where `safe`.
     fn located(&mut self, reference: ValueReference, safe: bool) -> ValueReference {
-        let base = reference.field().map_or(ReferenceBase::Element, |field| {
+        let field = reference.field().cloned();
+        let base = field.map_or(ReferenceBase::Element, |field| {
             ReferenceBase::Field(FieldReference {
-                row: self.shared(field.row.clone(), safe),
-                ..field.clone()
+                row: self.shared(field.row, safe),
+                ..field
             })
         });
         ValueReference { base, ..reference }

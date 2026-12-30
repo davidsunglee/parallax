@@ -811,8 +811,9 @@ struct CandidateRelation {
 /// The locking select over `candidates`: it joins them back to the entity's
 /// table on the identity cells, projects the table's rows as a branch does,
 /// orders them by `order`, caps them where `candidates` says, and takes the
-/// shared lock on the table's rows alone. It binds nothing of its own, and
-/// restarts the alias sequence, as `candidates` did.
+/// shared lock on the table's rows alone. It returns no placeholders, so the
+/// cap's is its caller's to add after those of `candidates`, and it restarts
+/// the alias sequence, as `candidates` did.
 fn render_join_back<'m>(
     model: &'m DomainModel,
     entity: EntityMetadata<'m>,
