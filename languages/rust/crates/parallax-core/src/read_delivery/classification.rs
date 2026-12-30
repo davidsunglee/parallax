@@ -1,6 +1,7 @@
 //! Root classification: what stored data that contradicts the model was
-//! found to be, and what each root a read kept comes to, the roots before
-//! the first that fails each kept or classified in result order.
+//! found to be, and what each root a read fetched to deliver comes to, the
+//! roots before the first that fails each kept or classified in result
+//! order.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -30,9 +31,9 @@ pub struct RootOutcomes {
     pub failure: Option<Error>,
 }
 
-/// A root a read kept whose stored data contradicts the model, which no
-/// object stands for: its index among the roots the page kept, and the
-/// invalid root published in its place.
+/// A root a read delivers whose stored data contradicts the model, which no
+/// object stands for: its index among the roots its page fetched to deliver,
+/// and the invalid root published in its place.
 #[derive(Debug, Clone)]
 pub struct ClassifiedRoot {
     pub index: u32,
@@ -40,7 +41,7 @@ pub struct ClassifiedRoot {
 }
 
 /// A fetched row whose family tag names no concrete the read selects: its
-/// index among the rows its fetch kept, and the tag's issue.
+/// index in its fetch's result set, and the tag's issue.
 pub(super) struct UnresolvedFamilyRow {
     pub(super) row: u32,
     pub(super) issue: StoredDataIssue,
@@ -681,7 +682,7 @@ impl FetchedGraph {
             let concrete_rows = &self.concrete_rows[location.arena as usize];
             let entity = self.model.entity_by_id(concrete_rows.entity);
             let fetched = concrete_rows.at(location.object);
-            let rows = &self.fetch_rows[fetched.fetch as usize];
+            let rows = &self.fetched_rows[fetched.fetch as usize];
             let stored = rows
                 .stored_values(&self.model, fetched.row as usize)
                 .map_err(cell_refusal)?;
@@ -696,7 +697,7 @@ impl FetchedGraph {
             fetch: *fetch,
             row: *row,
         });
-        let fields = differing(&self.model, &self.fetch_rows, left, right)?.join(", ");
+        let fields = differing(&self.model, &self.fetched_rows, left, right)?.join(", ");
         let family = self
             .model
             .entity_by_id(self.concrete_rows[objects[0].arena as usize].entity)
@@ -722,8 +723,8 @@ impl FetchedGraph {
 }
 
 /// The index of each entry of a root position among the roots a read
-/// kept, in entry order: each index that `classified`, the roots its
-/// fetches classified in result order, does not hold.
+/// fetched to deliver, in entry order: each index that `classified`, the
+/// roots its fetches classified in result order, does not hold.
 fn entry_indices(classified: &[ClassifiedRoot]) -> impl Iterator<Item = u32> + '_ {
     let mut skipped = classified.iter().map(|root| root.index).peekable();
     (0..u32::MAX).filter(move |index| skipped.next_if_eq(index).is_none())

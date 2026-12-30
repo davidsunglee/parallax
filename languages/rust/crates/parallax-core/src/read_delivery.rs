@@ -48,15 +48,15 @@ pub struct FetchedGraph {
     edition: ModelEdition,
     includes: Arc<IncludeTree>,
     /// Each fetch's rows, by fetch.
-    fetch_rows: Vec<FetchRows>,
+    fetched_rows: Vec<FetchedRows>,
     /// One group per concrete entity the read reached, in the order it
     /// first reached it: the arena at an index is decoded from the group
     /// at that index.
     concrete_rows: Vec<ConcreteRows>,
     /// Each tree position's entries, by tree position.
     position_entries: Vec<TreePositionEntries>,
-    /// Each root the read kept whose own row's family tag classifies it, in
-    /// result order. The root position has no entry for one.
+    /// Each root the read delivers whose own row's family tag classifies it,
+    /// in result order. The root position has no entry for one.
     classified_roots: Box<[ClassifiedRoot]>,
     /// How many roots the delivery handed out before this page's.
     preceding: u64,
@@ -85,16 +85,16 @@ pub enum StreamAfterPage<Next> {
 }
 
 /// What one statement returned: its template, which says which concretes
-/// its rows may be and where each cell is, and its result set, before the
-/// read decides how many of its rows it keeps.
-struct Answer {
+/// its rows may be and where each cell is, and its result set, which holds
+/// the rows the read does not deliver too.
+struct ReturnedResultSet {
     template: Arc<StatementTemplate>,
-    rows: Box<dyn ResultSet>,
+    result_set: Box<dyn ResultSet>,
 }
 
-impl Answer {
+impl ReturnedResultSet {
     fn len(&self) -> usize {
-        self.rows.len()
+        self.result_set.len()
     }
 
     /// The coordinate the database evaluated for the row at `row`, one
@@ -106,7 +106,7 @@ impl Answer {
         ordered: &[(EntityMetadata<'_>, FieldPosition)],
         row: usize,
     ) -> Result<Box<[FetchedCell]>, Error> {
-        let row = self.rows.row(row);
+        let row = self.result_set.row(row);
         ordered
             .iter()
             .zip(self.template.capture_cells())
@@ -133,23 +133,22 @@ fn captured_type((entity, field): (EntityMetadata<'_>, FieldPosition)) -> Option
         .then(|| extracted_type(entity.field(field).neutral_type()))
 }
 
-/// The rows one fetch returned that the read keeps and classified as a
-/// concrete's: the statement's template and result set, and each such
-/// row's place in it and concrete; none where the fetch ran no statement,
-/// as one at a back reference never does and one whose parent entries hold
-/// no key to look up does not. A kept row its family tag classifies is no
-/// row of the fetch: it is decoded, grouped and followed nowhere.
-struct FetchRows(Option<FetchedStatement>);
+/// The rows one fetch returned that the read delivers as a concrete's,
+/// read by field: the statement's result set, and each such row's index in
+/// it and concrete; none where the fetch ran no statement, as one at a back
+/// reference never does and one whose parent entries hold no key to look up
+/// does not. A row its family tag classifies is no row of the fetch: it is
+/// decoded, grouped and followed nowhere.
+struct FetchedRows(Option<FetchedResultSet>);
 
-struct FetchedStatement {
-    template: Arc<StatementTemplate>,
-    rows: Box<dyn ResultSet>,
-    kept: KeptRows,
+struct FetchedResultSet {
+    returned: ReturnedResultSet,
+    delivered: DeliveredRowIndices,
 }
 
-/// The rows of a statement the read keeps as a concrete's, in fetched
-/// order.
-enum KeptRows {
+/// Which rows of a result set the read delivers objects of, in fetched
+/// order: none a page leaves out, and none its family tag classifies.
+enum DeliveredRowIndices {
     /// Its leading rows, each of the template's one concrete.
     Leading(usize),
     /// Each row's index in the result set and its concrete's index among
@@ -157,25 +156,28 @@ enum KeptRows {
     Listed(Box<[(u32, u32)]>),
 }
 
-impl FetchRows {
-    /// The first `kept` rows of `answer`, each filed under the concrete its
-    /// variant cell names, and each whose tag names no concrete the read
-    /// selects or cannot be read. No row past them is classified, decoded,
-    /// published or followed below.
-    fn answered(
+impl FetchedRows {
+    /// The first `delivered` rows of `returned`, each filed under the
+    /// concrete its variant cell names, and each whose tag names no concrete
+    /// the read selects or cannot be read. No row past them is classified,
+    /// decoded, published or followed below.
+    fn of(
         model: &DomainModel,
-        answer: Answer,
-        kept: usize,
+        returned: ReturnedResultSet,
+        delivered: usize,
     ) -> (Self, Vec<UnresolvedFamilyRow>) {
-        let Answer { template, rows } = answer;
-        let kept = kept.min(rows.len());
-        let (kept, classified) = match template.variant_cell() {
-            None => (KeptRows::Leading(kept), Vec::new()),
+        let ReturnedResultSet {
+            template,
+            result_set,
+        } = &returned;
+        let delivered = delivered.min(returned.len());
+        let (delivered, classified) = match template.variant_cell() {
+            None => (DeliveredRowIndices::Leading(delivered), Vec::new()),
             Some(cell) => {
-                let mut listed = Vec::with_capacity(kept);
+                let mut listed = Vec::with_capacity(delivered);
                 let mut classified = Vec::new();
-                for row in 0..kept {
-                    let tag = rows.row(row).value(cell, NeutralType::String).ok();
+                for row in 0..delivered {
+                    let tag = result_set.row(row).value(cell, NeutralType::String).ok();
                     match tag
                         .as_ref()
                         .and_then(|tag| template.concrete_named(model, tag))
@@ -183,19 +185,18 @@ impl FetchRows {
                         Some(concrete) => listed.push((read_index(row), read_index(concrete))),
                         None => classified.push(UnresolvedFamilyRow {
                             row: read_index(row),
-                            issue: StoredDataIssue::family_tag_unknown(model, &template, tag),
+                            issue: StoredDataIssue::family_tag_unknown(model, template, tag),
                         }),
                     }
                 }
-                (KeptRows::Listed(listed.into()), classified)
+                (DeliveredRowIndices::Listed(listed.into()), classified)
             }
         };
-        let statement = FetchedStatement {
-            template,
-            rows,
-            kept,
+        let fetched = FetchedResultSet {
+            returned,
+            delivered,
         };
-        (Self(Some(statement)), classified)
+        (Self(Some(fetched)), classified)
     }
 
     /// The value of `field`, which the fetch's tree position's entity
@@ -214,26 +215,26 @@ impl FetchRows {
     /// read as the fetch's first concrete: only a field the fetch's tree
     /// position's entity declares reads as it is.
     fn unresolved_row<'f>(&'f self, model: &'f DomainModel, fetched: usize) -> FetchedRow<'f> {
-        let statement = self.statement();
-        let concrete = &statement.template.concretes()[0];
+        let returned = &self.result_set().returned;
+        let concrete = &returned.template.concretes()[0];
         FetchedRow::new(
-            statement.rows.row(fetched),
+            returned.result_set.row(fetched),
             model.entity_by_id(concrete.entity),
             concrete,
         )
     }
 
-    fn statement(&self) -> &FetchedStatement {
+    fn result_set(&self) -> &FetchedResultSet {
         self.0.as_ref().unwrap_or_else(|| unreachable!())
     }
 
-    /// The rows the read keeps as a concrete's.
+    /// How many rows the read delivers as a concrete's.
     fn len(&self) -> usize {
         self.0
             .as_ref()
-            .map_or(0, |statement| match &statement.kept {
-                KeptRows::Leading(kept) => *kept,
-                KeptRows::Listed(rows) => rows.len(),
+            .map_or(0, |fetched| match &fetched.delivered {
+                DeliveredRowIndices::Leading(delivered) => *delivered,
+                DeliveredRowIndices::Listed(rows) => rows.len(),
             })
     }
 
@@ -243,20 +244,23 @@ impl FetchRows {
     fn single_concrete(&self, position_entity: EntityMetadata<'_>) -> Option<EntityId> {
         match &self.0 {
             None => (!position_entity.is_abstract()).then(|| position_entity.id()),
-            Some(statement) => matches!(statement.kept, KeptRows::Leading(_))
-                .then(|| statement.template.concretes()[0].entity),
+            Some(fetched) => matches!(fetched.delivered, DeliveredRowIndices::Leading(_))
+                .then(|| fetched.returned.template.concretes()[0].entity),
         }
     }
 
     /// The index in the result set of the row at `row`, and its concrete
     /// with each of its fields' cells.
     fn located(&self, row: usize) -> (usize, &MappedConcrete) {
-        let statement = self.statement();
-        let (fetched, concrete) = match &statement.kept {
-            KeptRows::Leading(_) => (row, 0),
-            KeptRows::Listed(rows) => (rows[row].0 as usize, rows[row].1 as usize),
+        let FetchedResultSet {
+            returned,
+            delivered,
+        } = self.result_set();
+        let (fetched, concrete) = match delivered {
+            DeliveredRowIndices::Leading(_) => (row, 0),
+            DeliveredRowIndices::Listed(rows) => (rows[row].0 as usize, rows[row].1 as usize),
         };
-        (fetched, &statement.template.concretes()[concrete])
+        (fetched, &returned.template.concretes()[concrete])
     }
 
     /// The concrete the row at `row` is, and each of its fields' cells.
@@ -267,7 +271,7 @@ impl FetchRows {
     fn fetched_row<'f>(&'f self, model: &'f DomainModel, row: usize) -> FetchedRow<'f> {
         let (fetched, concrete) = self.located(row);
         FetchedRow::new(
-            self.statement().rows.row(fetched),
+            self.result_set().returned.result_set.row(fetched),
             model.entity_by_id(concrete.entity),
             concrete,
         )
@@ -403,7 +407,7 @@ impl FetchedGraph {
     fn object_row(&self, location: ObjectLocation) -> FetchedRow<'_> {
         let RowLocation { fetch, row } =
             self.concrete_rows[location.arena as usize].at(location.object);
-        self.fetch_rows[fetch as usize].fetched_row(&self.model, row as usize)
+        self.fetched_rows[fetch as usize].fetched_row(&self.model, row as usize)
     }
 }
 
@@ -669,11 +673,11 @@ fn read_index(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(u32::MAX)
 }
 
-/// What a read's statements are rendered and run with: the activity its
+/// What a read's statements are rendered and executed with: the activity its
 /// Database Calls run under, the connection, the model, the statements
 /// rendered for it, the binding placing it, and the concurrency preference
 /// of the writable attempt reading, if one is.
-struct Reading<'r> {
+struct StatementExecutor<'r> {
     parent: CallParent<'r>,
     connection: &'r dyn PortConnection,
     model: &'r DomainModel,
@@ -684,19 +688,19 @@ struct Reading<'r> {
     fetched: usize,
 }
 
-impl Reading<'_> {
+impl StatementExecutor<'_> {
     fn template(&self, shape: &StatementShape) -> Arc<StatementTemplate> {
         self.statements.template(shape, self.model, self.binding)
     }
 
-    /// Runs the statement of each entity's template with its binds, all of
+    /// Executes the statement of each entity's template with its binds, all of
     /// them in one pipeline in the order given, refusing rows past what a
     /// snapshot indexes, so that no arena of the read outgrows a `u32`.
     /// Without a request it makes no Database Call.
-    async fn run(
+    async fn execute(
         &mut self,
         requests: Vec<(EntityId, Arc<StatementTemplate>, Vec<Bind>)>,
-    ) -> Result<Vec<Answer>, Error> {
+    ) -> Result<Vec<ReturnedResultSet>, Error> {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
@@ -709,12 +713,12 @@ impl Reading<'_> {
             .unzip();
         let model = self.model;
         let target = |index: usize| model.entity_by_id(sources[index].0).identity();
-        let answers = call_pipeline(self.parent, self.connection, &statements, target).await?;
+        let result_sets = call_pipeline(self.parent, self.connection, &statements, target).await?;
         sources
             .into_iter()
-            .zip(answers)
-            .map(|((_, template), rows)| {
-                self.fetched = self.fetched.saturating_add(rows.len());
+            .zip(result_sets)
+            .map(|((_, template), result_set)| {
+                self.fetched = self.fetched.saturating_add(result_set.len());
                 if u32::try_from(self.fetched).is_err() {
                     return Err(Error::new(
                         ErrorKind::Usage,
@@ -722,7 +726,10 @@ impl Reading<'_> {
                         "a read fetched more rows than a snapshot holds",
                     ));
                 }
-                Ok(Answer { template, rows })
+                Ok(ReturnedResultSet {
+                    template,
+                    result_set,
+                })
             })
             .collect()
     }
@@ -739,19 +746,19 @@ impl Reading<'_> {
 /// What a fetch's entries are while its read runs, before the rows are
 /// grouped and each object's location is known.
 enum EntrySources {
-    /// Each entry is the row at this index of the fetch's own statement.
-    FetchedRows(IndexList),
+    /// Each entry is the row at this index among the fetch's rows.
+    FetchedRowIndices(IndexList),
     /// A back reference, which reads nothing: each entry is the entry at
     /// this index of its parent fetch's parent.
-    GrandparentEntries(IndexList),
+    GrandparentEntryIndices(IndexList),
 }
 
 impl EntrySources {
-    /// The indices the entries are, into the fetch's own statement or into
-    /// its grandparent's entries.
+    /// The indices the entries are, into the fetch's rows or into its
+    /// grandparent's entries.
     fn indices(&self) -> &IndexList {
         match self {
-            Self::FetchedRows(indices) | Self::GrandparentEntries(indices) => indices,
+            Self::FetchedRowIndices(indices) | Self::GrandparentEntryIndices(indices) => indices,
         }
     }
 }
@@ -779,7 +786,7 @@ pub(crate) async fn read(
         &ModelEdition,
     ),
 ) -> Result<FetchedGraph, Error> {
-    let mut reading = Reading {
+    let mut executor = StatementExecutor {
         parent,
         connection,
         model,
@@ -789,23 +796,23 @@ pub(crate) async fn read(
         fetched: 0,
     };
     let tree = plan.includes();
-    let answer = if plan.reads_roots() {
+    let returned = if plan.reads_roots() {
         let entity = tree.entity(0);
-        let lock = reading.lock(entity);
+        let lock = executor.lock(entity);
         let shape = StatementShape::read(plan, lock);
-        let template = reading.template(&shape);
+        let template = executor.template(&shape);
         let inputs = ReadInputs {
             plan,
             parent_keys: &[],
         };
         let binds = binds(template.read_placeholders(), &inputs);
-        let mut answers = reading.run(vec![(entity, template, binds)]).await?;
-        answers.pop()
+        let mut result_sets = executor.execute(vec![(entity, template, binds)]).await?;
+        result_sets.pop()
     } else {
         None
     };
-    let returned = answer.as_ref().map_or(0, Answer::len);
-    if plan.single() && returned > 1 {
+    let returned_rows = returned.as_ref().map_or(0, ReturnedResultSet::len);
+    if plan.single() && returned_rows > 1 {
         return Err(Error::new(
             ErrorKind::TooManyResults,
             "too-many-results-found",
@@ -813,13 +820,13 @@ pub(crate) async fn read(
         ));
     }
     let preceding = plan.continuation().map_or(0, |after| after.delivered);
-    let (kept, after_page) = match &answer {
-        Some(answer) if plan.streamed_delivery() => streamed(model, plan, answer, preceding),
-        _ => (plan.kept(returned), StreamAfterPage::Exhausted),
+    let (delivered, after_page) = match &returned {
+        Some(returned) if plan.streamed_delivery() => streamed(model, plan, returned, preceding),
+        _ => (plan.delivered(returned_rows), StreamAfterPage::Exhausted),
     };
-    let (root, unresolved) = match answer {
-        Some(answer) => FetchRows::answered(model, answer, kept),
-        None => (FetchRows(None), Vec::new()),
+    let (root, unresolved) = match returned {
+        Some(returned) => FetchedRows::of(model, returned, delivered),
+        None => (FetchedRows(None), Vec::new()),
     };
     let classified_roots = unresolved
         .into_iter()
@@ -833,19 +840,21 @@ pub(crate) async fn read(
             ),
         })
         .collect();
-    let has_next = kept < returned;
+    let has_next = delivered < returned_rows;
     let root_entries = read_index(root.len());
     let mut builder = FetchedGraphBuilder {
         model,
         plan,
-        entry_sources: vec![EntrySources::FetchedRows(IndexList::First(root_entries))],
-        fetch_rows: vec![root],
+        entry_sources: vec![EntrySources::FetchedRowIndices(IndexList::First(
+            root_entries,
+        ))],
+        fetched_rows: vec![root],
         arrivals: vec![None],
         roots: vec![(0..root_entries).collect()],
         invalidated: Vec::new(),
     };
     for depth in plan.fetch_depths() {
-        builder.fetch_depth(&mut reading, depth).await?;
+        builder.fetch_depth(&mut executor, depth).await?;
     }
     builder.finish(
         (has_next, after_page),
@@ -855,18 +864,18 @@ pub(crate) async fn read(
 }
 
 /// How many of the roots a stream page's statement returned, `root`, the
-/// page keeps, and what follows them, `preceding` roots having been
+/// page delivers, and what follows them, `preceding` roots having been
 /// delivered before it. Two adjacent roots at one coordinate end the
-/// stream: the page keeps the roots before the first of them, and the
+/// stream: the page delivers the roots before the first of them, and the
 /// stream is then refused. The scan reaches the lookahead root, so a tie
 /// across a page boundary is found before a seek could pass over it. A
-/// kept root whose coordinate the adapter holds no form of ends the stream
-/// too, after the roots before it, unless a tie ends it first; a lookahead
-/// root's is read again as the next page's first root.
+/// root the page would deliver whose coordinate the adapter holds no form
+/// of ends the stream too, after the roots before it, unless a tie ends it
+/// first; a lookahead root's is read again as the next page's first root.
 fn streamed(
     model: &DomainModel,
     plan: &ReadPlan,
-    root: &Answer,
+    root: &ReturnedResultSet,
     preceding: u64,
 ) -> (usize, StreamAfterPage<Continuation>) {
     let ordered: Vec<(EntityMetadata<'_>, FieldPosition)> = plan
@@ -886,10 +895,11 @@ fn streamed(
             }
         }
     }
-    let delivered = |kept: usize| preceding.saturating_add(u64::try_from(kept).unwrap_or(u64::MAX));
+    let delivered_in_all =
+        |delivered: usize| preceding.saturating_add(u64::try_from(delivered).unwrap_or(u64::MAX));
     if let Some(tied) = (1..coordinates.len()).find(|&row| coordinates[row] == coordinates[row - 1])
     {
-        let kept = tied - 1;
+        let delivered = tied - 1;
         let order = ordered
             .iter()
             .map(|(entity, field)| format!("{}.{}", entity.identity(), entity.field(*field).name()))
@@ -902,25 +912,25 @@ fn streamed(
                 "the stream cannot deliver past its first {} roots: the next two stand at one \
                  Continuation Order coordinate, {:?}, so ({order}) is not total over the stored \
                  data",
-                delivered(kept),
-                coordinates[kept],
+                delivered_in_all(delivered),
+                coordinates[delivered],
             ),
         );
-        return (kept, StreamAfterPage::Fails(refusal));
+        return (delivered, StreamAfterPage::Fails(refusal));
     }
-    let kept = plan.kept(root.len());
-    if let Some(unreadable) = unreadable.filter(|_| coordinates.len() < kept) {
+    let delivered = plan.delivered(root.len());
+    if let Some(unreadable) = unreadable.filter(|_| coordinates.len() < delivered) {
         return (coordinates.len(), StreamAfterPage::Fails(unreadable));
     }
-    let next = if kept < root.len() {
+    let next = if delivered < root.len() {
         StreamAfterPage::Continues(Continuation {
-            delivered: delivered(kept),
-            coordinate: coordinates[kept - 1].clone(),
+            delivered: delivered_in_all(delivered),
+            coordinate: coordinates[delivered - 1].clone(),
         })
     } else {
         StreamAfterPage::Exhausted
     };
-    (kept, next)
+    (delivered, next)
 }
 
 /// A read under way: each fetch's rows and entry sources so far, and the
@@ -928,7 +938,7 @@ fn streamed(
 struct FetchedGraphBuilder<'p> {
     model: &'p DomainModel,
     plan: &'p ReadPlan,
-    fetch_rows: Vec<FetchRows>,
+    fetched_rows: Vec<FetchedRows>,
     entry_sources: Vec<EntrySources>,
     /// By fetch; none for the root's.
     arrivals: Vec<Option<EntryRuns>>,
@@ -944,7 +954,7 @@ impl FetchedGraphBuilder<'_> {
     /// attached: their statements in one pipeline, in fetch order.
     async fn fetch_depth(
         &mut self,
-        reading: &mut Reading<'_>,
+        executor: &mut StatementExecutor<'_>,
         depth: Range<u32>,
     ) -> Result<(), Error> {
         let tree = self.plan.includes();
@@ -962,8 +972,8 @@ impl FetchedGraphBuilder<'_> {
                 let planned = self.plan.fetch(fetch);
                 let entity = tree.entity(planned.tree_position);
                 let request = planned.request.as_ref().unwrap_or_else(|| unreachable!());
-                let shape = StatementShape::fetch(request, Window::Whole, reading.lock(entity));
-                let template = reading.template(&shape);
+                let shape = StatementShape::fetch(request, Window::Whole, executor.lock(entity));
+                let template = executor.template(&shape);
                 let inputs = ReadInputs {
                     plan: self.plan,
                     parent_keys: keys,
@@ -972,7 +982,7 @@ impl FetchedGraphBuilder<'_> {
                 (entity, template, binds)
             })
             .collect();
-        let mut answers = reading.run(requests).await?.into_iter();
+        let mut result_sets = executor.execute(requests).await?.into_iter();
         let mut gathered = gathered.into_iter();
         for fetch in depth {
             let planned = self.plan.fetch(fetch);
@@ -982,11 +992,11 @@ impl FetchedGraphBuilder<'_> {
                 let navigation = navigation.unwrap_or_else(|| unreachable!());
                 let (joined, keys) = gathered.next().unwrap_or_else(|| unreachable!());
                 let (rows, unresolved) = if keys.is_empty() {
-                    (FetchRows(None), Vec::new())
+                    (FetchedRows(None), Vec::new())
                 } else {
-                    let answer = answers.next().unwrap_or_else(|| unreachable!());
-                    let kept = answer.len();
-                    FetchRows::answered(self.model, answer, kept)
+                    let returned = result_sets.next().unwrap_or_else(|| unreachable!());
+                    let delivered = returned.len();
+                    FetchedRows::of(self.model, returned, delivered)
                 };
                 self.invalidate(
                     parent,
@@ -1001,10 +1011,10 @@ impl FetchedGraphBuilder<'_> {
                     (self.model, navigation.target_field()),
                     navigation.to_many(),
                 )?;
-                (rows, EntrySources::FetchedRows(picked), arrival)
+                (rows, EntrySources::FetchedRowIndices(picked), arrival)
             } else {
                 let (sources, arrival) = self.back_reference(fetch);
-                (FetchRows(None), sources, arrival)
+                (FetchedRows(None), sources, arrival)
             };
             let parent_roots = &self.roots[parent as usize];
             let roots = (0..arrival.sources())
@@ -1016,7 +1026,7 @@ impl FetchedGraphBuilder<'_> {
                 .collect();
             self.roots.push(roots);
             self.arrivals.push(Some(arrival));
-            self.fetch_rows.push(rows);
+            self.fetched_rows.push(rows);
             self.entry_sources.push(sources);
         }
         Ok(())
@@ -1029,7 +1039,7 @@ impl FetchedGraphBuilder<'_> {
         &mut self,
         parent: u32,
         joined: &[Option<KeyValue>],
-        rows: &FetchRows,
+        rows: &FetchedRows,
         target_field: FieldPosition,
         unresolved: Vec<UnresolvedFamilyRow>,
     ) -> Result<(), Error> {
@@ -1061,11 +1071,11 @@ impl FetchedGraphBuilder<'_> {
         let navigation = navigation.unwrap_or_else(|| unreachable!());
         let sources = &self.entry_sources[parent as usize];
         debug_assert!(
-            matches!(sources, EntrySources::FetchedRows(_)),
+            matches!(sources, EntrySources::FetchedRowIndices(_)),
             "an Include Path ends at a back reference, so nothing is fetched below one"
         );
         let rows = sources.indices();
-        let parent_rows = &self.fetch_rows[parent as usize];
+        let parent_rows = &self.fetched_rows[parent as usize];
         let joined: Vec<Option<KeyValue>> = rows
             .iter()
             .map(|row| {
@@ -1103,7 +1113,7 @@ impl FetchedGraphBuilder<'_> {
         let arrived = self.arrivals[parent as usize].as_ref();
         let arrived = arrived.unwrap_or_else(|| unreachable!());
         let selection = tree.selection(planned.tree_position);
-        let grandparent_rows = &self.fetch_rows[grandparent as usize];
+        let grandparent_rows = &self.fetched_rows[grandparent as usize];
         let grandparent_sources = self.entry_sources[grandparent as usize].indices();
         let selected = |entry: u32| {
             let row = grandparent_sources.at(entry) as usize;
@@ -1120,7 +1130,7 @@ impl FetchedGraphBuilder<'_> {
             }))
             .collect();
         (
-            EntrySources::GrandparentEntries(IndexList::At(
+            EntrySources::GrandparentEntryIndices(IndexList::At(
                 reached.into_iter().flatten().collect(),
             )),
             EntryRuns(starts),
@@ -1157,8 +1167,8 @@ impl FetchedGraphBuilder<'_> {
             concrete_rows,
             fetch_locations,
             conflicts,
-        } = group_by_concrete(self.model, self.plan, &self.fetch_rows)?;
-        let mut fetch_entries: Vec<FetchEntries> = Vec::with_capacity(self.entry_sources.len());
+        } = group_by_concrete(self.model, self.plan, &self.fetched_rows)?;
+        let mut fetched_entries: Vec<FetchedEntries> = Vec::with_capacity(self.entry_sources.len());
         for (fetch, (sources, arrival)) in self
             .entry_sources
             .into_iter()
@@ -1166,31 +1176,31 @@ impl FetchedGraphBuilder<'_> {
             .enumerate()
         {
             let object_locations = match sources {
-                EntrySources::FetchedRows(rows) => {
+                EntrySources::FetchedRowIndices(rows) => {
                     let located = fetch_locations[fetch].as_ref();
                     located.unwrap_or_else(|| unreachable!()).picked(&rows)
                 }
-                EntrySources::GrandparentEntries(entries) => {
+                EntrySources::GrandparentEntryIndices(entries) => {
                     let parent = self.plan.fetch(read_index(fetch)).parent;
                     let grandparent = parent.and_then(|parent| self.plan.fetch(parent).parent);
                     let grandparent = grandparent.unwrap_or_else(|| unreachable!());
-                    fetch_entries[grandparent as usize]
+                    fetched_entries[grandparent as usize]
                         .object_locations
                         .picked(&entries)
                 }
             };
-            fetch_entries.push(FetchEntries {
+            fetched_entries.push(FetchedEntries {
                 object_locations,
                 arrival,
             });
         }
         let below = below(self.plan);
-        let position_entries = merged(self.plan, &below, &concrete_rows, &fetch_entries);
+        let position_entries = merged(self.plan, &below, &concrete_rows, &fetched_entries);
         let mut graph = FetchedGraph {
             model: self.model.clone(),
             edition,
             includes: Arc::clone(self.plan.includes()),
-            fetch_rows: self.fetch_rows,
+            fetched_rows: self.fetched_rows,
             concrete_rows,
             position_entries,
             classified_roots,
@@ -1208,7 +1218,7 @@ impl FetchedGraphBuilder<'_> {
 /// What one fetch holds once its rows are located: where each of its
 /// entries' objects is, and the runs of them its parent fetch's entries
 /// reach; none for the root's.
-struct FetchEntries {
+struct FetchedEntries {
     object_locations: ObjectLocations,
     arrival: Option<EntryRuns>,
 }
@@ -1227,9 +1237,9 @@ fn below(plan: &ReadPlan) -> Vec<Vec<u32>> {
 /// Each tree position's entries, merged from the entries of its fetches,
 /// which `fetches` holds. A position has one entry for each object and set
 /// of its fetches that delivered that object along one path, which records
-/// the fetch entry of each: the paths an entry stands for differ only where
-/// what they show cannot, since what an entry reaches and where it is
-/// loaded follow from its object and those fetches alone. An entry reaches
+/// where each fetch's entry for it is: the paths an entry stands for differ
+/// only where what they show cannot, since what an entry reaches and where
+/// it is loaded follow from its object and those fetches alone. An entry reaches
 /// every object a fetch below its fetches reached from it, each once, the
 /// first fetch's in its order and then each later one's it lacks; and the
 /// relationship is loaded at the entry where some such fetch read keys from
@@ -1238,14 +1248,14 @@ fn merged(
     plan: &ReadPlan,
     below: &[Vec<u32>],
     concrete_rows: &[ConcreteRows],
-    fetches: &[FetchEntries],
+    fetches: &[FetchedEntries],
 ) -> Vec<TreePositionEntries> {
     let tree = plan.includes();
     let root = &fetches[0].object_locations;
     let mut object_locations = vec![root.clone()];
-    let mut reached_by: Vec<Vec<Box<[FetchEntry]>>> = vec![
+    let mut reached_by: Vec<Vec<Box<[EntryLocation]>>> = vec![
         (0..root.len())
-            .map(|entry| Box::from([FetchEntry { fetch: 0, entry }]))
+            .map(|index| Box::from([EntryLocation { fetch: 0, index }]))
             .collect(),
     ];
     let mut related: Vec<Vec<Option<RelatedEntries>>> = (0..tree.len())
@@ -1258,9 +1268,9 @@ fn merged(
             let reading: Vec<(u32, u32)> = sources
                 .iter()
                 .flat_map(
-                    |&FetchEntry {
+                    |&EntryLocation {
                          fetch: parent_fetch,
-                         entry: parent_entry,
+                         index: parent_entry,
                      }| {
                         let parent_entries = &fetches[parent_fetch as usize].object_locations;
                         let concrete = move || {
@@ -1299,46 +1309,46 @@ fn merged(
         .collect()
 }
 
-/// One entry of a fetch: the fetch, and the entry's index among its
-/// entries.
+/// Where one entry of a fetch is: the fetch, and the entry's index among
+/// that fetch's entries.
 #[derive(Debug, Clone, Copy)]
-struct FetchEntry {
+struct EntryLocation {
     fetch: u32,
-    entry: u32,
+    index: u32,
 }
 
 /// One tree position's entries while its fetches' entries are merged into
-/// them: each entry's object and the fetch entry of each fetch that
-/// delivered it, and the targets of each parent entry merged so far.
+/// them: each entry's object and where the entry of each fetch that
+/// delivered it is, and the targets of each parent entry merged so far.
 #[derive(Default)]
 struct MergedPosition {
     entries: Vec<ObjectLocation>,
     /// The entry of each object and set of fetches delivering it, the
     /// fetches in fetch order.
     entry_of: HashMap<(ObjectLocation, Box<[u32]>), u32>,
-    reached_by: Vec<Box<[FetchEntry]>>,
+    reached_by: Vec<Box<[EntryLocation]>>,
     starts: Vec<u32>,
     targets: Vec<u32>,
     loaded: Vec<bool>,
 }
 
 impl MergedPosition {
-    /// Attaches the next parent entry's targets: those each fetch entry of
+    /// Attaches the next parent entry's targets: those each pair of
     /// `reading`, a fetch and the parent entry it read keys from, reaches,
     /// each the entry of its object and the fetches that delivered it from
     /// there. `reading` names each fetch once, and a fetch reaches each
     /// object once from one parent entry. The relationship is loaded there
     /// where any fetch read it.
-    fn attach(&mut self, fetches: &[FetchEntries], reading: &[(u32, u32)]) {
+    fn attach(&mut self, fetches: &[FetchedEntries], reading: &[(u32, u32)]) {
         let deliveries = reading.iter().flat_map(|&(fetch, parent_entry)| {
             let held = &fetches[fetch as usize];
             let arrival = held.arrival.as_ref().unwrap_or_else(|| unreachable!());
-            arrival.many(parent_entry).map(move |entry| {
-                let location = held.object_locations.location(entry);
-                (location, FetchEntry { fetch, entry })
+            arrival.many(parent_entry).map(move |index| {
+                let location = held.object_locations.location(index);
+                (location, EntryLocation { fetch, index })
             })
         });
-        let mut reached: Vec<(ObjectLocation, Vec<FetchEntry>)> = Vec::new();
+        let mut reached: Vec<(ObjectLocation, Vec<EntryLocation>)> = Vec::new();
         let mut reached_at: HashMap<ObjectLocation, usize> = HashMap::new();
         for (location, delivering) in deliveries {
             let at = *reached_at.entry(location).or_insert_with(|| {
@@ -1361,9 +1371,15 @@ impl MergedPosition {
         self.starts.push(read_index(self.targets.len()));
     }
 
-    /// Each entry's object and the fetch entries that delivered it, and the
-    /// related entries reaching them from the parent's.
-    fn finished(self) -> (Vec<ObjectLocation>, Vec<Box<[FetchEntry]>>, RelatedEntries) {
+    /// Each entry's object and where the entry of each fetch that delivered
+    /// it is, and the related entries reaching them from the parent's.
+    fn finished(
+        self,
+    ) -> (
+        Vec<ObjectLocation>,
+        Vec<Box<[EntryLocation]>>,
+        RelatedEntries,
+    ) {
         let starts = std::iter::once(0).chain(self.starts).collect();
         let related = RelatedEntries {
             starts,
@@ -1381,7 +1397,7 @@ impl MergedPosition {
 /// fetch holds each parent entry's targets together.
 fn attached(
     joined: &[Option<KeyValue>],
-    rows: &FetchRows,
+    rows: &FetchedRows,
     (model, target): (&DomainModel, FieldPosition),
     to_many: bool,
 ) -> Result<(IndexList, EntryRuns), Error> {
