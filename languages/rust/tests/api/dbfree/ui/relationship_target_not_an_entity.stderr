@@ -14,7 +14,7 @@ help: the trait `parallax::Entity` is implemented for `Entry`
   |
 7 | #[derive(Entity)]
   |          ^^^^^^
-  = note: required for `parallax::ToOne<Entry, Ledger>` to implement `parallax::__private::Accessed`
+  = note: required for `parallax::ToOne<Entry, Ledger>` to implement `parallax::__private::Traversal`
   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `Ledger: parallax::Entity` is not satisfied
@@ -95,7 +95,11 @@ note: required by a bound in `parallax::__private::Traversal::new`
  --> $WORKSPACE/crates/parallax/src/entity.rs
   |
   | / pub trait Traversal {
+  | |     type Loaded;
+  | |
   | |     fn new(path: TokenPath) -> Self;
+... |
+  | |     fn view<R: Representation>(&self, node: &Node<R>) -> Result<Self::Loaded, Unloaded>;
   | | }
   | |_^ required by this bound in `Traversal::new`
   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)

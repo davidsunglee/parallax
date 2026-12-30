@@ -1188,35 +1188,14 @@ impl<S, T: Entity> From<ToMany<S, T>> for IncludePath<S> {
     }
 }
 
-/// A relationship token, built under the path that leads to it.
+/// A relationship token, built under the path that leads to it, and what a
+/// node answers for it by its cardinality: a to-one's target if it has one,
+/// or a to-many's list.
 #[doc(hidden)]
 pub trait Traversal {
-    fn new(path: TokenPath) -> Self;
-}
-
-impl<S, T: Entity> Traversal for ToOne<S, T> {
-    fn new(path: TokenPath) -> Self {
-        Self {
-            fields: Tokens::under(&path),
-            path,
-        }
-    }
-}
-
-impl<S, T: Entity> Traversal for ToMany<S, T> {
-    fn new(path: TokenPath) -> Self {
-        Self {
-            paths: Tokens::under(&path),
-            path,
-        }
-    }
-}
-
-/// What a relationship's accessor answers, by its token's cardinality: a
-/// to-one's target if it has one, or a to-many's list.
-#[doc(hidden)]
-pub trait Accessed {
     type Loaded;
+
+    fn new(path: TokenPath) -> Self;
 
     /// What the relationship `relationship` of `node` reaches.
     ///
@@ -1238,8 +1217,15 @@ pub trait Accessed {
     fn view<R: Representation>(&self, node: &Node<R>) -> Result<Self::Loaded, Unloaded>;
 }
 
-impl<S, T: Entity> Accessed for ToOne<S, T> {
+impl<S, T: Entity> Traversal for ToOne<S, T> {
     type Loaded = Option<Node<T>>;
+
+    fn new(path: TokenPath) -> Self {
+        Self {
+            fields: Tokens::under(&path),
+            path,
+        }
+    }
 
     fn load<R: Representation>(
         node: &Node<R>,
@@ -1254,8 +1240,15 @@ impl<S, T: Entity> Accessed for ToOne<S, T> {
     }
 }
 
-impl<S, T: Entity> Accessed for ToMany<S, T> {
+impl<S, T: Entity> Traversal for ToMany<S, T> {
     type Loaded = NodeList<T>;
+
+    fn new(path: TokenPath) -> Self {
+        Self {
+            paths: Tokens::under(&path),
+            path,
+        }
+    }
 
     fn load<R: Representation>(
         node: &Node<R>,
