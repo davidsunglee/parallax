@@ -22,7 +22,7 @@ impl Serialize for WireQuery {
         };
         Document {
             target,
-            predicate: Node(&query.predicate),
+            predicate: PredicateNode(&query.predicate),
             narrow_to: query.narrow_to.as_ref().map(selection),
             temporal: Temporal::of(&query.temporal),
             order_by: query.order_by.iter().map(Key::of).collect(),
@@ -40,7 +40,7 @@ const UNRESOLVED: &str = "a query authored by its methods names fields and defau
 #[derive(Serialize)]
 struct Document<'q> {
     target: &'q str,
-    predicate: Node<'q>,
+    predicate: PredicateNode<'q>,
     #[serde(rename = "narrowTo", skip_serializing_if = "Option::is_none")]
     narrow_to: Option<&'q [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -183,7 +183,7 @@ fn subject(path: &FieldPath) -> Option<Spelled<'_>> {
     (path.document() != Some(DocumentPath::BoundElement)).then_some(Spelled(path))
 }
 
-struct Node<'q>(&'q Predicate);
+struct PredicateNode<'q>(&'q Predicate);
 
 /// One predicate node's body, whose key its kind names.
 #[derive(Serialize)]
@@ -217,25 +217,25 @@ enum Body<'q> {
         values: &'q [ScalarInput],
     },
     Junction {
-        operands: Vec<Node<'q>>,
+        operands: Vec<PredicateNode<'q>>,
     },
     Unary {
-        operand: Node<'q>,
+        operand: PredicateNode<'q>,
     },
-    Related {
+    PathCondition {
         path: Spelled<'q>,
         #[serde(rename = "where", skip_serializing_if = "Option::is_none")]
-        condition: Option<Node<'q>>,
+        condition: Option<PredicateNode<'q>>,
     },
     Narrow {
         #[serde(skip_serializing_if = "Option::is_none")]
         path: Option<Spelled<'q>>,
         to: &'q [String],
-        operand: Node<'q>,
+        operand: PredicateNode<'q>,
     },
 }
 
-impl Serialize for Node<'_> {
+impl Serialize for PredicateNode<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut node = serializer.serialize_map(Some(1))?;
         node.serialize_entry(self.0.kind().key(), &Body::of(self.0))?;
@@ -286,19 +286,19 @@ impl<'q> Body<'q> {
                 values: operands,
             },
             Predicate::And(operands) | Predicate::Or(operands) => Self::Junction {
-                operands: operands.iter().map(Node).collect(),
+                operands: operands.iter().map(PredicateNode).collect(),
             },
             Predicate::Not(operand) | Predicate::Group(operand) => Self::Unary {
-                operand: Node(operand),
+                operand: PredicateNode(operand),
             },
             Predicate::Quantified {
                 path, condition, ..
             }
             | Predicate::Presence {
                 path, condition, ..
-            } => Self::Related {
+            } => Self::PathCondition {
                 path: Spelled(path),
-                condition: condition.as_deref().map(Node),
+                condition: condition.as_deref().map(PredicateNode),
             },
             Predicate::Narrow {
                 path,
@@ -307,7 +307,7 @@ impl<'q> Body<'q> {
             } => Self::Narrow {
                 path: path.as_ref().map(Spelled),
                 to: selection(to),
-                operand: Node(operand),
+                operand: PredicateNode(operand),
             },
         }
     }

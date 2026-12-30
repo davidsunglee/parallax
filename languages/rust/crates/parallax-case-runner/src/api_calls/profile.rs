@@ -11,7 +11,7 @@ use parallax::{
     Timestamp, TransactionContext, TypedQuery,
 };
 
-use super::objects::{Pending, Source};
+use super::objects::{ObjectHandle, Pending};
 use crate::corpus::Unassembled;
 use crate::perform::write_sequence::Condition;
 
@@ -104,14 +104,14 @@ pub trait Profile: FrameworkOwned {
 
     fn delete<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
         _: &'t TransactionContext,
-        _: &Source<T>,
+        _: &ObjectHandle<T>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
         unadmitted("deletion")
     }
 
     fn terminate<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
         _: &'t TransactionContext,
-        _: &Source<T>,
+        _: &ObjectHandle<T>,
         _: Option<Timestamp>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
         unadmitted("termination")
@@ -157,9 +157,9 @@ impl Profile for UnversionedNontemporal {
 
     fn delete<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
         tx: &'t TransactionContext,
-        source: &Source<T>,
+        handle: &ObjectHandle<T>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
-        Ok(awaited(source.delete(tx)))
+        Ok(awaited(handle.delete(tx)))
     }
 }
 
@@ -182,9 +182,9 @@ impl Profile for ExplicitVersion {
 
     fn delete<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
         tx: &'t TransactionContext,
-        source: &Source<T>,
+        handle: &ObjectHandle<T>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
-        Ok(awaited(source.delete(tx)))
+        Ok(awaited(handle.delete(tx)))
     }
 
     fn target<T: ConcreteEntity<FrameworkOwned = Self, Key: KeyFieldType>>(
@@ -234,11 +234,11 @@ impl Profile for TransactionTimeIntervals {
 
     fn terminate<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
         tx: &'t TransactionContext,
-        source: &Source<T>,
+        handle: &ObjectHandle<T>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
         ending(until)?;
-        Ok(awaited(source.terminate(tx)))
+        Ok(awaited(handle.terminate(tx)))
     }
 
     fn target<T: ConcreteEntity<FrameworkOwned = Self, Key: KeyFieldType>>(
@@ -317,10 +317,10 @@ impl Profile for BitemporalIntervals {
 
     fn terminate<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
         tx: &'t TransactionContext,
-        source: &Source<T>,
+        handle: &ObjectHandle<T>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
-        Ok(awaited(ending!(source.terminate(tx), until)))
+        Ok(awaited(ending!(handle.terminate(tx), until)))
     }
 
     fn target<T: ConcreteEntity<FrameworkOwned = Self, Key: KeyFieldType>>(

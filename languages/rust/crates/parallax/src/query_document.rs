@@ -79,7 +79,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
 struct Document {
     #[serde(deserialize_with = "target")]
     target: String,
-    predicate: Node,
+    predicate: PredicateNode,
     #[serde(rename = "narrowTo", default, deserialize_with = "present")]
     narrow_to: Option<Selection>,
     #[serde(default, deserialize_with = "present")]
@@ -246,7 +246,7 @@ impl<'de> Visitor<'de> for TemporalSelectionVisitor {
                 Range(instant(start), instant(end))
             }
             "history" => {
-                selection.next_value::<Object<Empty>>()?;
+                selection.next_value::<Object<NoFields>>()?;
                 History
             }
             other => {
@@ -337,24 +337,24 @@ fn nulls<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<NullPlacem
 
 /// One predicate node: a mapping of one key, which names the node's kind,
 /// to its body.
-struct Node(Predicate);
+struct PredicateNode(Predicate);
 
-impl<'de> Deserialize<'de> for Node {
+impl<'de> Deserialize<'de> for PredicateNode {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(NodeVisitor)
+        deserializer.deserialize_map(PredicateNodeVisitor)
     }
 }
 
-struct NodeVisitor;
+struct PredicateNodeVisitor;
 
-impl<'de> Visitor<'de> for NodeVisitor {
-    type Value = Node;
+impl<'de> Visitor<'de> for PredicateNodeVisitor {
+    type Value = PredicateNode;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a predicate node: a mapping of one key, naming its kind")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut node: A) -> Result<Node, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut node: A) -> Result<PredicateNode, A::Error> {
         let key: String = node
             .next_key()?
             .ok_or_else(|| de::Error::custom("a predicate node names no kind"))?;
@@ -366,20 +366,20 @@ impl<'de> Visitor<'de> for NodeVisitor {
         })?;
         let read = match kind {
             PredicateNodeKind::Constant(constant) => {
-                node.next_value::<Object<Empty>>()?;
-                Node(Predicate::Constant(constant))
+                node.next_value::<Object<NoFields>>()?;
+                PredicateNode(Predicate::Constant(constant))
             }
             PredicateNodeKind::Compare(operator) => {
-                let Object(Comparison { path, value }) = node.next_value()?;
-                Node(Predicate::Compare {
+                let Object(Compare { path, value }) = node.next_value()?;
+                PredicateNode(Predicate::Compare {
                     operator,
                     subject: subject(path),
                     operand: ScalarInput::Literal(value),
                 })
             }
             PredicateNodeKind::Between => {
-                let Object(Range { path, lower, upper }) = node.next_value()?;
-                Node(Predicate::Between {
+                let Object(Between { path, lower, upper }) = node.next_value()?;
+                PredicateNode(Predicate::Between {
                     subject: subject(path),
                     lower: ScalarInput::Literal(lower),
                     upper: ScalarInput::Literal(upper),
@@ -387,7 +387,7 @@ impl<'de> Visitor<'de> for NodeVisitor {
             }
             PredicateNodeKind::NullCheck { is_null } => {
                 let Object(NullCheck { path }) = node.next_value()?;
-                Node(Predicate::NullCheck {
+                PredicateNode(Predicate::NullCheck {
                     subject: path,
                     is_null,
                 })
@@ -398,7 +398,7 @@ impl<'de> Visitor<'de> for NodeVisitor {
                     value,
                     case_insensitive,
                 }) = node.next_value()?;
-                Node(Predicate::Match {
+                PredicateNode(Predicate::Match {
                     operator,
                     subject: subject(path),
                     pattern: value,
@@ -406,7 +406,7 @@ impl<'de> Visitor<'de> for NodeVisitor {
                 })
             }
             PredicateNodeKind::Membership { negated } => {
-                Node(membership(negated, node.next_value()?))
+                PredicateNode(membership(negated, node.next_value()?))
             }
             PredicateNodeKind::And | PredicateNodeKind::Or => {
                 junction(&key, kind, node.next_value()?)?
@@ -417,8 +417,8 @@ impl<'de> Visitor<'de> for NodeVisitor {
             }
             PredicateNodeKind::Presence { negated } => presence(negated, node.next_value()?),
             PredicateNodeKind::Narrow => {
-                let Object(Narrowing { path, to, operand }) = node.next_value()?;
-                Node(Predicate::Narrow {
+                let Object(Narrow { path, to, operand }) = node.next_value()?;
+                PredicateNode(Predicate::Narrow {
                     path,
                     selection: to.0,
                     operand: Box::new(operand.0),
@@ -440,15 +440,18 @@ fn junction<E: de::Error>(
     key: &str,
     kind: PredicateNodeKind,
     Object(Junction { operands }): Object<Junction>,
-) -> Result<Node, E> {
+) -> Result<PredicateNode, E> {
     if operands.len() < 2 {
         return Err(E::custom(format_args!(
             "`{key}` joins {} operand(s), and a junction joins at least two",
             operands.len()
         )));
     }
-    let operands = operands.into_iter().map(|Node(operand)| operand).collect();
-    Ok(Node(if kind == PredicateNodeKind::And {
+    let operands = operands
+        .into_iter()
+        .map(|PredicateNode(operand)| operand)
+        .collect();
+    Ok(PredicateNode(if kind == PredicateNodeKind::And {
         Predicate::And(operands)
     } else {
         Predicate::Or(operands)
@@ -459,21 +462,24 @@ fn junction<E: de::Error>(
 fn unary(
     kind: PredicateNodeKind,
     Object(Unary {
-        operand: Node(operand),
+        operand: PredicateNode(operand),
     }): Object<Unary>,
-) -> Node {
-    Node(if kind == PredicateNodeKind::Not {
+) -> PredicateNode {
+    PredicateNode(if kind == PredicateNodeKind::Not {
         Predicate::Not(Box::new(operand))
     } else {
         Predicate::Group(Box::new(operand))
     })
 }
 
-/// `exists`, or `notExists` where `negated`, over the body `related` holds.
-fn presence(negated: bool, Object(Related { path, condition }): Object<Related>) -> Node {
-    Node(Predicate::Presence {
+/// `exists`, or `notExists` where `negated`, over a path condition.
+fn presence(
+    negated: bool,
+    Object(PathCondition { path, condition }): Object<PathCondition>,
+) -> PredicateNode {
+    PredicateNode(Predicate::Presence {
         path,
-        condition: condition.map(|Node(condition)| Box::new(condition)),
+        condition: condition.map(|PredicateNode(condition)| Box::new(condition)),
         negated,
     })
 }
@@ -487,34 +493,33 @@ fn membership(negated: bool, Object(Membership { path, values }): Object<Members
     }
 }
 
-/// A quantifier over the body `related`, where `all` always states its
-/// condition.
+/// A quantifier over a path condition, where `all` always states its condition.
 fn quantified<E: de::Error>(
     quantifier: Quantifier,
-    Object(Related { path, condition }): Object<Related>,
-) -> Result<Node, E> {
+    Object(PathCondition { path, condition }): Object<PathCondition>,
+) -> Result<PredicateNode, E> {
     if quantifier == Quantifier::All && condition.is_none() {
         return Err(E::custom(format_args!(
             "`all` over {path} states no `where`, which it always takes"
         )));
     }
-    Ok(Node(Predicate::Quantified {
+    Ok(PredicateNode(Predicate::Quantified {
         quantifier,
         path,
-        condition: condition.map(|Node(condition)| Box::new(condition)),
+        condition: condition.map(|PredicateNode(condition)| Box::new(condition)),
     }))
 }
 
-/// A constant's body, which holds nothing.
+/// An object with no fields, which is the body of a constant and of `history`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Empty {}
+struct NoFields {}
 
 /// The body of a comparison: its subject, or none for the scalar element a
 /// quantifier binds, and one literal.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Comparison {
+struct Compare {
     #[serde(default, deserialize_with = "optional_path")]
     path: Option<FieldPath>,
     value: Literal,
@@ -522,7 +527,7 @@ struct Comparison {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Range {
+struct Between {
     #[serde(default, deserialize_with = "optional_path")]
     path: Option<FieldPath>,
     lower: Literal,
@@ -558,24 +563,24 @@ struct Membership {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Junction {
-    operands: Vec<Node>,
+    operands: Vec<PredicateNode>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Unary {
-    operand: Node,
+    operand: PredicateNode,
 }
 
 /// The body of a quantifier or a presence test: the path it reaches, and
 /// the predicate the scope it binds reads, where it states one.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Related {
+struct PathCondition {
     #[serde(deserialize_with = "path")]
     path: FieldPath,
     #[serde(rename = "where", default, deserialize_with = "present")]
-    condition: Option<Node>,
+    condition: Option<PredicateNode>,
 }
 
 /// An optional clause a document states, which it omits rather than
@@ -591,11 +596,11 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 /// names one in place of the position the enclosing scope is at.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Narrowing {
+struct Narrow {
     #[serde(default, deserialize_with = "optional_path")]
     path: Option<FieldPath>,
     to: Selection,
-    operand: Node,
+    operand: PredicateNode,
 }
 
 /// An operation's subject: the field its path names, or the bound scalar
