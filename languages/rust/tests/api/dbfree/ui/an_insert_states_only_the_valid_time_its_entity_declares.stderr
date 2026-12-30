@@ -9,8 +9,8 @@ error[E0277]: `Insert<'_, Price, NeedsValidFrom>` is not a future
 help: the trait `IntoFuture` is implemented for `Insert<'_, P>`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, ValidFromStated> {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Awaitable> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: required for `Insert<'_, Price, NeedsValidFrom>` to implement `IntoFuture`
 help: remove the `.await`
    |

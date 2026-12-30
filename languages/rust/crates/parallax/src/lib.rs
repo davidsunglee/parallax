@@ -26,8 +26,8 @@ pub use database::{
 };
 pub use edited::{EditSource, Edited};
 pub use entity::{
-    BoundScope, ElementScope, Entity, Field, IgnoringCase, IncludePath, IntoSortKeys, NestedField,
-    RelationshipScope, SortKey, ToMany, ToOne, TopLevelField,
+    BoundScope, ElementScope, Entity, EntityScope, Field, IgnoringCase, IncludePath, IntoSortKeys,
+    NestedField, SortKey, ToMany, ToOne, TopLevelField,
 };
 pub use family::{AbstractEntity, ConcreteEntity, IsA, StatedTargets};
 pub use field_type::FieldType;
@@ -87,8 +87,8 @@ pub use typed_model::{
 };
 pub use value_object::ValueObject;
 pub use write::{
-    Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, IntoWriteLicense,
-    NeedsValidFrom, NextKey, Replace, Replacement, StatedTarget, Terminate, ValidFromStated,
+    Amend, Assignable, Assignment, Awaitable, Delete, Edit, Insert, InsertPayload, Inserted,
+    IntoWriteLicense, NeedsValidFrom, NextKey, Replace, Replacement, StatedTarget, Terminate,
     WireDraft, WireKey, WireObjectInput,
 };
 

@@ -209,6 +209,21 @@ pub fn T::if_tx_start(Self::Key, parallax_core::value::scalar::timestamp::Timest
 pub fn T::if_version(Self::Key, parallax_core::version::Version) -> parallax::StatedTarget<Self> where Self::FrameworkOwned: Versioned, Self::Key: parallax::field_type::KeyFieldType
 pub trait parallax::prelude::ValueObject: core::marker::Sized + 'static
 pub type parallax::prelude::ValueObject::Fields<S>: Tokens
+pub enum parallax::Awaitable
+impl core::clone::Clone for parallax::Awaitable
+pub fn parallax::Awaitable::clone(&self) -> Self
+impl core::fmt::Debug for parallax::Awaitable
+pub fn parallax::Awaitable::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax::Awaitable
+impl core::marker::Forget for parallax::Awaitable
+impl core::marker::Freeze for parallax::Awaitable
+impl core::marker::Move for parallax::Awaitable
+impl core::marker::Send for parallax::Awaitable
+impl core::marker::Sync for parallax::Awaitable
+impl core::marker::Unpin for parallax::Awaitable
+impl core::marker::UnsafeUnpin for parallax::Awaitable
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::Awaitable
+impl core::panic::unwind_safe::UnwindSafe for parallax::Awaitable
 #[non_exhaustive] pub enum parallax::BuildError
 pub parallax::BuildError::Model(parallax_core::formation::ModelIssues)
 pub parallax::BuildError::Registration(alloc::vec::Vec<parallax::RegistrationIssue>)
@@ -268,21 +283,6 @@ impl core::marker::Unpin for parallax::NoEntities
 impl core::marker::UnsafeUnpin for parallax::NoEntities
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::NoEntities
 impl core::panic::unwind_safe::UnwindSafe for parallax::NoEntities
-pub enum parallax::ValidFromStated
-impl core::clone::Clone for parallax::ValidFromStated
-pub fn parallax::ValidFromStated::clone(&self) -> Self
-impl core::fmt::Debug for parallax::ValidFromStated
-pub fn parallax::ValidFromStated::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for parallax::ValidFromStated
-impl core::marker::Forget for parallax::ValidFromStated
-impl core::marker::Freeze for parallax::ValidFromStated
-impl core::marker::Move for parallax::ValidFromStated
-impl core::marker::Send for parallax::ValidFromStated
-impl core::marker::Sync for parallax::ValidFromStated
-impl core::marker::Unpin for parallax::ValidFromStated
-impl core::marker::UnsafeUnpin for parallax::ValidFromStated
-impl core::panic::unwind_safe::RefUnwindSafe for parallax::ValidFromStated
-impl core::panic::unwind_safe::UnwindSafe for parallax::ValidFromStated
 pub enum parallax::Wire
 impl parallax::Wire
 pub fn parallax::Wire::if_tx_start(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax::WireKey>, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::StatedTarget<parallax::Wire>
@@ -603,6 +603,19 @@ impl<'s, L> core::marker::Unpin for parallax::ElementScope<'s, L> where <L as Co
 impl<'s, L> core::marker::UnsafeUnpin for parallax::ElementScope<'s, L> where <L as Collection>::Tokens: core::marker::UnsafeUnpin
 impl<'s, L> core::panic::unwind_safe::RefUnwindSafe for parallax::ElementScope<'s, L> where <L as Collection>::Tokens: core::panic::unwind_safe::RefUnwindSafe
 impl<'s, L> core::panic::unwind_safe::UnwindSafe for parallax::ElementScope<'s, L> where <L as Collection>::Tokens: core::panic::unwind_safe::UnwindSafe
+pub struct parallax::EntityScope<'s, T: parallax::Entity>
+impl<'s, T: parallax::Entity> core::ops::deref::Deref for parallax::EntityScope<'s, T>
+pub type parallax::EntityScope<'s, T>::Target = <T as parallax::Entity>::Fields
+pub fn parallax::EntityScope<'s, T>::deref(&self) -> &Self::Target
+impl<'s, T> core::marker::Forget for parallax::EntityScope<'s, T>
+impl<'s, T> core::marker::Freeze for parallax::EntityScope<'s, T> where <T as parallax::Entity>::Fields: core::marker::Freeze
+impl<'s, T> core::marker::Move for parallax::EntityScope<'s, T>
+impl<'s, T> core::marker::Send for parallax::EntityScope<'s, T> where <T as parallax::Entity>::Fields: core::marker::Send
+impl<'s, T> core::marker::Sync for parallax::EntityScope<'s, T> where <T as parallax::Entity>::Fields: core::marker::Sync
+impl<'s, T> core::marker::Unpin for parallax::EntityScope<'s, T> where <T as parallax::Entity>::Fields: core::marker::Unpin
+impl<'s, T> core::marker::UnsafeUnpin for parallax::EntityScope<'s, T> where <T as parallax::Entity>::Fields: core::marker::UnsafeUnpin
+impl<'s, T> core::panic::unwind_safe::RefUnwindSafe for parallax::EntityScope<'s, T> where <T as parallax::Entity>::Fields: core::panic::unwind_safe::RefUnwindSafe
+impl<'s, T> core::panic::unwind_safe::UnwindSafe for parallax::EntityScope<'s, T> where <T as parallax::Entity>::Fields: core::panic::unwind_safe::UnwindSafe
 pub struct parallax::Field<S, T: parallax::FieldType, R>
 impl<S, T: Collection, R> parallax::Field<S, T, R>
 pub fn parallax::Field<S, T, R>::all<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::ElementScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, <T as >::Element>>) -> parallax::Predicate<O> where S: Within<O>
@@ -760,17 +773,17 @@ impl<E> core::marker::UnsafeUnpin for parallax::IncludePath<E>
 impl<E> core::panic::unwind_safe::RefUnwindSafe for parallax::IncludePath<E>
 impl<E> core::panic::unwind_safe::UnwindSafe for parallax::IncludePath<E>
 pub struct parallax::Insert<'t, P, S>
-impl parallax::Insert<'_, parallax::WireObjectInput, parallax::ValidFromStated>
-pub fn parallax::Insert<'_, parallax::WireObjectInput, parallax::ValidFromStated>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
-pub fn parallax::Insert<'_, parallax::WireObjectInput, parallax::ValidFromStated>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
+impl parallax::Insert<'_, parallax::WireObjectInput, parallax::Awaitable>
+pub fn parallax::Insert<'_, parallax::WireObjectInput, parallax::Awaitable>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
+pub fn parallax::Insert<'_, parallax::WireObjectInput, parallax::Awaitable>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
 impl<'t, T: parallax::ConcreteEntity> parallax::Insert<'t, T, parallax::NeedsValidFrom> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Insert<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::Insert<'t, T, parallax::ValidFromStated>
-impl<T: parallax::ConcreteEntity> parallax::Insert<'_, T, parallax::ValidFromStated> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Insert<'_, T, parallax::ValidFromStated>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
-impl<'t, P: parallax::InsertPayload + 't> core::future::into_future::IntoFuture for parallax::Insert<'t, P, parallax::ValidFromStated>
-pub type parallax::Insert<'t, P, parallax::ValidFromStated>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax::Inserted<<P as parallax::InsertPayload>::Target>, parallax_core::error::Error>> + core::marker::Send + 't)>>
-pub type parallax::Insert<'t, P, parallax::ValidFromStated>::Output = core::result::Result<parallax::Inserted<<P as parallax::InsertPayload>::Target>, parallax_core::error::Error>
-pub fn parallax::Insert<'t, P, parallax::ValidFromStated>::into_future(self) -> Self::IntoFuture
+pub fn parallax::Insert<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::Insert<'t, T, parallax::Awaitable>
+impl<T: parallax::ConcreteEntity> parallax::Insert<'_, T, parallax::Awaitable> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
+pub fn parallax::Insert<'_, T, parallax::Awaitable>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
+impl<'t, P: parallax::InsertPayload + 't> core::future::into_future::IntoFuture for parallax::Insert<'t, P, parallax::Awaitable>
+pub type parallax::Insert<'t, P, parallax::Awaitable>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax::Inserted<<P as parallax::InsertPayload>::Target>, parallax_core::error::Error>> + core::marker::Send + 't)>>
+pub type parallax::Insert<'t, P, parallax::Awaitable>::Output = core::result::Result<parallax::Inserted<<P as parallax::InsertPayload>::Target>, parallax_core::error::Error>
+pub fn parallax::Insert<'t, P, parallax::Awaitable>::into_future(self) -> Self::IntoFuture
 impl<'t, P, S> core::marker::Forget for parallax::Insert<'t, P, S>
 impl<'t, P, S> core::marker::Freeze for parallax::Insert<'t, P, S> where P: core::marker::Freeze
 impl<'t, P, S> core::marker::Move for parallax::Insert<'t, P, S>
@@ -793,7 +806,7 @@ pub type parallax::Inserted<R>::Target = <R as parallax::Representation>::Row
 pub fn parallax::Inserted<R>::deref(&self) -> &<R as parallax::Representation>::Row
 impl<R: parallax::Representation> parallax::EditSource<R> for parallax::Inserted<R>
 impl<R: parallax::Representation> parallax::IntoWriteLicense for &parallax::Inserted<R>
-pub type &parallax::Inserted<R>::Start = parallax::ValidFromStated
+pub type &parallax::Inserted<R>::Start = parallax::Awaitable
 pub type &parallax::Inserted<R>::Target = R
 impl<R> core::marker::Forget for parallax::Inserted<R>
 impl<R> core::marker::Freeze for parallax::Inserted<R>
@@ -902,7 +915,7 @@ pub type parallax::Node<R>::Target = <R as parallax::Representation>::Row
 pub fn parallax::Node<R>::deref(&self) -> &<R as parallax::Representation>::Row
 impl<R: parallax::Representation> parallax::EditSource<R> for parallax::Node<R>
 impl<R: parallax::Representation> parallax::IntoWriteLicense for &parallax::Node<R>
-pub type &parallax::Node<R>::Start = parallax::ValidFromStated
+pub type &parallax::Node<R>::Start = parallax::Awaitable
 pub type &parallax::Node<R>::Target = R
 impl<R> core::marker::Forget for parallax::Node<R>
 impl<R> core::marker::Freeze for parallax::Node<R>
@@ -1068,19 +1081,6 @@ impl core::marker::Unpin for parallax::RegistrationIssue
 impl core::marker::UnsafeUnpin for parallax::RegistrationIssue
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::RegistrationIssue
 impl core::panic::unwind_safe::UnwindSafe for parallax::RegistrationIssue
-pub struct parallax::RelationshipScope<'s, T: parallax::Entity>
-impl<'s, T: parallax::Entity> core::ops::deref::Deref for parallax::RelationshipScope<'s, T>
-pub type parallax::RelationshipScope<'s, T>::Target = <T as parallax::Entity>::Fields
-pub fn parallax::RelationshipScope<'s, T>::deref(&self) -> &Self::Target
-impl<'s, T> core::marker::Forget for parallax::RelationshipScope<'s, T>
-impl<'s, T> core::marker::Freeze for parallax::RelationshipScope<'s, T> where <T as parallax::Entity>::Fields: core::marker::Freeze
-impl<'s, T> core::marker::Move for parallax::RelationshipScope<'s, T>
-impl<'s, T> core::marker::Send for parallax::RelationshipScope<'s, T> where <T as parallax::Entity>::Fields: core::marker::Send
-impl<'s, T> core::marker::Sync for parallax::RelationshipScope<'s, T> where <T as parallax::Entity>::Fields: core::marker::Sync
-impl<'s, T> core::marker::Unpin for parallax::RelationshipScope<'s, T> where <T as parallax::Entity>::Fields: core::marker::Unpin
-impl<'s, T> core::marker::UnsafeUnpin for parallax::RelationshipScope<'s, T> where <T as parallax::Entity>::Fields: core::marker::UnsafeUnpin
-impl<'s, T> core::panic::unwind_safe::RefUnwindSafe for parallax::RelationshipScope<'s, T> where <T as parallax::Entity>::Fields: core::panic::unwind_safe::RefUnwindSafe
-impl<'s, T> core::panic::unwind_safe::UnwindSafe for parallax::RelationshipScope<'s, T> where <T as parallax::Entity>::Fields: core::panic::unwind_safe::UnwindSafe
 pub struct parallax::Replace<'t, R: parallax::Representation, S>
 impl parallax::Replace<'_, parallax::Wire>
 pub fn parallax::Replace<'_, parallax::Wire>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
@@ -1286,11 +1286,11 @@ impl<'t, R, S> !core::panic::unwind_safe::RefUnwindSafe for parallax::Terminate<
 impl<'t, R, S> !core::panic::unwind_safe::UnwindSafe for parallax::Terminate<'t, R, S>
 pub struct parallax::ToMany<S, T: parallax::Entity>
 impl<S, T: parallax::Entity> parallax::ToMany<S, T>
-pub fn parallax::ToMany<S, T>::all<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::RelationshipScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
-pub fn parallax::ToMany<S, T>::any<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::RelationshipScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::ToMany<S, T>::all<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::EntityScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::ToMany<S, T>::any<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::EntityScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
 pub fn parallax::ToMany<S, T>::is_empty<O>(&self) -> parallax::Predicate<O> where S: Within<O>
 pub fn parallax::ToMany<S, T>::narrow<U: parallax::IsA<T>>(self) -> parallax::ToMany<S, U>
-pub fn parallax::ToMany<S, T>::none<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::RelationshipScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::ToMany<S, T>::none<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::EntityScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
 pub fn parallax::ToMany<S, T>::not_empty<O>(&self) -> parallax::Predicate<O> where S: Within<O>
 impl<S, T: parallax::Entity> core::convert::From<parallax::ToMany<S, T>> for parallax::IncludePath<S>
 pub fn parallax::IncludePath<S>::from(parallax::ToMany<S, T>) -> Self
@@ -1309,10 +1309,10 @@ impl<S, T> core::panic::unwind_safe::UnwindSafe for parallax::ToMany<S, T> where
 pub struct parallax::ToOne<S, T: parallax::Entity>
 impl<S, T: parallax::Entity> parallax::ToOne<S, T>
 pub fn parallax::ToOne<S, T>::exists<O>(&self) -> parallax::Predicate<O> where S: Within<O>
-pub fn parallax::ToOne<S, T>::exists_where<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::RelationshipScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::ToOne<S, T>::exists_where<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::EntityScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
 pub fn parallax::ToOne<S, T>::narrow<U: parallax::IsA<T>>(self) -> parallax::ToOne<S, U>
 pub fn parallax::ToOne<S, T>::not_exists<O>(&self) -> parallax::Predicate<O> where S: Within<O>
-pub fn parallax::ToOne<S, T>::not_exists_where<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::RelationshipScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::ToOne<S, T>::not_exists_where<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::EntityScope<'s, T>) -> parallax::Predicate<parallax::BoundScope<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
 impl<S, T: parallax::Entity> core::convert::From<parallax::ToOne<S, T>> for parallax::IncludePath<S>
 pub fn parallax::IncludePath<S>::from(parallax::ToOne<S, T>) -> Self
 impl<S, T: parallax::Entity> core::ops::deref::Deref for parallax::ToOne<S, T>
@@ -1515,7 +1515,7 @@ pub fn parallax::WireObjectInput::clone(&self) -> Self
 impl core::fmt::Debug for parallax::WireObjectInput
 pub fn parallax::WireObjectInput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl parallax::InsertPayload for parallax::WireObjectInput
-pub type parallax::WireObjectInput::Start = parallax::ValidFromStated
+pub type parallax::WireObjectInput::Start = parallax::Awaitable
 pub type parallax::WireObjectInput::Target = parallax::Wire
 impl core::marker::Forget for parallax::WireObjectInput
 impl core::marker::Freeze for parallax::WireObjectInput
@@ -1684,7 +1684,7 @@ pub trait parallax::InsertPayload: parallax::write::sealed::InsertPayload + core
 pub type parallax::InsertPayload::Start
 pub type parallax::InsertPayload::Target: parallax::Representation
 impl parallax::InsertPayload for parallax::WireObjectInput
-pub type parallax::WireObjectInput::Start = parallax::ValidFromStated
+pub type parallax::WireObjectInput::Start = parallax::Awaitable
 pub type parallax::WireObjectInput::Target = parallax::Wire
 impl<T: parallax::ConcreteEntity> parallax::InsertPayload for T
 pub type T::Start = <<T as parallax::Entity>::FrameworkOwned as FrameworkOwned>::ValidFromState
@@ -1704,10 +1704,10 @@ impl<R: parallax::Representation, S> parallax::IntoWriteLicense for parallax::St
 pub type parallax::StatedTarget<R, S>::Start = S
 pub type parallax::StatedTarget<R, S>::Target = R
 impl<R: parallax::Representation> parallax::IntoWriteLicense for &parallax::Inserted<R>
-pub type &parallax::Inserted<R>::Start = parallax::ValidFromStated
+pub type &parallax::Inserted<R>::Start = parallax::Awaitable
 pub type &parallax::Inserted<R>::Target = R
 impl<R: parallax::Representation> parallax::IntoWriteLicense for &parallax::Node<R>
-pub type &parallax::Node<R>::Start = parallax::ValidFromStated
+pub type &parallax::Node<R>::Start = parallax::Awaitable
 pub type &parallax::Node<R>::Target = R
 pub trait parallax::IsA<P: parallax::Entity>: parallax::Entity
 impl<T: parallax::Entity> parallax::IsA<T> for T

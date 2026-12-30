@@ -6,7 +6,7 @@ use parallax_core::{
 };
 
 use crate::read::{FieldWriter, NeedsValidTime, ValidTimeSelected};
-use crate::write::{NeedsValidFrom, ValidFromStated};
+use crate::write::{Awaitable, NeedsValidFrom};
 
 mod sealed {
     pub trait Sealed {}
@@ -112,7 +112,7 @@ impl sealed::Sealed for UnversionedNontemporal {}
 
 impl FrameworkOwned for UnversionedNontemporal {
     type Selection = ValidTimeSelected;
-    type ValidFromState = ValidFromStated;
+    type ValidFromState = Awaitable;
 
     fn of(
         _: EntityMetadata<'_>,
@@ -137,7 +137,7 @@ impl sealed::Sealed for ExplicitVersion {}
 
 impl FrameworkOwned for ExplicitVersion {
     type Selection = ValidTimeSelected;
-    type ValidFromState = ValidFromStated;
+    type ValidFromState = Awaitable;
 
     fn of(
         entity: EntityMetadata<'_>,
@@ -181,7 +181,7 @@ impl sealed::Sealed for TransactionTimeIntervals {}
 
 impl FrameworkOwned for TransactionTimeIntervals {
     type Selection = ValidTimeSelected;
-    type ValidFromState = ValidFromStated;
+    type ValidFromState = Awaitable;
 
     fn of(
         _: EntityMetadata<'_>,
