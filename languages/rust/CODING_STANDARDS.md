@@ -90,8 +90,8 @@ comment: in a signature, a compiler message or another module.
   prints `TypedModelBuilder<NoEntities>`, where it prints an unexported
   marker with its private module path.
 - **A name says what the value holds, not where it is used or what it becomes.**
-  Read the fields before naming. A type that holds a key, indices or a result
-  set says so: `LogicalRowKey`, `DeliveredRowIndices`, `FetchedResultSet`.
+  Read the fields before naming. A type that holds a key, a location or a
+  result set says so: `LogicalRowKey`, `EntryLocation`, `ReturnedResultSet`.
 - **The public names use one word for one meaning.** An enum that says which
   kind of thing a value is ends in `Kind`, a transaction is written out, and
   what a stream reads is a page: `DatabaseErrorKind`, `TransactionContext`,
