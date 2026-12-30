@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use observed_reads::{page_of, runtime, stream_orders};
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, CellError, CleanupCode, NeutralType, PortError,
-    ReleaseDisposition, ReleaseOutcome, Runtime,
+    AcquisitionError, CellError, CleanupCode, ConnectionAcquisitionReason,
+    ConnectionReleaseDisposition, ConnectionReleaseOutcome, NeutralType, PortError, Runtime,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
@@ -77,7 +77,7 @@ fn a_failed_statement_fails_its_page_and_that_the_stream() {
 
 #[test]
 fn a_page_that_gets_no_connection_fails_on_its_acquisition_and_releases_nothing() {
-    let refused = AcquisitionError::new(AcquisitionReason::Timeout, None);
+    let refused = AcquisitionError::new(ConnectionAcquisitionReason::Timeout, None);
     let port = ScriptedPort::answering([Answer::Unacquired(
         PortError::Acquisition(refused),
         suspect(),
@@ -96,7 +96,10 @@ fn a_page_that_gets_no_connection_fails_on_its_acquisition_and_releases_nothing(
     let acquisition = &recorder.events()[3];
     assert_eq!(
         acquisition.cleanup(),
-        Some((ReleaseDisposition::Invalidated, &[CleanupCode::Suspect][..]))
+        Some((
+            ConnectionReleaseDisposition::Invalidated,
+            &[CleanupCode::Suspect][..]
+        ))
     );
     assert_eq!(recorder.resource_reports(), []);
 }
@@ -163,7 +166,7 @@ fn a_stream_dropped_in_a_page_fails_the_page_and_is_closed_early() {
     assert_eq!(
         recorder.events()[7].cleanup(),
         Some((
-            ReleaseDisposition::Unconfirmed,
+            ConnectionReleaseDisposition::Unconfirmed,
             &[CleanupCode::NotAwaited][..]
         ))
     );
@@ -181,7 +184,7 @@ fn an_observed_page_waits_for_its_release_before_it_is_handed_out() {
             scripted_port::yielded().await;
         }
         assert_eq!(recorder.transcript().last().unwrap(), "releaseStarted 5<2");
-        port.settle(ReleaseOutcome::returned());
+        port.settle(ConnectionReleaseOutcome::returned());
     };
     let (settled, streamed) = run_woken(scripted_port::both(settling, stream_orders(&runtime, 1)));
     assert_eq!((settled, streamed.is_ok()), ((), true));

@@ -13,16 +13,16 @@ use super::{CleanupOccasion, PortError, ResourceReportSink};
 /// What releasing a connection established, and the conditions it met on the
 /// way, in the order it met them.
 #[derive(Debug, Clone)]
-pub struct ReleaseOutcome {
-    disposition: ReleaseDisposition,
+pub struct ConnectionReleaseOutcome {
+    disposition: ConnectionReleaseDisposition,
     issues: Vec<CleanupIssue>,
 }
 
-impl ReleaseOutcome {
+impl ConnectionReleaseOutcome {
     #[must_use]
     pub const fn returned() -> Self {
         Self {
-            disposition: ReleaseDisposition::Returned,
+            disposition: ConnectionReleaseDisposition::Returned,
             issues: Vec::new(),
         }
     }
@@ -31,7 +31,7 @@ impl ReleaseOutcome {
     #[must_use]
     pub fn invalidated(issue: CleanupIssue) -> Self {
         Self {
-            disposition: ReleaseDisposition::Invalidated,
+            disposition: ConnectionReleaseDisposition::Invalidated,
             issues: vec![issue],
         }
     }
@@ -40,7 +40,7 @@ impl ReleaseOutcome {
     #[must_use]
     pub fn unconfirmed(issue: CleanupIssue) -> Self {
         Self {
-            disposition: ReleaseDisposition::Unconfirmed,
+            disposition: ConnectionReleaseDisposition::Unconfirmed,
             issues: vec![issue],
         }
     }
@@ -53,7 +53,7 @@ impl ReleaseOutcome {
     }
 
     #[must_use]
-    pub fn disposition(&self) -> ReleaseDisposition {
+    pub fn disposition(&self) -> ConnectionReleaseDisposition {
         self.disposition
     }
 
@@ -73,7 +73,7 @@ impl ReleaseOutcome {
 
 /// How a release ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReleaseDisposition {
+pub enum ConnectionReleaseDisposition {
     /// The handoff completed. Whether the pool keeps the connection is its
     /// own concern.
     Returned,
@@ -84,7 +84,7 @@ pub enum ReleaseDisposition {
     Unconfirmed,
 }
 
-impl ReleaseDisposition {
+impl ConnectionReleaseDisposition {
     /// The disposition as `m-execution-lifecycle` spells it.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -223,7 +223,7 @@ pub type EndingFuture = Pin<Box<dyn Future<Output = EndedTransaction> + Send>>;
 pub struct PendingRelease(Progress);
 
 enum Progress {
-    Settled(ReleaseOutcome, ResourceReportSink),
+    Settled(ConnectionReleaseOutcome, ResourceReportSink),
     Running(Arc<SettlementSlot>),
     Answered,
 }
@@ -231,7 +231,7 @@ enum Progress {
 impl PendingRelease {
     /// A release already complete.
     #[must_use]
-    pub fn settled(outcome: ReleaseOutcome, sink: &ResourceReportSink) -> Self {
+    pub fn settled(outcome: ConnectionReleaseOutcome, sink: &ResourceReportSink) -> Self {
         Self(Progress::Settled(outcome, sink.clone()))
     }
 
@@ -253,12 +253,12 @@ impl PendingRelease {
 }
 
 impl Future for PendingRelease {
-    type Output = ReleaseOutcome;
+    type Output = ConnectionReleaseOutcome;
 
     /// # Panics
     ///
     /// When polled after it answered.
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<ReleaseOutcome> {
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<ConnectionReleaseOutcome> {
         let progress = &mut self.get_mut().0;
         match std::mem::replace(progress, Progress::Answered) {
             Progress::Settled(outcome, _) => Poll::Ready(outcome),
@@ -299,11 +299,11 @@ impl fmt::Debug for PendingRelease {
 /// has let go of every lock of its own.
 pub struct ReleaseSettlement {
     slot: Arc<SettlementSlot>,
-    outcome: Option<ReleaseOutcome>,
+    outcome: Option<ConnectionReleaseOutcome>,
 }
 
 impl ReleaseSettlement {
-    pub fn settle(mut self, outcome: ReleaseOutcome) {
+    pub fn settle(mut self, outcome: ConnectionReleaseOutcome) {
         self.outcome = Some(outcome);
     }
 }
@@ -311,10 +311,9 @@ impl ReleaseSettlement {
 impl Drop for ReleaseSettlement {
     fn drop(&mut self) {
         let outcome = self.outcome.take();
-        self.slot.settle(
-            outcome
-                .unwrap_or_else(|| ReleaseOutcome::unconfirmed(CleanupCode::HandoffFailed.into())),
-        );
+        self.slot.settle(outcome.unwrap_or_else(|| {
+            ConnectionReleaseOutcome::unconfirmed(CleanupCode::HandoffFailed.into())
+        }));
     }
 }
 
@@ -334,7 +333,7 @@ struct SettlementSlot {
 enum SlotState {
     /// Unsettled, with the task last seen awaiting it.
     Awaited(Option<Waker>),
-    Settled(ReleaseOutcome),
+    Settled(ConnectionReleaseOutcome),
     /// Answered, or dropped before it was: nobody awaits it any more.
     Unawaited,
 }
@@ -348,7 +347,7 @@ impl SettlementSlot {
         std::mem::replace(&mut *self.state(), state)
     }
 
-    fn poll(&self, context: &Context<'_>) -> Poll<ReleaseOutcome> {
+    fn poll(&self, context: &Context<'_>) -> Poll<ConnectionReleaseOutcome> {
         let mut state = self.state();
         match std::mem::replace(&mut *state, SlotState::Unawaited) {
             SlotState::Settled(outcome) => Poll::Ready(outcome),
@@ -359,7 +358,7 @@ impl SettlementSlot {
         }
     }
 
-    fn settle(&self, outcome: ReleaseOutcome) {
+    fn settle(&self, outcome: ConnectionReleaseOutcome) {
         let mut state = self.state();
         if matches!(*state, SlotState::Unawaited) {
             drop(state);

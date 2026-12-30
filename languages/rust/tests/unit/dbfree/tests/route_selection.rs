@@ -10,30 +10,30 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, CleanupCode, CleanupIssue, CleanupOccasion, DatabaseError,
-    Dialect, FailedAcquisition, FallbackReason, NativeFailure, PortError, ReadPolicy,
-    ReleaseDisposition, ReleaseOutcome, ResourceReport, ResourceReportSink, Route, RouteFailure,
-    RouteSelection, RouteStep, acquire_routed,
+    AcquisitionError, CleanupCode, CleanupIssue, CleanupOccasion, ConnectionAcquisitionReason,
+    ConnectionReleaseDisposition, ConnectionReleaseOutcome, DatabaseError, Dialect,
+    FailedAcquisition, FallbackReason, NativeFailure, PortError, ReadPolicy, ResourceReport,
+    ResourceReportSink, Route, RouteFailure, RouteSelection, RouteStep, acquire_routed,
 };
 
 const BUDGET: Duration = Duration::from_secs(10);
 
-fn disposed(code: CleanupCode) -> ReleaseOutcome {
-    ReleaseOutcome::invalidated(code.into())
+fn disposed(code: CleanupCode) -> ConnectionReleaseOutcome {
+    ConnectionReleaseOutcome::invalidated(code.into())
 }
 
 /// A route that gave no connection, for `reason`.
-fn refused(reason: AcquisitionReason) -> RouteFailure {
+fn refused(reason: ConnectionAcquisitionReason) -> RouteFailure {
     AcquisitionError::new(reason, None).into()
 }
 
 /// A route whose connection was lost as it was set up, and released as
 /// `release` says.
-fn lost(lost_unused: bool, release: ReleaseOutcome) -> RouteFailure {
+fn lost(lost_unused: bool, release: ConnectionReleaseOutcome) -> RouteFailure {
     RouteFailure {
         release: Some(release),
         lost_unused,
-        ..refused(AcquisitionReason::Unavailable)
+        ..refused(ConnectionAcquisitionReason::Unavailable)
     }
 }
 
@@ -48,13 +48,16 @@ fn refused_statement() -> RouteFailure {
     };
     RouteFailure {
         error: PortError::Database(DatabaseError::classify(&Dialect::POSTGRES, refusal)),
-        release: Some(ReleaseOutcome::returned()),
+        release: Some(ConnectionReleaseOutcome::returned()),
         lost_unused: false,
     }
 }
 
-fn disposition(failure: &RouteFailure) -> Option<ReleaseDisposition> {
-    failure.release.as_ref().map(ReleaseOutcome::disposition)
+fn disposition(failure: &RouteFailure) -> Option<ConnectionReleaseDisposition> {
+    failure
+        .release
+        .as_ref()
+        .map(ConnectionReleaseOutcome::disposition)
 }
 
 /// How an acquisition under `policy` ends whose first route fails with
@@ -69,7 +72,7 @@ fn walked(policy: ReadPolicy, first: RouteFailure) -> (FailedAcquisition, Vec<Ro
             steps.borrow_mut().push(step);
             let failure = first
                 .take()
-                .unwrap_or_else(|| refused(AcquisitionReason::Timeout));
+                .unwrap_or_else(|| refused(ConnectionAcquisitionReason::Timeout));
             ready(Err(failure))
         }));
         match acquiring.poll(&mut Context::from_waker(Waker::noop())) {
@@ -100,7 +103,7 @@ fn a_policy_gives_each_route_it_tries_its_share_of_one_budget() {
             vec![preferred, alone(Route::Writer)],
         ),
     ] {
-        let (_, steps) = walked(policy, refused(AcquisitionReason::Unavailable));
+        let (_, steps) = walked(policy, refused(ConnectionAcquisitionReason::Unavailable));
         assert_eq!(steps, expected, "{policy:?}");
     }
 }
@@ -109,14 +112,14 @@ fn a_policy_gives_each_route_it_tries_its_share_of_one_budget() {
 fn only_an_unavailable_reader_or_one_lost_unused_moves_a_preferred_acquisition() {
     let moves = [
         (
-            refused(AcquisitionReason::Unavailable),
+            refused(ConnectionAcquisitionReason::Unavailable),
             FallbackReason::Unavailable,
             None,
         ),
         (
             lost(true, disposed(CleanupCode::StateUnreadable)),
             FallbackReason::ConnectionLost,
-            Some(ReleaseDisposition::Invalidated),
+            Some(ConnectionReleaseDisposition::Invalidated),
         ),
     ];
     for (first, reason, release) in moves {
@@ -132,20 +135,20 @@ fn only_an_unavailable_reader_or_one_lost_unused_moves_a_preferred_acquisition()
     }
 
     let refusals = [
-        AcquisitionReason::Timeout,
-        AcquisitionReason::QueueRejected,
-        AcquisitionReason::Closed,
-        AcquisitionReason::PreparationFailed,
-        AcquisitionReason::AuthorizationFailed,
-        AcquisitionReason::AuthenticationRefused,
-        AcquisitionReason::CredentialsRefused,
+        ConnectionAcquisitionReason::Timeout,
+        ConnectionAcquisitionReason::QueueRejected,
+        ConnectionAcquisitionReason::Closed,
+        ConnectionAcquisitionReason::PreparationFailed,
+        ConnectionAcquisitionReason::AuthorizationFailed,
+        ConnectionAcquisitionReason::AuthenticationRefused,
+        ConnectionAcquisitionReason::CredentialsRefused,
     ]
     .map(refused);
     let kept = [
         lost(false, disposed(CleanupCode::StateUnreadable)),
         lost(
             true,
-            ReleaseOutcome::unconfirmed(CleanupCode::HandoffFailed.into()),
+            ConnectionReleaseOutcome::unconfirmed(CleanupCode::HandoffFailed.into()),
         ),
         refused_statement(),
     ];
@@ -210,7 +213,7 @@ fn a_reader_left_behind_reports_its_release_unless_the_failure_carries_it() {
     assert_eq!(
         [
             left_the_reader(Some(of_its_own)),
-            left_the_reader(Some(refused(AcquisitionReason::Timeout))),
+            left_the_reader(Some(refused(ConnectionAcquisitionReason::Timeout))),
             left_the_reader(None),
         ],
         [

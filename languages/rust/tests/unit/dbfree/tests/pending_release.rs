@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
 use parallax_core::{
-    CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, PendingRelease, ReleaseDisposition,
-    ReleaseOutcome, ResourceReport, ResourceReportSink, Route, RouteReadiness,
+    CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, ConnectionReleaseDisposition,
+    ConnectionReleaseOutcome, PendingRelease, ResourceReport, ResourceReportSink, Route,
+    RouteReadiness,
 };
 
 type Reports = Arc<Mutex<Vec<ResourceReport>>>;
@@ -34,16 +35,16 @@ fn in_operation(code: CleanupCode) -> ResourceReport {
     }
 }
 
-fn disposed() -> ReleaseOutcome {
-    ReleaseOutcome::invalidated(CleanupCode::Suspect.into())
+fn disposed() -> ConnectionReleaseOutcome {
+    ConnectionReleaseOutcome::invalidated(CleanupCode::Suspect.into())
 }
 
-fn told(outcome: &ReleaseOutcome) -> (ReleaseDisposition, Vec<CleanupCode>) {
+fn told(outcome: &ConnectionReleaseOutcome) -> (ConnectionReleaseDisposition, Vec<CleanupCode>) {
     let codes = outcome.issues().iter().map(CleanupIssue::code);
     (outcome.disposition(), codes.collect())
 }
 
-fn polled(release: &mut PendingRelease, waker: &Waker) -> Poll<ReleaseOutcome> {
+fn polled(release: &mut PendingRelease, waker: &Waker) -> Poll<ConnectionReleaseOutcome> {
     Pin::new(release).poll(&mut Context::from_waker(waker))
 }
 
@@ -59,7 +60,10 @@ impl Wake for Woken {
 #[test]
 fn an_awaited_release_gives_its_awaiter_the_outcome_and_reports_nothing() {
     let (sink, reports) = reporting();
-    let expected = (ReleaseDisposition::Invalidated, vec![CleanupCode::Suspect]);
+    let expected = (
+        ConnectionReleaseDisposition::Invalidated,
+        vec![CleanupCode::Suspect],
+    );
 
     let mut settled = PendingRelease::settled(disposed(), &sink);
     let Poll::Ready(outcome) = polled(&mut settled, Waker::noop()) else {
@@ -115,12 +119,15 @@ fn a_release_dropped_unawaited_reports_its_issues_once_in_either_order() {
 #[test]
 fn a_release_that_met_no_problem_is_never_reported() {
     let (sink, reports) = reporting();
-    drop(PendingRelease::settled(ReleaseOutcome::returned(), &sink));
-    let unknown = ReleaseOutcome::unconfirmed(CleanupCode::NotAwaited.into());
+    drop(PendingRelease::settled(
+        ConnectionReleaseOutcome::returned(),
+        &sink,
+    ));
+    let unknown = ConnectionReleaseOutcome::unconfirmed(CleanupCode::NotAwaited.into());
     drop(PendingRelease::settled(unknown, &sink));
     let (settlement, release) = PendingRelease::running(&sink);
     drop(release);
-    settlement.settle(ReleaseOutcome::returned());
+    settlement.settle(ConnectionReleaseOutcome::returned());
     assert_eq!(made(&reports), []);
 }
 
@@ -135,7 +142,7 @@ fn a_settlement_dropped_unsettled_leaves_the_release_unconfirmed() {
     assert_eq!(
         told(&outcome),
         (
-            ReleaseDisposition::Unconfirmed,
+            ConnectionReleaseDisposition::Unconfirmed,
             vec![CleanupCode::HandoffFailed]
         )
     );
@@ -201,7 +208,7 @@ fn a_report_reads_as_fixed_text_and_leaves_an_issue_s_cause_out() {
     );
     sink.report_cleanup(
         CleanupOccasion::Operation,
-        &ReleaseOutcome::invalidated(issue),
+        &ConnectionReleaseOutcome::invalidated(issue),
     );
     let [report] = made(&reports)[..] else {
         panic!("one issue makes one report");

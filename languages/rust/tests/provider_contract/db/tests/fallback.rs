@@ -12,9 +12,9 @@ use common::{
     served, session,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, CleanupCode, CleanupOccasion, ConnectionSource, DatabasePort,
-    FallbackReason, IsolationLevel, Password, PortConnection, ReadPolicy, Route, RouteSelection,
-    RoutedConnection, TransactionEnd, TxnMode, TxnOpening,
+    AccessMode, CleanupCode, CleanupOccasion, ConnectionAcquisitionReason, ConnectionSource,
+    DatabasePort, FallbackReason, IsolationLevel, Password, PortConnection, ReadPolicy, Route,
+    RouteSelection, RoutedConnection, TransactionEnd, TxnMode, TxnOpening,
 };
 use parallax_fixture_db::{DEFAULT_ROLE, REFUSED_ROLE, TENANT_ROLE, TcpRelay, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresEndpoint, PostgresRole};
@@ -99,7 +99,11 @@ impl Relayed {
         let refused = lease_on(self.runtime.as_ref(), Route::Reader).await.err();
         assert_eq!(
             ended(&refused.unwrap()),
-            (Route::Reader, Some(AcquisitionReason::Unavailable), None)
+            (
+                Route::Reader,
+                Some(ConnectionAcquisitionReason::Unavailable),
+                None
+            )
         );
     }
 
@@ -159,7 +163,7 @@ async fn a_busy_reader_fails_a_preferred_acquisition_after_half_the_budget() {
     let waited = started.elapsed();
     assert_eq!(
         ended_on_the_reader(refused),
-        Some(AcquisitionReason::Timeout)
+        Some(ConnectionAcquisitionReason::Timeout)
     );
     assert!(waited >= SHORT / 2 && waited < SHORT, "{waited:?}");
 }
@@ -177,12 +181,12 @@ async fn a_reader_that_refuses_the_work_keeps_it_from_the_writer() {
     routed.reading.offer(Password::new("wrong"));
     assert_eq!(
         ended_on_the_reader(routed.prefer_reader().await),
-        Some(AcquisitionReason::AuthenticationRefused)
+        Some(ConnectionAcquisitionReason::AuthenticationRefused)
     );
     routed.reading.refuse();
     assert_eq!(
         ended_on_the_reader(routed.prefer_reader().await),
-        Some(AcquisitionReason::CredentialsRefused)
+        Some(ConnectionAcquisitionReason::CredentialsRefused)
     );
     routed.reading.offer(routed.database.password());
 
@@ -191,20 +195,20 @@ async fn a_reader_that_refuses_the_work_keeps_it_from_the_writer() {
     let denied = source.acquire(ReadPolicy::ReaderPreferred, None).await;
     assert_eq!(
         ended_on_the_reader(denied),
-        Some(AcquisitionReason::AuthorizationFailed)
+        Some(ConnectionAcquisitionReason::AuthorizationFailed)
     );
 
     let _also_held = routed.hold_reader().await;
     assert_eq!(
         ended_on_the_reader(routed.prefer_reader().await),
-        Some(AcquisitionReason::QueueRejected)
+        Some(ConnectionAcquisitionReason::QueueRejected)
     );
     drop(held);
 
     routed.runtime.close();
     assert_eq!(
         ended_on_the_reader(routed.prefer_reader().await),
-        Some(AcquisitionReason::Closed)
+        Some(ConnectionAcquisitionReason::Closed)
     );
 }
 
@@ -215,7 +219,7 @@ async fn a_dial_unanswered_within_the_reader_s_half_moves_only_in_a_known_outage
     routed.stall_dials();
     assert_eq!(
         ended_on_the_reader(routed.prefer_reader().await),
-        Some(AcquisitionReason::Timeout)
+        Some(ConnectionAcquisitionReason::Timeout)
     );
 
     routed.lose_reader().await;
@@ -242,7 +246,11 @@ async fn both_routes_spend_one_budget() {
     assert_eq!(failed.selection, moved_for(FallbackReason::Unavailable));
     assert_eq!(
         ended(&failed),
-        (Route::Writer, Some(AcquisitionReason::Timeout), None)
+        (
+            Route::Writer,
+            Some(ConnectionAcquisitionReason::Timeout),
+            None
+        )
     );
     assert_eq!(
         failed.to_string(),
@@ -310,11 +318,11 @@ async fn a_runtime_closed_in_a_reader_s_outage_ends_preferred_acquisitions_on_th
     routed.runtime.close();
     assert_eq!(
         ended_on_the_reader(routed.prefer_reader().await),
-        Some(AcquisitionReason::Closed)
+        Some(ConnectionAcquisitionReason::Closed)
     );
     assert_eq!(
         ended_on_the_reader(trying.await),
-        Some(AcquisitionReason::Closed)
+        Some(ConnectionAcquisitionReason::Closed)
     );
 }
 
@@ -334,7 +342,11 @@ async fn a_strict_reader_waits_its_whole_budget_beside_the_one_that_tries_it() {
     assert_eq!(selection, moved_for(FallbackReason::Unavailable));
     assert_eq!(
         refused,
-        (Route::Reader, Some(AcquisitionReason::Unavailable), None)
+        (
+            Route::Reader,
+            Some(ConnectionAcquisitionReason::Unavailable),
+            None
+        )
     );
     assert!(waited >= SHORT, "{waited:?}");
 }
@@ -352,7 +364,7 @@ async fn a_reader_with_an_idle_connection_serves_through_an_outage_and_ends_it()
     routed.stall_dials();
     assert_eq!(
         ended_on_the_reader(routed.prefer_reader().await),
-        Some(AcquisitionReason::Timeout)
+        Some(ConnectionAcquisitionReason::Timeout)
     );
 }
 
@@ -367,14 +379,14 @@ async fn a_set_up_past_the_reader_s_half_is_a_timeout_though_an_outage_is_on_rec
         let refused = lease_on(routed.runtime.as_ref(), Route::Reader).await;
         assert_eq!(
             ended(&refused.err().unwrap()).1,
-            Some(AcquisitionReason::Unavailable)
+            Some(ConnectionAcquisitionReason::Unavailable)
         );
     };
     let acquiring = source.acquire(ReadPolicy::ReaderPreferred, None);
     let (refused, ()) = tokio::join!(acquiring, losing);
     assert_eq!(
         ended_on_the_reader(refused),
-        Some(AcquisitionReason::Timeout)
+        Some(ConnectionAcquisitionReason::Timeout)
     );
 }
 
@@ -394,7 +406,7 @@ async fn a_transaction_opened_past_the_reader_s_half_is_a_timeout() {
         ended(&failed),
         (
             Route::Reader,
-            Some(AcquisitionReason::Timeout),
+            Some(ConnectionAcquisitionReason::Timeout),
             Some(invalidated(CleanupCode::NotIdle))
         )
     );
@@ -482,7 +494,7 @@ async fn a_reader_lost_later_or_asked_for_strictly_ends_the_acquisition_there() 
             ended(&failed),
             (
                 Route::Reader,
-                Some(AcquisitionReason::Unavailable),
+                Some(ConnectionAcquisitionReason::Unavailable),
                 Some(invalidated(CleanupCode::StateUnreadable))
             )
         );
@@ -511,7 +523,7 @@ async fn a_writer_that_gives_nothing_leaves_the_lost_reader_s_disposal_on_the_fa
         ended(&failed),
         (
             Route::Writer,
-            Some(AcquisitionReason::QueueRejected),
+            Some(ConnectionAcquisitionReason::QueueRejected),
             Some(invalidated(CleanupCode::StateUnreadable))
         )
     );

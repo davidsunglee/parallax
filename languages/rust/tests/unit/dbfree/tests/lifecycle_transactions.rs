@@ -15,11 +15,11 @@ use std::time::Duration;
 
 use observed_reads::{TICKET, amend, answering, drained, held, orders, runtime, serving, transact};
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, BoxError, CleanupCode, Concurrency, Error,
-    ExecutionEvent, IsolationLevel, KeySequence, LifecycleHandler, LifecycleProvider,
-    OrderedWriteResult, PortError, ReadPlan, ReadPurpose, ReleaseDisposition, ResourceReport,
-    RetryPolicy, RootExecution, Runtime, StatementOutcome, StreamRead, TransactionEnd,
-    TransactionError, TransactionOptions, TxnAttempt, Value,
+    AccessMode, AcquisitionError, BoxError, CleanupCode, Concurrency, ConnectionAcquisitionReason,
+    ConnectionReleaseDisposition, Error, ExecutionEvent, IsolationLevel, KeySequence,
+    LifecycleHandler, LifecycleProvider, OrderedWriteResult, PortError, ReadPlan, ReadPurpose,
+    ResourceReport, RetryPolicy, RootExecution, Runtime, StatementOutcome, StreamRead,
+    TransactionEnd, TransactionError, TransactionOptions, TxnAttempt, Value,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
@@ -163,8 +163,10 @@ fn one_order() -> Answer {
     answering([&[&[1]]])
 }
 
-const NOT_AWAITED: (ReleaseDisposition, &[CleanupCode]) =
-    (ReleaseDisposition::Unconfirmed, &[CleanupCode::NotAwaited]);
+const NOT_AWAITED: (ConnectionReleaseDisposition, &[CleanupCode]) = (
+    ConnectionReleaseDisposition::Unconfirmed,
+    &[CleanupCode::NotAwaited],
+);
 
 /// How every transaction that begins opens its transcript.
 const BEGUN: [&str; 4] = [
@@ -535,7 +537,7 @@ fn an_attempt_blames_a_failure_its_caller_propagates_and_not_one_its_caller_repl
 
 #[test]
 fn an_attempt_that_cannot_begin_is_caused_by_its_acquisition_and_has_no_verdict() {
-    let unavailable = AcquisitionError::new(AcquisitionReason::Unavailable, None);
+    let unavailable = AcquisitionError::new(ConnectionAcquisitionReason::Unavailable, None);
     let cases = [
         (
             vec![Answer::Unacquired(

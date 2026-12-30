@@ -1,10 +1,5 @@
 pub mod parallax
 pub use parallax::AccessMode
-pub use parallax::AcquisitionFailure
-pub use parallax::AcquisitionFinished
-pub use parallax::AcquisitionOutcome
-pub use parallax::AcquisitionReason
-pub use parallax::AcquisitionStarted
 pub use parallax::ActivityFailure
 pub use parallax::AdaptiveBackoff
 pub use parallax::AllocatorSettingsChanged
@@ -29,6 +24,15 @@ pub use parallax::ColumnPosition
 pub use parallax::ColumnTier
 pub use parallax::ColumnType
 pub use parallax::Concurrency
+pub use parallax::ConnectionAcquisitionFailure
+pub use parallax::ConnectionAcquisitionFinished
+pub use parallax::ConnectionAcquisitionOutcome
+pub use parallax::ConnectionAcquisitionReason
+pub use parallax::ConnectionAcquisitionStarted
+pub use parallax::ConnectionReleaseDisposition
+pub use parallax::ConnectionReleaseFinished
+pub use parallax::ConnectionReleaseOutcome
+pub use parallax::ConnectionReleaseStarted
 pub use parallax::ConversionError
 pub use parallax::CredentialSource
 pub use parallax::DatabaseBinding
@@ -64,7 +68,6 @@ pub use parallax::FlushFinished
 pub use parallax::FlushOutcome
 pub use parallax::FlushStarted
 pub use parallax::FlushTrigger
-pub use parallax::HandlerError
 pub use parallax::IndexMetadata
 pub use parallax::InheritanceMetadata
 pub use parallax::InheritanceStrategy
@@ -73,6 +76,7 @@ pub use parallax::IsolationLevel
 pub use parallax::JoinMetadata
 pub use parallax::KeySequence
 pub use parallax::LifecycleHandler
+pub use parallax::LifecycleHandlerError
 pub use parallax::LifecycleProvider
 pub use parallax::Literal
 pub use parallax::LiteralNumber
@@ -91,7 +95,7 @@ pub use parallax::NumericParameters
 pub use parallax::ObjectKey
 pub use parallax::Password
 pub use parallax::PersistenceMode
-pub use parallax::PoolMeasurements
+pub use parallax::PoolMetrics
 pub use parallax::PoolMetricsSource
 pub use parallax::PoolObservation
 pub use parallax::PoolPurpose
@@ -108,10 +112,6 @@ pub use parallax::RelationshipCardinality
 pub use parallax::RelationshipKind
 pub use parallax::RelationshipMetadata
 pub use parallax::RelationshipOrderMetadata
-pub use parallax::ReleaseDisposition
-pub use parallax::ReleaseFinished
-pub use parallax::ReleaseOutcome
-pub use parallax::ReleaseStarted
 pub use parallax::ResolvedSequence
 pub use parallax::ResolvedTable
 pub use parallax::ResourceReport
@@ -128,11 +128,11 @@ pub use parallax::Statement
 pub use parallax::StorageLayout
 pub use parallax::StoredDataIssue
 pub use parallax::StoredValuePathStep
-pub use parallax::StreamBatchFinished
-pub use parallax::StreamBatchOutcome
-pub use parallax::StreamBatchStarted
 pub use parallax::StreamFinished
 pub use parallax::StreamOutcome
+pub use parallax::StreamPageFinished
+pub use parallax::StreamPageOutcome
+pub use parallax::StreamPageStarted
 pub use parallax::StreamStarted
 pub use parallax::Table
 pub use parallax::TableRelocated

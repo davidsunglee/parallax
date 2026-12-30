@@ -6,7 +6,7 @@ use common::{
     Counted, RETURNED, WriterLeases, acquisition_reason, backend, database, eventually, open,
     released,
 };
-use parallax_core::AcquisitionReason;
+use parallax_core::ConnectionAcquisitionReason;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn upkeep_opens_the_minimum() {
@@ -97,6 +97,6 @@ async fn a_credential_refused_after_readiness_is_reported_at_acquisition() {
     let refused = runtime.login_source().lease(None).await.err();
     assert_eq!(
         refused.as_ref().and_then(acquisition_reason),
-        Some(AcquisitionReason::CredentialsRefused)
+        Some(ConnectionAcquisitionReason::CredentialsRefused)
     );
 }

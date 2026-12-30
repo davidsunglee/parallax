@@ -10,9 +10,9 @@ use common::{
     invalidated, open, open_within, released, statement, told,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, CleanupCode, ConnectionSource, DatabaseAuthorization,
-    DatabasePort, EndedTransaction, IsolationLevel, NeutralType, PortConnection, PortError,
-    ReleaseDisposition, TransactionEnd, TxnMode, Value,
+    AccessMode, CleanupCode, ConnectionAcquisitionReason, ConnectionReleaseDisposition,
+    ConnectionSource, DatabaseAuthorization, DatabasePort, EndedTransaction, IsolationLevel,
+    NeutralType, PortConnection, PortError, TransactionEnd, TxnMode, Value,
 };
 use parallax_fixture_db::{
     APPLICATION_LOGIN, DEFAULT_ROLE, QUOTED_ROLE, REFUSED_ROLE, TENANT_ROLE, TestDatabase,
@@ -69,7 +69,7 @@ async fn next_login_session(runtime: &dyn DatabasePort) -> Value {
     identity.0
 }
 
-fn reason<T>(refused: &Result<T, PortError>) -> Option<AcquisitionReason> {
+fn reason<T>(refused: &Result<T, PortError>) -> Option<ConnectionAcquisitionReason> {
     refused.as_ref().err().and_then(acquisition_reason)
 }
 
@@ -226,7 +226,7 @@ async fn a_role_the_server_refuses_fails_the_acquisition_untold_and_disposes_of_
                 .unwrap();
             assert_eq!(
                 acquisition_reason(&refused),
-                Some(AcquisitionReason::AuthorizationFailed)
+                Some(ConnectionAcquisitionReason::AuthorizationFailed)
             );
             let told = told(&refused);
             assert!(!told.contains(role), "{told}");
@@ -375,7 +375,7 @@ fn a_reset_answered_after_the_budget_is_spent_disposes_of_the_session() {
 async fn unanswered_setup(
     text: &'static str,
     transaction: Option<TxnMode>,
-) -> Option<AcquisitionReason> {
+) -> Option<ConnectionAcquisitionReason> {
     let database = database().await;
     let relay = database.relay().await;
     let endpoint = database.application_endpoint_through(&relay);
@@ -392,7 +392,7 @@ async fn unanswered_setup(
     let _held = source.lease(None).await.unwrap();
     assert_eq!(
         reason(&source.lease(None).await),
-        Some(AcquisitionReason::Timeout),
+        Some(ConnectionAcquisitionReason::Timeout),
         "one connection serves one lease"
     );
     reason(&refused)
@@ -402,7 +402,7 @@ async fn unanswered_setup(
 async fn a_role_unanswered_within_the_budget_is_a_timeout() {
     assert_eq!(
         unanswered_setup("set role", None).await,
-        Some(AcquisitionReason::Timeout)
+        Some(ConnectionAcquisitionReason::Timeout)
     );
 }
 
@@ -410,7 +410,7 @@ async fn a_role_unanswered_within_the_budget_is_a_timeout() {
 async fn a_transaction_unopened_after_its_role_was_taken_is_a_timeout() {
     assert_eq!(
         unanswered_setup("start transaction", Some(WRITABLE)).await,
-        Some(AcquisitionReason::Timeout)
+        Some(ConnectionAcquisitionReason::Timeout)
     );
 }
 
@@ -446,7 +446,10 @@ async fn a_role_taken_after_the_budget_is_spent_admits_nothing() {
     let first = poll_fn(|context| Poll::Ready(acquiring.as_mut().poll(context).is_ready())).await;
     assert!(!first, "the role awaits the server");
     tokio::time::sleep(SHORT_BUDGET).await;
-    assert_eq!(reason(&acquiring.await), Some(AcquisitionReason::Timeout));
+    assert_eq!(
+        reason(&acquiring.await),
+        Some(ConnectionAcquisitionReason::Timeout)
+    );
     assert_ne!(next_login_session(runtime.as_ref()).await, session);
 }
 
@@ -465,7 +468,7 @@ async fn a_transaction_opened_under_a_role_on_a_runtime_closed_meanwhile_is_refu
         relay.resume();
     };
     let (refused, ()) = tokio::join!(source.lease(Some(WRITABLE)), closing);
-    assert_eq!(reason(&refused), Some(AcquisitionReason::Closed));
+    assert_eq!(reason(&refused), Some(ConnectionAcquisitionReason::Closed));
     eventually("every session closing", || async {
         database.sessions().await == 0
     })
@@ -491,7 +494,10 @@ async fn a_session_lost_while_its_role_is_taken_is_unavailable() {
         relay.resume();
     };
     let (refused, ()) = tokio::join!(source.lease(None), losing);
-    assert_eq!(reason(&refused), Some(AcquisitionReason::Unavailable));
+    assert_eq!(
+        reason(&refused),
+        Some(ConnectionAcquisitionReason::Unavailable)
+    );
     next_login_session(runtime.as_ref()).await;
 }
 
@@ -515,7 +521,7 @@ fn a_reset_its_stopped_runtime_never_ran_leaves_the_release_unconfirmed() {
     assert_eq!(
         caller.block_on(released(release)),
         (
-            ReleaseDisposition::Unconfirmed,
+            ConnectionReleaseDisposition::Unconfirmed,
             Some(CleanupCode::HandoffFailed)
         )
     );

@@ -11,25 +11,25 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, DatabaseBinding, DatabaseErrorKind, Dialect,
-    Error, ErrorKind, FailedAcquisition, IsolationLevel, Location, ModelEdition, ModelSelection,
-    ObjectQuery, PortError, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route,
-    Runtime, ServingModel, StandaloneRead, TransactionEnd, TransactionError, TransactionOptions,
-    TxnAttempt,
+    AccessMode, AcquisitionError, ConnectionAcquisitionReason, DatabaseBinding, DatabaseErrorKind,
+    Dialect, Error, ErrorKind, FailedAcquisition, IsolationLevel, Location, ModelEdition,
+    ModelSelection, ObjectQuery, PortError, Predicate, ReadPlan, ReadPolicy, ReadPurpose,
+    RetryPolicy, Route, Runtime, ServingModel, StandaloneRead, TransactionEnd, TransactionError,
+    TransactionOptions, TxnAttempt,
 };
 use scripted_port::{Answer, Bare, PortCall, ScriptedPort, WALLET, model, run, sqlstate};
 
 /// No connection could be had in time.
 fn starved() -> Answer {
-    unacquired(AcquisitionReason::Timeout)
+    unacquired(ConnectionAcquisitionReason::Timeout)
 }
 
 /// No server answered.
 fn unreached() -> Answer {
-    unacquired(AcquisitionReason::Unavailable)
+    unacquired(ConnectionAcquisitionReason::Unavailable)
 }
 
-fn unacquired(reason: AcquisitionReason) -> Answer {
+fn unacquired(reason: ConnectionAcquisitionReason) -> Answer {
     Answer::Failure(PortError::Acquisition(AcquisitionError::new(reason, None)))
 }
 

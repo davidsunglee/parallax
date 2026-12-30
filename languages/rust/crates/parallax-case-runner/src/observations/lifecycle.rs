@@ -8,7 +8,7 @@ use std::iter::successors;
 use std::time::Duration;
 
 use parallax::{ExecutionId, LifecycleProvider};
-use parallax_core::{CleanupCode, ReleaseDisposition, RetryPolicy, Statement};
+use parallax_core::{CleanupCode, ConnectionReleaseDisposition, RetryPolicy, Statement};
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use parallax_yaml_json::{Float, JsonValue};
 
@@ -295,7 +295,7 @@ fn attribution(event: &RecordedEvent) -> Option<(&'static str, JsonValue)> {
 }
 
 /// The disposition a cleanup established, and each issue it met.
-fn cleanup(disposition: ReleaseDisposition, issues: &[CleanupCode]) -> Payload {
+fn cleanup(disposition: ConnectionReleaseDisposition, issues: &[CleanupCode]) -> Payload {
     let issue = |code: &CleanupCode| {
         object([
             ("phase", string(code.phase().name())),

@@ -21,7 +21,7 @@ pub(crate) use connection::{
     AcquisitionActivity, ConnectionHold, ConnectionOwner, ReleaseActivity, Unacquired,
 };
 pub(crate) use database_call::{CallEnd, CallParent, FinishedCall, FinishedCalls};
-pub(crate) use statement_owner::{FetchActivity, FlushActivity, ReadActivity, StreamBatchActivity};
+pub(crate) use statement_owner::{FetchActivity, FlushActivity, ReadActivity, StreamPageActivity};
 pub(crate) use stream::StreamActivity;
 pub(crate) use transaction::{AttemptActivity, InvocationActivity};
 

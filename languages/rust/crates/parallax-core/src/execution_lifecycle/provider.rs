@@ -41,7 +41,7 @@ pub trait LifecycleProvider: Send + Sync + 'static {
 
     /// Told that a handler this provider opened failed and receives nothing
     /// more of its root.
-    fn report_handler_error(&self, _error: &HandlerError) {}
+    fn report_handler_error(&self, _error: &LifecycleHandlerError) {}
 
     /// Told a fact about the Database's connections that no handler received.
     /// An adapter's own task may make the call, and so may a drop.
@@ -98,8 +98,8 @@ pub trait LifecycleHandler: Send + 'static {
     /// the provider that opened it. The operation is unaffected.
     fn handle(&mut self, event: &ExecutionEvent<'_>) -> Result<(), BoxError>;
 
-    /// The handler's name in a [`HandlerError`]: its type's, unless it states
-    /// another.
+    /// The handler's name in a [`LifecycleHandlerError`]: its type's, unless it
+    /// states another.
     fn type_name(&self) -> &'static str {
         type_name::<Self>()
     }
@@ -186,7 +186,7 @@ impl RootExecution {
 /// The failure of a handler, which receives nothing more of its root. It names
 /// the event by position alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HandlerError {
+pub struct LifecycleHandlerError {
     pub(super) execution_id: ExecutionId,
     pub(super) sequence: u64,
     pub(super) activity_id: u64,
@@ -195,7 +195,7 @@ pub struct HandlerError {
     pub(super) diagnostic: FailureDiagnostic,
 }
 
-impl HandlerError {
+impl LifecycleHandlerError {
     #[must_use]
     pub fn execution_id(&self) -> ExecutionId {
         self.execution_id
@@ -389,19 +389,19 @@ impl InstalledProviders {
     }
 
     /// As [`Self::open_read`], the stream that is a root of its own, in pages of
-    /// `batch_size` roots. Its dropped activities fail with what `abandonment`
+    /// `page_size` roots. Its dropped activities fail with what `abandonment`
     /// makes.
     pub(crate) fn open_stream(
         &self,
         target: &EntityIdentity,
         purpose: ReadPurpose,
-        batch_size: u64,
+        page_size: u64,
         edition: &ModelEdition,
         abandonment: fn() -> Error,
     ) -> Result<StreamActivity, Error> {
         let root = self.open_root(RootExecutionKind::Stream, abandonment)?;
         Ok(root.map_or(StreamActivity::unobserved(), |root| {
-            StreamActivity::root(&root, target, purpose, batch_size, edition)
+            StreamActivity::root(&root, target, purpose, page_size, edition)
         }))
     }
 

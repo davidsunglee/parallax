@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionOutcome, ActivityFailure, AttemptFailure, BoxError, CleanupCode, CleanupIssue,
+    ActivityFailure, AttemptFailure, BoxError, CleanupCode, CleanupIssue,
+    ConnectionAcquisitionOutcome, ConnectionReleaseDisposition, ConnectionReleaseOutcome,
     DatabaseCallFinished, DatabaseCallOutcome, DatabaseErrorKind, DatabaseFailureDiagnostic,
-    EntityIdentity, ExecutionEvent, ExecutionId, FailureDiagnostic, FlushOutcome, HandlerError,
-    LifecycleHandler, LifecycleProvider, ModelEdition, ReadOutcome, ReadPurpose,
-    ReleaseDisposition, ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution, RouteSelection,
-    Statement, StreamBatchOutcome, StreamOutcome, TransactionAttemptOutcome,
-    TransactionInvocationOutcome, TransactionInvocationStarted,
+    EntityIdentity, ExecutionEvent, ExecutionId, FailureDiagnostic, FlushOutcome, LifecycleHandler,
+    LifecycleHandlerError, LifecycleProvider, ModelEdition, ReadOutcome, ReadPurpose,
+    ResourceReport, RetryPolicy, RootExecution, RouteSelection, Statement, StreamOutcome,
+    StreamPageOutcome, TransactionAttemptOutcome, TransactionInvocationOutcome,
+    TransactionInvocationStarted,
 };
 
 /// A provider that accepts every root and records each event, handler failure
@@ -25,7 +26,7 @@ pub struct LifecycleRecorder(Arc<Mutex<Record>>);
 struct Record {
     roots: Vec<RootExecution>,
     events: Vec<RecordedEvent>,
-    handler_errors: Vec<HandlerError>,
+    handler_errors: Vec<LifecycleHandlerError>,
     resource_reports: Vec<ResourceReport>,
 }
 
@@ -57,7 +58,7 @@ impl LifecycleRecorder {
     }
 
     #[must_use]
-    pub fn handler_errors(&self) -> Vec<HandlerError> {
+    pub fn handler_errors(&self) -> Vec<LifecycleHandlerError> {
         self.record().handler_errors.clone()
     }
 
@@ -77,7 +78,7 @@ impl LifecycleProvider for LifecycleRecorder {
         })))
     }
 
-    fn report_handler_error(&self, error: &HandlerError) {
+    fn report_handler_error(&self, error: &LifecycleHandlerError) {
         self.record().handler_errors.push(error.clone());
     }
 
@@ -207,7 +208,7 @@ pub enum FieldValue {
     Duration(Duration),
     RetryPolicy(RetryPolicy),
     /// How a release ended, and each condition it met, in the order met.
-    Cleanup(ReleaseDisposition, Vec<CleanupCode>),
+    Cleanup(ConnectionReleaseDisposition, Vec<CleanupCode>),
 }
 
 impl fmt::Display for RecordedEvent {
@@ -315,7 +316,7 @@ impl RecordedEvent {
 
     /// How the release the event tells of ended, and each condition it met.
     #[must_use]
-    pub fn cleanup(&self) -> Option<(ReleaseDisposition, &[CleanupCode])> {
+    pub fn cleanup(&self) -> Option<(ConnectionReleaseDisposition, &[CleanupCode])> {
         self.read(
             EventField::Cleanup,
             FieldType::Cleanup,
@@ -408,7 +409,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
             "streamStarted",
             with(
                 asked(event.target(), event.purpose(), event.edition()),
-                [(EventField::BatchSize, FieldValue::Count(event.batch_size()))],
+                [(EventField::BatchSize, FieldValue::Count(event.page_size()))],
             ),
         ),
         ExecutionEvent::StreamFinished(event) => (
@@ -419,30 +420,30 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
                 StreamOutcome::Failed(failure) => activity_failure("failed", failure),
             },
         ),
-        ExecutionEvent::StreamBatchStarted(_) => ("streamBatchStarted", Vec::new()),
-        ExecutionEvent::StreamBatchFinished(event) => (
+        ExecutionEvent::StreamPageStarted(_) => ("streamBatchStarted", Vec::new()),
+        ExecutionEvent::StreamPageFinished(event) => (
             "streamBatchFinished",
             match event.outcome() {
-                StreamBatchOutcome::Completed => outcome("completed"),
-                StreamBatchOutcome::Failed(failure) => activity_failure("failed", failure),
+                StreamPageOutcome::Completed => outcome("completed"),
+                StreamPageOutcome::Failed(failure) => activity_failure("failed", failure),
             },
         ),
-        ExecutionEvent::AcquisitionStarted(event) => {
+        ExecutionEvent::ConnectionAcquisitionStarted(event) => {
             let policy = event.policy().map(|policy| text(policy.name()));
             (
                 "acquisitionStarted",
                 with([], policy.map(|policy| (EventField::Policy, policy))),
             )
         }
-        ExecutionEvent::AcquisitionFinished(event) => (
+        ExecutionEvent::ConnectionAcquisitionFinished(event) => (
             "acquisitionFinished",
             with(
                 acquired(event.outcome()),
                 [(EventField::Duration, FieldValue::Duration(event.duration()))],
             ),
         ),
-        ExecutionEvent::ReleaseStarted(_) => ("releaseStarted", Vec::new()),
-        ExecutionEvent::ReleaseFinished(event) => (
+        ExecutionEvent::ConnectionReleaseStarted(_) => ("releaseStarted", Vec::new()),
+        ExecutionEvent::ConnectionReleaseFinished(event) => (
             "releaseFinished",
             vec![
                 cleanup(event.cleanup()),
@@ -526,10 +527,12 @@ fn attempted(ended: TransactionAttemptOutcome<'_>) -> Fields {
     }
 }
 
-fn acquired(answer: AcquisitionOutcome<'_>) -> Fields {
+fn acquired(answer: ConnectionAcquisitionOutcome<'_>) -> Fields {
     match answer {
-        AcquisitionOutcome::Acquired(route) => with(outcome("acquired"), selection(route)),
-        AcquisitionOutcome::Failed(failure) => failed("failed", failure.diagnostic())
+        ConnectionAcquisitionOutcome::Acquired(route) => {
+            with(outcome("acquired"), selection(route))
+        }
+        ConnectionAcquisitionOutcome::Failed(failure) => failed("failed", failure.diagnostic())
             .into_iter()
             .chain([(EventField::Reason, text(failure.reason().name()))])
             .chain(failure.selection().into_iter().flat_map(selection))
@@ -558,7 +561,7 @@ fn selection(route: RouteSelection) -> Fields {
         .collect()
 }
 
-fn cleanup(release: &ReleaseOutcome) -> Field {
+fn cleanup(release: &ConnectionReleaseOutcome) -> Field {
     let issues = release.issues().iter().map(CleanupIssue::code).collect();
     (
         EventField::Cleanup,

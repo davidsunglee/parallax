@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionReason, AuthorizationError, CleanupOccasion, ConfigurationError, ConnectionSource,
-    DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect, IsolationLevel,
-    PoolMetricsSource, PoolPurpose, PoolSample, PortConnection, PortError, PortFuture,
-    ResourceReportSink, Route, RouteCapabilities, RouteFailure, RouteReadiness, StartupError,
-    StartupPhase, TaskId,
+    AuthorizationError, CleanupOccasion, ConfigurationError, ConnectionAcquisitionReason,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
+    Dialect, IsolationLevel, PoolMetricsSource, PoolPurpose, PoolSample, PortConnection, PortError,
+    PortFuture, ResourceReportSink, Route, RouteCapabilities, RouteFailure, RouteReadiness,
+    StartupError, StartupPhase, TaskId,
 };
 use tokio::task;
 use tokio::time::Instant;
@@ -179,7 +179,7 @@ async fn readiness(
 fn outage(error: &PortError) -> bool {
     matches!(error, PortError::Acquisition(acquisition) if matches!(
         acquisition.reason(),
-        AcquisitionReason::Unavailable | AcquisitionReason::Timeout
+        ConnectionAcquisitionReason::Unavailable | ConnectionAcquisitionReason::Timeout
     ))
 }
 
@@ -308,9 +308,9 @@ impl Pools {
                 (reader.pool(), reader.readiness())
             }
         };
-        pool.measurements()
-            .map_or(PoolSample::Detached, |measurements| PoolSample::Available {
-                measurements,
+        pool.metrics()
+            .map_or(PoolSample::Detached, |metrics| PoolSample::Available {
+                measurements: metrics,
                 readiness,
             })
     }

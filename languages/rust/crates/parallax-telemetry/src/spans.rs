@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use parallax::{
-    AcquisitionOutcome, Concurrency, DatabaseCallKind, DatabaseErrorKind, ExecutionEvent,
+    Concurrency, ConnectionAcquisitionOutcome, DatabaseCallKind, DatabaseErrorKind, ExecutionEvent,
     FailureDiagnostic, FallbackReason, ModelEdition, ReadPolicy, RouteSelection,
 };
 use tracing::field::{Empty, display};
@@ -63,7 +63,7 @@ pub(crate) fn open(settings: &Settings, event: &ExecutionEvent<'_>, parent: &Spa
             "parallax.rollback_message" = Empty,
             "parallax.rollback_stacktrace" = Empty,
         ),
-        ExecutionEvent::AcquisitionStarted(acquisition) => activity_span!(
+        ExecutionEvent::ConnectionAcquisitionStarted(acquisition) => activity_span!(
             "parallax.acquisition",
             settings,
             event,
@@ -74,7 +74,7 @@ pub(crate) fn open(settings: &Settings, event: &ExecutionEvent<'_>, parent: &Spa
             "parallax.acquisition_reason" = Empty,
             "parallax.duration_ns" = Empty,
         ),
-        ExecutionEvent::ReleaseStarted(_) => activity_span!(
+        ExecutionEvent::ConnectionReleaseStarted(_) => activity_span!(
             "parallax.release",
             settings,
             event,
@@ -106,7 +106,7 @@ fn open_operation(settings: &Settings, event: &ExecutionEvent<'_>, parent: &Span
             "parallax.stream", settings, event, parent,
             "parallax.target" = %stream.target(),
             "parallax.purpose" = stream.purpose().name(),
-            "parallax.batch_size" = stream.batch_size(),
+            "parallax.batch_size" = stream.page_size(),
             "parallax.edition" = stream.edition().map(ModelEdition::as_str),
         ),
         _ => activity_span!("parallax.stream_batch", settings, event, parent,),
@@ -170,17 +170,19 @@ pub(crate) fn record_ending(
 ) {
     span.record("parallax.outcome", ending.outcome);
     match event {
-        ExecutionEvent::AcquisitionFinished(acquisition) => {
+        ExecutionEvent::ConnectionAcquisitionFinished(acquisition) => {
             span.record("parallax.duration_ns", nanoseconds(acquisition.duration()));
             match acquisition.outcome() {
-                AcquisitionOutcome::Acquired(selection) => record_selection(span, Some(selection)),
-                AcquisitionOutcome::Failed(failure) => {
+                ConnectionAcquisitionOutcome::Acquired(selection) => {
+                    record_selection(span, Some(selection));
+                }
+                ConnectionAcquisitionOutcome::Failed(failure) => {
                     span.record("parallax.acquisition_reason", failure.reason().name());
                     record_selection(span, failure.selection());
                 }
             }
         }
-        ExecutionEvent::ReleaseFinished(release) => {
+        ExecutionEvent::ConnectionReleaseFinished(release) => {
             span.record("parallax.duration_ns", nanoseconds(release.duration()));
             let held = nanoseconds(release.hold_duration());
             span.record("parallax.hold_duration_ns", held);

@@ -4,8 +4,8 @@ use super::{CallParent, ConnectionOwner, Ending, ObservedActivity, ObservedRoot}
 use crate::error::Error;
 use crate::execution_lifecycle::event::{
     ExecutionEvent, FlushFinished, FlushOutcome, FlushStarted, FlushTrigger, ReadFinished,
-    ReadOutcome, ReadPurpose, ReadStarted, StreamBatchFinished, StreamBatchOutcome,
-    StreamBatchStarted,
+    ReadOutcome, ReadPurpose, ReadStarted, StreamPageFinished, StreamPageOutcome,
+    StreamPageStarted,
 };
 use crate::model::EntityIdentity;
 use crate::provenance::ModelEdition;
@@ -93,30 +93,29 @@ impl Drop for ReadActivity {
 }
 
 /// The reading of one page of a stream.
-pub(crate) struct StreamBatchActivity(Option<ObservedActivity>);
+pub(crate) struct StreamPageActivity(Option<ObservedActivity>);
 
-impl StreamBatchActivity {
+impl StreamPageActivity {
     pub(super) fn under(stream: Option<&ObservedActivity>) -> Self {
         Self(stream.and_then(|stream| {
             stream.start_child(|envelope| {
-                ExecutionEvent::StreamBatchStarted(StreamBatchStarted { envelope })
+                ExecutionEvent::StreamPageStarted(StreamPageStarted { envelope })
             })
         }))
     }
 
     fn finish(&mut self, ending: Ending<'_, ()>) {
-        if let Some(batch) = self.0.take() {
-            batch.finish(ending, |envelope, ended| {
-                let outcome = ended.map_or_else(StreamBatchOutcome::Failed, |()| {
-                    StreamBatchOutcome::Completed
-                });
-                ExecutionEvent::StreamBatchFinished(StreamBatchFinished { envelope, outcome })
+        if let Some(page) = self.0.take() {
+            page.finish(ending, |envelope, ended| {
+                let outcome =
+                    ended.map_or_else(StreamPageOutcome::Failed, |()| StreamPageOutcome::Completed);
+                ExecutionEvent::StreamPageFinished(StreamPageFinished { envelope, outcome })
             });
         }
     }
 }
 
-impl FetchActivity for StreamBatchActivity {
+impl FetchActivity for StreamPageActivity {
     fn call_parent(&self) -> CallParent<'_> {
         CallParent::of(self.0.as_ref())
     }
@@ -130,7 +129,7 @@ impl FetchActivity for StreamBatchActivity {
     }
 }
 
-impl Drop for StreamBatchActivity {
+impl Drop for StreamPageActivity {
     fn drop(&mut self) {
         self.finish(Ending::AsReported);
     }

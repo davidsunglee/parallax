@@ -4,7 +4,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::{CleanupCode, ReleaseOutcome, Route, RouteReadiness};
+use super::{CleanupCode, ConnectionReleaseOutcome, Route, RouteReadiness};
 
 /// One classified fact about a runtime's resources, displayed as one fixed
 /// sentence. It carries no server's text and names no endpoint.
@@ -116,9 +116,9 @@ impl ResourceReportSink {
         Self(None)
     }
 
-    /// Reports each of the [problems](ReleaseOutcome::problems) `release` met,
-    /// in order.
-    pub fn report_cleanup(&self, occasion: CleanupOccasion, release: &ReleaseOutcome) {
+    /// Reports each of the [problems](ConnectionReleaseOutcome::problems) `release`
+    /// met, in order.
+    pub fn report_cleanup(&self, occasion: CleanupOccasion, release: &ConnectionReleaseOutcome) {
         if let Some(report) = &self.0 {
             for code in release.problems() {
                 report(&ResourceReport::Cleanup { occasion, code });

@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parallax::{
-    AcquisitionOutcome, DatabaseCallStarted, EntityIdentity, ExecutionEvent, ReleaseOutcome,
+    ConnectionAcquisitionOutcome, ConnectionReleaseOutcome, DatabaseCallStarted, EntityIdentity,
+    ExecutionEvent,
 };
 use tracing::Span;
 use tracing::dispatcher::{Dispatch, get_default, with_default};
@@ -135,7 +136,7 @@ pub(crate) struct Totals {
     pub(crate) attempts: u64,
     pub(crate) reads: u64,
     pub(crate) flushes: u64,
-    pub(crate) stream_batches: u64,
+    pub(crate) stream_pages: u64,
     pub(crate) database_calls: u64,
     pub(crate) database_duration_ns: u64,
     pub(crate) returned_rows: u64,
@@ -148,7 +149,7 @@ impl Totals {
             ExecutionEvent::TransactionAttemptStarted(_) => self.attempts += 1,
             ExecutionEvent::ReadStarted(_) => self.reads += 1,
             ExecutionEvent::FlushStarted(_) => self.flushes += 1,
-            ExecutionEvent::StreamBatchStarted(_) => self.stream_batches += 1,
+            ExecutionEvent::StreamPageStarted(_) => self.stream_pages += 1,
             _ => {}
         }
     }
@@ -170,12 +171,12 @@ pub(crate) fn nanoseconds(duration: Duration) -> u64 {
 
 /// What the release established that `event` tells of. The Database reports its
 /// problems nowhere else, since a handler received the event.
-fn cleanup_of<'e>(event: &ExecutionEvent<'e>) -> Option<&'e ReleaseOutcome> {
+fn cleanup_of<'e>(event: &ExecutionEvent<'e>) -> Option<&'e ConnectionReleaseOutcome> {
     match event {
-        ExecutionEvent::ReleaseFinished(release) => Some(release.cleanup()),
-        ExecutionEvent::AcquisitionFinished(acquisition) => match acquisition.outcome() {
-            AcquisitionOutcome::Failed(failure) => failure.cleanup(),
-            AcquisitionOutcome::Acquired(_) => None,
+        ExecutionEvent::ConnectionReleaseFinished(release) => Some(release.cleanup()),
+        ExecutionEvent::ConnectionAcquisitionFinished(acquisition) => match acquisition.outcome() {
+            ConnectionAcquisitionOutcome::Failed(failure) => failure.cleanup(),
+            ConnectionAcquisitionOutcome::Acquired(_) => None,
         },
         _ => None,
     }
@@ -315,7 +316,7 @@ impl RootTrace {
             }
             for code in cleanup_of(event)
                 .into_iter()
-                .flat_map(ReleaseOutcome::problems)
+                .flat_map(ConnectionReleaseOutcome::problems)
             {
                 logs::write_cleanup(settings, context, event, code);
             }

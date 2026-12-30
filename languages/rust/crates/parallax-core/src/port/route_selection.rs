@@ -5,8 +5,9 @@ use std::fmt;
 use std::time::Duration;
 
 use super::{
-    AccessMode, AcquisitionReason, IsolationLevel, PendingRelease, PortConnection, PortError,
-    ReleaseDisposition, ReleaseOutcome, ResourceReportSink, RouteFailure,
+    AccessMode, ConnectionAcquisitionReason, ConnectionReleaseDisposition,
+    ConnectionReleaseOutcome, IsolationLevel, PendingRelease, PortConnection, PortError,
+    ResourceReportSink, RouteFailure,
 };
 use crate::error::{Error, ErrorKind};
 
@@ -241,14 +242,17 @@ pub struct RouteStep {
 /// it may: the route gave no connection because it was unavailable, or gave
 /// one that was lost unused and has been disposed of.
 fn fallback_reason(failure: &RouteFailure) -> Option<FallbackReason> {
-    let disposition = failure.release.as_ref().map(ReleaseOutcome::disposition);
+    let disposition = failure
+        .release
+        .as_ref()
+        .map(ConnectionReleaseOutcome::disposition);
     match (&failure.error, disposition) {
         (PortError::Acquisition(refused), None)
-            if refused.reason() == AcquisitionReason::Unavailable =>
+            if refused.reason() == ConnectionAcquisitionReason::Unavailable =>
         {
             Some(FallbackReason::Unavailable)
         }
-        (_, Some(ReleaseDisposition::Invalidated)) if failure.lost_unused => {
+        (_, Some(ConnectionReleaseDisposition::Invalidated)) if failure.lost_unused => {
             Some(FallbackReason::ConnectionLost)
         }
         _ => None,

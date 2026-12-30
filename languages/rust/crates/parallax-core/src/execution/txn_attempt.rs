@@ -267,7 +267,7 @@ impl<X> TxnAttempt<X> {
             .await
     }
 
-    /// Opens the stream of what `plan` reads in pages of `batch_size` roots, for
+    /// Opens the stream of what `plan` reads in pages of `page_size` roots, for
     /// `purpose`, and answers it with the plan of its first page. It flushes and
     /// reads nothing.
     ///
@@ -278,16 +278,16 @@ impl<X> TxnAttempt<X> {
     pub fn stream(
         &self,
         plan: ReadPlan,
-        batch_size: u64,
+        page_size: u64,
         purpose: ReadPurpose,
     ) -> Result<(StreamRead<'_, X>, ReadPlan), Error> {
         self.refuse_reentry()?;
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
-        let first = plan.streamed(batch_size)?;
+        let first = plan.streamed(page_size)?;
         let target = first.target(self.adopted.model());
-        let activity = self.activity.stream(target, purpose, batch_size);
+        let activity = self.activity.stream(target, purpose, page_size);
         Ok((StreamRead::of_attempt(self, activity), first))
     }
 
@@ -301,7 +301,7 @@ impl<X> TxnAttempt<X> {
         self.refuse_reentry()?;
         self.flush(FlushTrigger::ReadDependency).await?;
         let origin = self.read_origin();
-        self.run_fetch(stream.batch(), plan, |fetched| Ok((fetched, origin)))
+        self.run_fetch(stream.page(), plan, |fetched| Ok((fetched, origin)))
             .await
     }
 

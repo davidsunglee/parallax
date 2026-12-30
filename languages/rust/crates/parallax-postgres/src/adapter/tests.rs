@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::thread;
 
 use parallax_core::{
-    AcquisitionReason, ConfigurationError, DatabaseAdapter, Password, PortError,
+    ConfigurationError, ConnectionAcquisitionReason, DatabaseAdapter, Password, PortError,
     ResourceReportSink, StartupPhase,
 };
 
@@ -95,8 +95,11 @@ fn agreeing_to_tls(handshake: &'static [u8]) -> String {
 #[tokio::test]
 async fn a_handshake_broken_off_is_an_outage_and_one_gone_wrong_is_a_refusal() {
     for (handshake, reason) in [
-        (b"".as_slice(), AcquisitionReason::Unavailable),
-        (b"no handshake", AcquisitionReason::PreparationFailed),
+        (b"".as_slice(), ConnectionAcquisitionReason::Unavailable),
+        (
+            b"no handshake",
+            ConnectionAcquisitionReason::PreparationFailed,
+        ),
     ] {
         let refused = refusal(trusting(&agreeing_to_tls(handshake)).min_size(0)).await;
         assert_eq!(
@@ -108,7 +111,7 @@ async fn a_handshake_broken_off_is_an_outage_and_one_gone_wrong_is_a_refusal() {
 
 /// Where readiness stopped and why, for a startup failure an acquisition
 /// caused before any connection was taken.
-fn unready(refused: Option<&PortError>) -> Option<(StartupPhase, AcquisitionReason)> {
+fn unready(refused: Option<&PortError>) -> Option<(StartupPhase, ConnectionAcquisitionReason)> {
     match refused {
         Some(PortError::Startup(startup)) => match startup.cause() {
             PortError::Acquisition(error) if startup.release().is_none() => {
@@ -125,7 +128,10 @@ async fn an_unreachable_server_fails_readiness_as_unavailable() {
     let refused = refusal(unreachable()).await;
     assert_eq!(
         unready(refused.as_ref()),
-        Some((StartupPhase::Acquire, AcquisitionReason::Unavailable))
+        Some((
+            StartupPhase::Acquire,
+            ConnectionAcquisitionReason::Unavailable
+        ))
     );
     let cause = refused
         .as_ref()

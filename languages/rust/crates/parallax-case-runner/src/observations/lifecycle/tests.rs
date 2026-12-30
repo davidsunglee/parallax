@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use parallax_core::{CleanupCode, ReleaseDisposition};
+use parallax_core::{CleanupCode, ConnectionReleaseDisposition};
 use parallax_lifecycle_recorder::{EventField, FieldValue, RecordedEvent};
 use parallax_yaml_json::{JsonValue, parse_yaml, to_json};
 
@@ -40,7 +40,10 @@ fn took(field: EventField) -> Field {
     (field, FieldValue::Duration(Duration::from_millis(7)))
 }
 
-fn released<const N: usize>(disposition: ReleaseDisposition, issues: [CleanupCode; N]) -> Field {
+fn released<const N: usize>(
+    disposition: ConnectionReleaseDisposition,
+    issues: [CleanupCode; N],
+) -> Field {
     let cleanup = FieldValue::Cleanup(disposition, issues.to_vec());
     (EventField::Cleanup, cleanup)
 }
@@ -97,7 +100,10 @@ fn a_failure_projects_to_the_event_its_case_states() {
                 [
                     text(EventField::Reason, "preparation-failed"),
                     text(EventField::Route, "writer"),
-                    released(ReleaseDisposition::Invalidated, [CleanupCode::NotIdle]),
+                    released(
+                        ConnectionReleaseDisposition::Invalidated,
+                        [CleanupCode::NotIdle],
+                    ),
                     took(EventField::Duration),
                 ],
             ),
@@ -114,7 +120,7 @@ fn a_failure_projects_to_the_event_its_case_states() {
             "releaseFinished",
             vec![
                 released(
-                    ReleaseDisposition::Unconfirmed,
+                    ConnectionReleaseDisposition::Unconfirmed,
                     [CleanupCode::HandoffFailed],
                 ),
                 took(EventField::Duration),
@@ -197,7 +203,7 @@ fn a_cleanup_states_each_issue_in_the_order_it_met_them() {
     projects(
         "releaseFinished",
         vec![
-            released(ReleaseDisposition::Unconfirmed, issues),
+            released(ConnectionReleaseDisposition::Unconfirmed, issues),
             took(EventField::Duration),
             took(EventField::HoldDuration),
         ],

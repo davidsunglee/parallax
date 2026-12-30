@@ -27,7 +27,7 @@ impl PoolPurpose {
 /// One reading of a pool's own bookkeeping. Its fields may describe instants a
 /// moment apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PoolMeasurements {
+pub struct PoolMetrics {
     /// How many connections the pool is configured to keep open.
     pub min_size: usize,
     /// How many connections the pool is configured to hold at most.
@@ -46,7 +46,7 @@ pub struct PoolMeasurements {
 #[derive(Debug)]
 pub enum PoolSample {
     Available {
-        measurements: PoolMeasurements,
+        measurements: PoolMetrics,
         /// Whether the pool's route has been proved, read with the
         /// measurements because it can change while the source stays the same.
         readiness: RouteReadiness,

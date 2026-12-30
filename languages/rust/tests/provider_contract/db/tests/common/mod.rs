@@ -12,12 +12,12 @@ use std::time::Duration;
 
 use parallax_core::NeutralType;
 use parallax_core::{
-    AcquisitionReason, Bind, CleanupCode, CleanupOccasion, ConfigurationError, ConnectionSource,
-    CredentialSource, DatabaseAdapter, DatabasePort, EndedTransaction, FailedAcquisition,
-    FallbackReason, Password, PendingRelease, PoolMeasurements, PoolPurpose, PoolSample,
-    PortConnection, PortError, PortFuture, ReadPolicy, ReleaseDisposition, ReleaseOutcome,
-    ResourceReport, ResourceReportSink, ResultSet, Route, RouteReadiness, RouteSelection,
-    RoutedConnection, Statement, TransactionEnd, TxnMode, Value,
+    Bind, CleanupCode, CleanupOccasion, ConfigurationError, ConnectionAcquisitionReason,
+    ConnectionReleaseDisposition, ConnectionReleaseOutcome, ConnectionSource, CredentialSource,
+    DatabaseAdapter, DatabasePort, EndedTransaction, FailedAcquisition, FallbackReason, Password,
+    PendingRelease, PoolMetrics, PoolPurpose, PoolSample, PortConnection, PortError, PortFuture,
+    ReadPolicy, ResourceReport, ResourceReportSink, ResultSet, Route, RouteReadiness,
+    RouteSelection, RoutedConnection, Statement, TransactionEnd, TxnMode, Value,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TcpRelay, TestDatabase, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint, ReaderStartup};
@@ -133,7 +133,7 @@ pub fn sampled(
     runtime: &dyn DatabasePort,
     route: Route,
     purpose: PoolPurpose,
-) -> Option<(PoolMeasurements, RouteReadiness)> {
+) -> Option<(PoolMetrics, RouteReadiness)> {
     let sources = runtime.pool_metrics_sources();
     let mut serving = sources
         .iter()
@@ -152,15 +152,15 @@ pub fn sampled(
 
 /// What a release established: its disposition, and the one condition it met,
 /// where it met one.
-pub type Established = (ReleaseDisposition, Option<CleanupCode>);
+pub type Established = (ConnectionReleaseDisposition, Option<CleanupCode>);
 
-pub const RETURNED: Established = (ReleaseDisposition::Returned, None);
+pub const RETURNED: Established = (ConnectionReleaseDisposition::Returned, None);
 
 pub const fn invalidated(code: CleanupCode) -> Established {
-    (ReleaseDisposition::Invalidated, Some(code))
+    (ConnectionReleaseDisposition::Invalidated, Some(code))
 }
 
-pub fn established(outcome: &ReleaseOutcome) -> Established {
+pub fn established(outcome: &ConnectionReleaseOutcome) -> Established {
     let code = match outcome.issues() {
         [] => None,
         [issue] => Some(issue.code()),
@@ -222,7 +222,11 @@ pub async fn session(lease: &dyn PortConnection) -> (String, String) {
 /// Where an acquisition failed, why, and what became of its connection.
 pub fn ended(
     failed: &FailedAcquisition,
-) -> (Route, Option<AcquisitionReason>, Option<Established>) {
+) -> (
+    Route,
+    Option<ConnectionAcquisitionReason>,
+    Option<Established>,
+) {
     (
         failed.selection.route,
         acquisition_reason(&failed.failure.error),
@@ -255,7 +259,7 @@ pub async fn served(acquired: Acquired) -> (RouteSelection, (String, String)) {
 }
 
 /// How a preferred acquisition ended that the reader failed for good.
-pub fn ended_on_the_reader(acquired: Acquired) -> Option<AcquisitionReason> {
+pub fn ended_on_the_reader(acquired: Acquired) -> Option<ConnectionAcquisitionReason> {
     let failed = acquired.err().unwrap();
     assert_eq!(failed.selection, ON_THE_READER);
     acquisition_reason(&failed.failure.error)
@@ -330,7 +334,7 @@ pub fn told(error: &(dyn Error + 'static)) -> String {
         .join("\n")
 }
 
-pub fn acquisition_reason(error: &PortError) -> Option<AcquisitionReason> {
+pub fn acquisition_reason(error: &PortError) -> Option<ConnectionAcquisitionReason> {
     match error {
         PortError::Acquisition(error) => Some(error.reason()),
         _ => None,

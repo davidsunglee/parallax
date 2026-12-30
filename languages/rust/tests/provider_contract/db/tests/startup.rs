@@ -8,10 +8,10 @@ use common::{
     open_within, told,
 };
 use parallax_core::{
-    AcquisitionReason, NeutralType, Password, PortError, Route, StartupPhase, Value,
+    ConnectionAcquisitionReason, NeutralType, Password, PortError, Route, StartupPhase, Value,
 };
 
-fn startup(error: &PortError) -> Option<(StartupPhase, Option<AcquisitionReason>)> {
+fn startup(error: &PortError) -> Option<(StartupPhase, Option<ConnectionAcquisitionReason>)> {
     match error {
         PortError::Startup(startup) => {
             assert_eq!(startup.route(), Route::Writer);
@@ -51,7 +51,7 @@ async fn a_refusing_credential_source_fails_on_demand_readiness_at_once() {
         refused.as_ref().and_then(startup),
         Some((
             StartupPhase::Acquire,
-            Some(AcquisitionReason::CredentialsRefused)
+            Some(ConnectionAcquisitionReason::CredentialsRefused)
         ))
     );
     let chain: Vec<String> =
@@ -80,7 +80,7 @@ async fn a_wrong_password_fails_readiness_as_refused_authentication() {
         refused.as_ref().and_then(startup),
         Some((
             StartupPhase::Acquire,
-            Some(AcquisitionReason::AuthenticationRefused)
+            Some(ConnectionAcquisitionReason::AuthenticationRefused)
         ))
     );
     let cause = refused.as_ref().and_then(Error::source);
@@ -109,7 +109,7 @@ async fn a_missing_database_fails_readiness_as_failed_preparation() {
         refused.as_ref().and_then(startup),
         Some((
             StartupPhase::Acquire,
-            Some(AcquisitionReason::PreparationFailed)
+            Some(ConnectionAcquisitionReason::PreparationFailed)
         ))
     );
     assert_eq!(
@@ -131,7 +131,10 @@ async fn a_credential_slower_than_the_budget_fails_readiness_as_a_timeout() {
         .err();
     assert_eq!(
         refused.as_ref().and_then(startup),
-        Some((StartupPhase::Acquire, Some(AcquisitionReason::Timeout)))
+        Some((
+            StartupPhase::Acquire,
+            Some(ConnectionAcquisitionReason::Timeout)
+        ))
     );
 }
 
@@ -145,15 +148,15 @@ async fn a_pool_that_keeps_a_minimum_retries_a_refusal_until_the_budget_is_spent
     for (endpoint, reason) in [
         (
             database.endpoint_with(refusing.clone()),
-            AcquisitionReason::CredentialsRefused,
+            ConnectionAcquisitionReason::CredentialsRefused,
         ),
         (
             database.endpoint_with(wrong.clone()),
-            AcquisitionReason::AuthenticationRefused,
+            ConnectionAcquisitionReason::AuthenticationRefused,
         ),
         (
             database.missing_database_endpoint(),
-            AcquisitionReason::PreparationFailed,
+            ConnectionAcquisitionReason::PreparationFailed,
         ),
     ] {
         let started = Instant::now();

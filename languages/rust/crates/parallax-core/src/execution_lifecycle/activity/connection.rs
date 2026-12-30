@@ -6,24 +6,25 @@ use std::time::{Duration, Instant};
 use super::{Ending, ObservedActivity, Timing, lifecycle_clock};
 use crate::error::Error;
 use crate::execution_lifecycle::event::{
-    AcquisitionFailure, AcquisitionFinished, AcquisitionOutcome, AcquisitionStarted,
-    ExecutionEvent, ReleaseFinished, ReleaseStarted,
+    ConnectionAcquisitionFailure, ConnectionAcquisitionFinished, ConnectionAcquisitionOutcome,
+    ConnectionAcquisitionStarted, ConnectionReleaseFinished, ConnectionReleaseStarted,
+    ExecutionEvent,
 };
 use crate::port::{
-    AcquisitionReason, CleanupCode, CleanupOccasion, PendingRelease, PortError, ReadPolicy,
-    ReleaseOutcome, ResourceReportSink, RouteSelection,
+    CleanupCode, CleanupOccasion, ConnectionAcquisitionReason, ConnectionReleaseOutcome,
+    PendingRelease, PortError, ReadPolicy, ResourceReportSink, RouteSelection,
 };
 
 /// What releasing a connection established. Where it is dropped before a
 /// handler returned from an event carrying it, it goes to the sink.
 struct CleanupFact<'f> {
-    release: Option<&'f ReleaseOutcome>,
+    release: Option<&'f ConnectionReleaseOutcome>,
     sink: &'f ResourceReportSink,
     received: bool,
 }
 
 impl<'f> CleanupFact<'f> {
-    fn new(release: Option<&'f ReleaseOutcome>, sink: &'f ResourceReportSink) -> Self {
+    fn new(release: Option<&'f ConnectionReleaseOutcome>, sink: &'f ResourceReportSink) -> Self {
         Self {
             release,
             sink,
@@ -58,7 +59,10 @@ impl ConnectionOwner {
     ) -> AcquisitionActivity {
         let observed = self.0.and_then(|owner| {
             let activity = owner.start_child(|envelope| {
-                ExecutionEvent::AcquisitionStarted(AcquisitionStarted { envelope, policy })
+                ExecutionEvent::ConnectionAcquisitionStarted(ConnectionAcquisitionStarted {
+                    envelope,
+                    policy,
+                })
             })?;
             Some(ObservedAcquisition {
                 activity,
@@ -107,9 +111,9 @@ impl CheckoutMark {
 
 /// What an acquisition that granted nothing came to.
 pub(crate) struct Unacquired {
-    reason: AcquisitionReason,
+    reason: ConnectionAcquisitionReason,
     /// What releasing the connection it had taken established.
-    release: Option<ReleaseOutcome>,
+    release: Option<ConnectionReleaseOutcome>,
     selection: RouteSelection,
 }
 
@@ -121,11 +125,11 @@ impl Unacquired {
     pub(crate) fn of(
         selection: RouteSelection,
         error: &PortError,
-        release: Option<ReleaseOutcome>,
+        release: Option<ConnectionReleaseOutcome>,
     ) -> Self {
         let reason = match error {
             PortError::Acquisition(refused) => refused.reason(),
-            _ => AcquisitionReason::PreparationFailed,
+            _ => ConnectionAcquisitionReason::PreparationFailed,
         };
         Self {
             reason,
@@ -214,11 +218,12 @@ impl ObservedAcquisition {
         };
         let ended = finishing.attributed(ending);
         let outcome = match &ended {
-            Ok(selection) => AcquisitionOutcome::Acquired(*selection),
-            Err(failure) => AcquisitionOutcome::Failed(AcquisitionFailure {
-                reason: unacquired.map_or(AcquisitionReason::PreparationFailed, |unacquired| {
-                    unacquired.reason
-                }),
+            Ok(selection) => ConnectionAcquisitionOutcome::Acquired(*selection),
+            Err(failure) => ConnectionAcquisitionOutcome::Failed(ConnectionAcquisitionFailure {
+                reason: unacquired.map_or(
+                    ConnectionAcquisitionReason::PreparationFailed,
+                    |unacquired| unacquired.reason,
+                ),
                 diagnostic: &failure.diagnostic,
                 cleanup: unacquired.and_then(|unacquired| unacquired.release.as_ref()),
                 selection: unacquired.map(|unacquired| unacquired.selection),
@@ -226,7 +231,7 @@ impl ObservedAcquisition {
         };
         finishing.deliver(
             |envelope| {
-                ExecutionEvent::AcquisitionFinished(AcquisitionFinished {
+                ExecutionEvent::ConnectionAcquisitionFinished(ConnectionAcquisitionFinished {
                     envelope,
                     duration,
                     outcome,
@@ -269,8 +274,8 @@ impl Drop for ConnectionHold {
     }
 }
 
-fn not_awaited() -> ReleaseOutcome {
-    ReleaseOutcome::unconfirmed(CleanupCode::NotAwaited.into())
+fn not_awaited() -> ConnectionReleaseOutcome {
+    ConnectionReleaseOutcome::unconfirmed(CleanupCode::NotAwaited.into())
 }
 
 /// A release under way, which awaiting finishes with its outcome, or leaves to
@@ -319,8 +324,9 @@ impl ObservedRelease {
     /// Ends `hold`, unless no handler is left to be told of it.
     fn start(hold: ObservedHold) -> Option<Self> {
         let ObservedHold { owner, since, sink } = hold;
-        let activity = owner
-            .start_child(|envelope| ExecutionEvent::ReleaseStarted(ReleaseStarted { envelope }))?;
+        let activity = owner.start_child(|envelope| {
+            ExecutionEvent::ConnectionReleaseStarted(ConnectionReleaseStarted { envelope })
+        })?;
         Some(Self {
             activity,
             since,
@@ -329,14 +335,14 @@ impl ObservedRelease {
         })
     }
 
-    fn finish(mut self, outcome: &ReleaseOutcome) {
+    fn finish(mut self, outcome: &ConnectionReleaseOutcome) {
         let mut cleanup = CleanupFact::new(Some(outcome), &self.sink);
         let measured = self.timing.measured_for(&self.activity.root);
         if let Some(((duration, ended), finishing)) = measured.zip(self.activity.finishing()) {
             let hold_duration = ended - self.since;
             finishing.deliver(
                 |envelope| {
-                    ExecutionEvent::ReleaseFinished(ReleaseFinished {
+                    ExecutionEvent::ConnectionReleaseFinished(ConnectionReleaseFinished {
                         envelope,
                         duration,
                         hold_duration,

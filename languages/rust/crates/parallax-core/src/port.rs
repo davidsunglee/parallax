@@ -20,13 +20,13 @@ use crate::temporal_read::TemporalBound;
 use crate::value::{NeutralType, Value};
 
 pub use error::{
-    AcquisitionError, AcquisitionReason, AuthorizationError, CellError, ConfigurationError,
-    PortError, RouteFailure, StartupError, StartupPhase,
+    AcquisitionError, AuthorizationError, CellError, ConfigurationError,
+    ConnectionAcquisitionReason, PortError, RouteFailure, StartupError, StartupPhase,
 };
-pub use pool_metrics::{PoolMeasurements, PoolMetricsSource, PoolPurpose, PoolSample};
+pub use pool_metrics::{PoolMetrics, PoolMetricsSource, PoolPurpose, PoolSample};
 pub use release::{
-    CleanupCode, CleanupIssue, CleanupPhase, EndedTransaction, EndingFuture, PendingRelease,
-    ReleaseDisposition, ReleaseOutcome, ReleaseSettlement,
+    CleanupCode, CleanupIssue, CleanupPhase, ConnectionReleaseDisposition,
+    ConnectionReleaseOutcome, EndedTransaction, EndingFuture, PendingRelease, ReleaseSettlement,
 };
 pub use resource_report::{CleanupOccasion, ResourceReport, ResourceReportSink};
 pub use route_selection::{
@@ -169,7 +169,7 @@ pub trait ConnectionSource: Send + Sync {
     ///
     /// The source's authority holds from before the transaction opens until
     /// the lease is released. An acquisition under an authorization the server
-    /// refuses fails as [`AcquisitionReason::AuthorizationFailed`].
+    /// refuses fails as [`ConnectionAcquisitionReason::AuthorizationFailed`].
     ///
     /// The adapter's one acquisition budget bounds the wait, the connection,
     /// the authority's establishment and the transaction's opening, on every

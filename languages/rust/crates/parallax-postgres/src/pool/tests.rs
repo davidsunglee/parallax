@@ -3,8 +3,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use parallax_core::{
-    AcquisitionReason, CleanupCode, CleanupOccasion, DatabaseAdapter, Password, ResourceReport,
-    ResourceReportSink,
+    CleanupCode, CleanupOccasion, ConnectionAcquisitionReason, DatabaseAdapter, Password,
+    ResourceReport, ResourceReportSink,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 use tokio::net::TcpListener;
@@ -110,13 +110,13 @@ fn a_refusal_is_classified_by_its_sqlstate_class() {
     assert_eq!(
         classified,
         [
-            AcquisitionReason::Unavailable,
-            AcquisitionReason::Unavailable,
-            AcquisitionReason::Unavailable,
-            AcquisitionReason::AuthenticationRefused,
-            AcquisitionReason::AuthenticationRefused,
-            AcquisitionReason::PreparationFailed,
-            AcquisitionReason::PreparationFailed,
+            ConnectionAcquisitionReason::Unavailable,
+            ConnectionAcquisitionReason::Unavailable,
+            ConnectionAcquisitionReason::Unavailable,
+            ConnectionAcquisitionReason::AuthenticationRefused,
+            ConnectionAcquisitionReason::AuthenticationRefused,
+            ConnectionAcquisitionReason::PreparationFailed,
+            ConnectionAcquisitionReason::PreparationFailed,
         ]
     );
 }
@@ -126,8 +126,8 @@ fn a_refusal_without_a_sqlstate_is_classified_by_whether_a_socket_was_reached() 
     assert_eq!(
         [refusal_reason(None, true), refusal_reason(None, false)],
         [
-            AcquisitionReason::Unavailable,
-            AcquisitionReason::PreparationFailed
+            ConnectionAcquisitionReason::Unavailable,
+            ConnectionAcquisitionReason::PreparationFailed
         ]
     );
 }

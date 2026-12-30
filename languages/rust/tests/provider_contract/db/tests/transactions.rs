@@ -9,8 +9,9 @@ use common::{
     invalidated, open, open_within, refused_end, released, statement,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, CleanupCode, DatabaseErrorKind, DatabasePort, IsolationLevel,
-    NeutralType, PortConnection, PortError, ReleaseDisposition, TransactionEnd, TxnMode, Value,
+    AccessMode, CleanupCode, ConnectionAcquisitionReason, ConnectionReleaseDisposition,
+    DatabaseErrorKind, DatabasePort, IsolationLevel, NeutralType, PortConnection, PortError,
+    TransactionEnd, TxnMode, Value,
 };
 use tokio::time::{sleep, timeout};
 
@@ -127,7 +128,7 @@ async fn a_transaction_opened_after_the_budget_is_spent_is_a_timeout_and_never_r
     let refused = acquiring.await.err();
     assert_eq!(
         refused.as_ref().and_then(acquisition_reason),
-        Some(AcquisitionReason::Timeout)
+        Some(ConnectionAcquisitionReason::Timeout)
     );
     let next = source.lease(None).await.unwrap();
     assert_ne!(backend(next.as_ref()).await, session);
@@ -146,7 +147,7 @@ async fn a_transaction_still_opening_when_the_runtime_closes_is_refused() {
     let refused = acquiring.await.err();
     assert_eq!(
         refused.as_ref().and_then(acquisition_reason),
-        Some(AcquisitionReason::Closed)
+        Some(ConnectionAcquisitionReason::Closed)
     );
     eventually("every session closing", || async {
         database.sessions().await == 0
@@ -325,7 +326,7 @@ fn a_transaction_finished_after_its_pool_runtime_stopped_reports_a_failure() {
     let caller = tokio::runtime::Runtime::new().unwrap();
     let (refused, (disposition, _)) = caller.block_on(refused_end(lease, TransactionEnd::Commit));
     assert!(matches!(refused, PortError::Database(_)), "{refused:?}");
-    assert_eq!(disposition, ReleaseDisposition::Invalidated);
+    assert_eq!(disposition, ConnectionReleaseDisposition::Invalidated);
     drop(database);
 }
 

@@ -6,9 +6,9 @@ use metrics::{
     describe_gauge, describe_histogram, labels, with_recorder,
 };
 use parallax::{
-    AcquisitionFinished, AcquisitionOutcome, AcquisitionReason, DatabaseCallKind, ExecutionEvent,
-    PoolMeasurements, PoolMetricsSource, PoolObservation, PoolPurpose, PoolSample, ReadPurpose,
-    ReleaseFinished, Route,
+    ConnectionAcquisitionFinished, ConnectionAcquisitionOutcome, ConnectionAcquisitionReason,
+    ConnectionReleaseFinished, DatabaseCallKind, ExecutionEvent, PoolMetrics, PoolMetricsSource,
+    PoolObservation, PoolPurpose, PoolSample, ReadPurpose, Route,
 };
 
 use crate::invocation::{CallOutcome, FinishedCall};
@@ -21,7 +21,7 @@ const USE_TIME: &str = "parallax.connection_pool.use_time";
 struct PoolGauge {
     name: &'static str,
     meaning: &'static str,
-    reads: fn(&PoolMeasurements) -> usize,
+    reads: fn(&PoolMetrics) -> usize,
 }
 
 const POOL_GAUGES: [PoolGauge; 5] = [
@@ -134,7 +134,7 @@ macro_rules! label_values {
 label_values!(DatabaseCallKind: Read, Write);
 label_values!(CallOutcome: Completed, Failed, NotExecuted, Unconfirmed);
 label_values!(
-    AcquisitionReason: Timeout,
+    ConnectionAcquisitionReason: Timeout,
     QueueRejected,
     Closed,
     Unavailable,
@@ -168,12 +168,12 @@ impl<V: LabelValue, T> PerValue<V, T> {
 /// one way, and of its invocations. A key is kept and no handle, which would stay
 /// with the recorder installed as it was made.
 #[derive(Debug)]
-struct CallMetrics {
+struct CallMetricKeys {
     calls: Key,
     invocation_duration: Key,
 }
 
-impl CallMetrics {
+impl CallMetricKeys {
     fn of(database: &SharedString, kind: DatabaseCallKind, outcome: CallOutcome) -> Self {
         let labels = labels!(
             "parallax.database" => database.clone(),
@@ -188,15 +188,15 @@ impl CallMetrics {
 }
 
 #[derive(Debug)]
-struct PoolMetrics {
+struct PoolMetricKeys {
     /// In the order of [`POOL_GAUGES`].
     gauges: [Key; POOL_GAUGES.len()],
     use_time: Key,
     acquired: Key,
-    failed: PerValue<AcquisitionReason, Key>,
+    failed: PerValue<ConnectionAcquisitionReason, Key>,
 }
 
-impl PoolMetrics {
+impl PoolMetricKeys {
     fn of(database: &SharedString, pool: PoolKey) -> Self {
         let labels = labels!(
             "parallax.database" => database.clone(),
@@ -210,7 +210,7 @@ impl PoolMetrics {
                 WAIT_TIME,
                 labels!(&labels, "parallax.outcome" => "acquired"),
             ),
-            failed: PerValue::of(|reason: AcquisitionReason| {
+            failed: PerValue::of(|reason: ConnectionAcquisitionReason| {
                 let labels = labels!(
                     &labels,
                     "parallax.outcome" => "failed",
@@ -222,10 +222,10 @@ impl PoolMetrics {
     }
 
     /// How long an acquisition took that ended in `outcome`.
-    fn wait_time(&self, outcome: AcquisitionOutcome<'_>) -> Histogram {
+    fn wait_time(&self, outcome: ConnectionAcquisitionOutcome<'_>) -> Histogram {
         histogram_of(match outcome {
-            AcquisitionOutcome::Acquired(_) => &self.acquired,
-            AcquisitionOutcome::Failed(failure) => self.failed.at(failure.reason()),
+            ConnectionAcquisitionOutcome::Acquired(_) => &self.acquired,
+            ConnectionAcquisitionOutcome::Failed(failure) => self.failed.at(failure.reason()),
         })
     }
 }
@@ -247,9 +247,9 @@ fn gauge_of(key: &Key) -> Gauge {
 #[derive(Debug)]
 pub(crate) struct Measurements {
     database: SharedString,
-    calls: PerValue<DatabaseCallKind, PerValue<CallOutcome, CallMetrics>>,
+    calls: PerValue<DatabaseCallKind, PerValue<CallOutcome, CallMetricKeys>>,
     /// By [`PoolKey::position`], each made as its pool is first observed.
-    pools: [OnceLock<PoolMetrics>; 2 * POOL_ROUTES],
+    pools: [OnceLock<PoolMetricKeys>; 2 * POOL_ROUTES],
     sources: RwLock<Vec<Weak<dyn PoolMetricsSource>>>,
     described: Once,
 }
@@ -259,7 +259,7 @@ impl Measurements {
         let database = SharedString::from(database);
         Self {
             calls: PerValue::of(|kind| {
-                PerValue::of(|outcome| CallMetrics::of(&database, kind, outcome))
+                PerValue::of(|outcome| CallMetricKeys::of(&database, kind, outcome))
             }),
             database,
             pools: [const { OnceLock::new() }; 2 * POOL_ROUTES],
@@ -268,8 +268,8 @@ impl Measurements {
         }
     }
 
-    fn pool(&self, pool: PoolKey) -> &PoolMetrics {
-        self.pools[pool.position()].get_or_init(|| PoolMetrics::of(&self.database, pool))
+    fn pool(&self, pool: PoolKey) -> &PoolMetricKeys {
+        self.pools[pool.position()].get_or_init(|| PoolMetricKeys::of(&self.database, pool))
     }
 
     /// Has [`Self::record_pools`] read `source` for as long as the observation is
@@ -308,13 +308,13 @@ impl Measurements {
         });
     }
 
-    pub(crate) fn acquired(&self, pool: PoolKey, acquisition: &AcquisitionFinished<'_>) {
+    pub(crate) fn acquired(&self, pool: PoolKey, acquisition: &ConnectionAcquisitionFinished<'_>) {
         self.pool(pool)
             .wait_time(acquisition.outcome())
             .record(acquisition.duration());
     }
 
-    pub(crate) fn released(&self, pool: PoolKey, release: &ReleaseFinished<'_>) {
+    pub(crate) fn released(&self, pool: PoolKey, release: &ConnectionReleaseFinished<'_>) {
         histogram_of(&self.pool(pool).use_time).record(release.hold_duration());
     }
 

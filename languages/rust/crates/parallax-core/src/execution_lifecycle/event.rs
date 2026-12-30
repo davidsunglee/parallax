@@ -6,8 +6,8 @@ use crate::auto_retry::RetryPolicy;
 use crate::concurrency::Concurrency;
 use crate::model::EntityIdentity;
 use crate::port::{
-    AccessMode, AcquisitionReason, IsolationLevel, ReadPolicy, ReleaseOutcome, RouteSelection,
-    Statement,
+    AccessMode, ConnectionAcquisitionReason, ConnectionReleaseOutcome, IsolationLevel, ReadPolicy,
+    RouteSelection, Statement,
 };
 use crate::provenance::ModelEdition;
 
@@ -27,12 +27,12 @@ pub enum ExecutionEvent<'a> {
     TransactionAttemptFinished(TransactionAttemptFinished<'a>),
     StreamStarted(StreamStarted<'a>),
     StreamFinished(StreamFinished<'a>),
-    StreamBatchStarted(StreamBatchStarted),
-    StreamBatchFinished(StreamBatchFinished<'a>),
-    AcquisitionStarted(AcquisitionStarted),
-    AcquisitionFinished(AcquisitionFinished<'a>),
-    ReleaseStarted(ReleaseStarted),
-    ReleaseFinished(ReleaseFinished<'a>),
+    StreamPageStarted(StreamPageStarted),
+    StreamPageFinished(StreamPageFinished<'a>),
+    ConnectionAcquisitionStarted(ConnectionAcquisitionStarted),
+    ConnectionAcquisitionFinished(ConnectionAcquisitionFinished<'a>),
+    ConnectionReleaseStarted(ConnectionReleaseStarted),
+    ConnectionReleaseFinished(ConnectionReleaseFinished<'a>),
 }
 
 impl ExecutionEvent<'_> {
@@ -50,12 +50,12 @@ impl ExecutionEvent<'_> {
             Self::TransactionAttemptFinished(event) => &event.envelope,
             Self::StreamStarted(event) => &event.envelope,
             Self::StreamFinished(event) => &event.envelope,
-            Self::StreamBatchStarted(event) => &event.envelope,
-            Self::StreamBatchFinished(event) => &event.envelope,
-            Self::AcquisitionStarted(event) => &event.envelope,
-            Self::AcquisitionFinished(event) => &event.envelope,
-            Self::ReleaseStarted(event) => &event.envelope,
-            Self::ReleaseFinished(event) => &event.envelope,
+            Self::StreamPageStarted(event) => &event.envelope,
+            Self::StreamPageFinished(event) => &event.envelope,
+            Self::ConnectionAcquisitionStarted(event) => &event.envelope,
+            Self::ConnectionAcquisitionFinished(event) => &event.envelope,
+            Self::ConnectionReleaseStarted(event) => &event.envelope,
+            Self::ConnectionReleaseFinished(event) => &event.envelope,
         }
     }
 
@@ -519,7 +519,7 @@ pub struct StreamStarted<'a> {
     pub(super) envelope: Envelope,
     pub(super) target: &'a EntityIdentity,
     pub(super) purpose: ReadPurpose,
-    pub(super) batch_size: u64,
+    pub(super) page_size: u64,
     pub(super) edition: Option<&'a ModelEdition>,
 }
 
@@ -537,8 +537,8 @@ impl<'a> StreamStarted<'a> {
 
     /// The most roots one of its pages holds, at least one.
     #[must_use]
-    pub fn batch_size(&self) -> u64 {
-        self.batch_size
+    pub fn page_size(&self) -> u64 {
+        self.page_size
     }
 
     /// The edition of the model a stream that is a root adopted for all its
@@ -576,39 +576,39 @@ pub enum StreamOutcome<'a> {
 /// A page of a stream is about to be read, and nothing has been acquired for
 /// it.
 #[derive(Debug)]
-pub struct StreamBatchStarted {
+pub struct StreamPageStarted {
     pub(super) envelope: Envelope,
 }
 
 /// A page of a stream was read, and none of its roots is published. A root that
 /// then fails is the stream's own failure.
 #[derive(Debug)]
-pub struct StreamBatchFinished<'a> {
+pub struct StreamPageFinished<'a> {
     pub(super) envelope: Envelope,
-    pub(super) outcome: StreamBatchOutcome<'a>,
+    pub(super) outcome: StreamPageOutcome<'a>,
 }
 
-impl<'a> StreamBatchFinished<'a> {
+impl<'a> StreamPageFinished<'a> {
     #[must_use]
-    pub fn outcome(&self) -> StreamBatchOutcome<'a> {
+    pub fn outcome(&self) -> StreamPageOutcome<'a> {
         self.outcome
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum StreamBatchOutcome<'a> {
+pub enum StreamPageOutcome<'a> {
     Completed,
     Failed(ActivityFailure<'a>),
 }
 
 /// A connection is about to be asked for.
 #[derive(Debug)]
-pub struct AcquisitionStarted {
+pub struct ConnectionAcquisitionStarted {
     pub(super) envelope: Envelope,
     pub(super) policy: Option<ReadPolicy>,
 }
 
-impl AcquisitionStarted {
+impl ConnectionAcquisitionStarted {
     /// The policy the connection is requested under, none for a key
     /// reservation's.
     #[must_use]
@@ -619,13 +619,13 @@ impl AcquisitionStarted {
 
 /// A connection was granted, or none was.
 #[derive(Debug)]
-pub struct AcquisitionFinished<'a> {
+pub struct ConnectionAcquisitionFinished<'a> {
     pub(super) envelope: Envelope,
     pub(super) duration: Duration,
-    pub(super) outcome: AcquisitionOutcome<'a>,
+    pub(super) outcome: ConnectionAcquisitionOutcome<'a>,
 }
 
-impl<'a> AcquisitionFinished<'a> {
+impl<'a> ConnectionAcquisitionFinished<'a> {
     /// How long the adapter took to answer, cleaning up after a failure
     /// included.
     #[must_use]
@@ -634,32 +634,32 @@ impl<'a> AcquisitionFinished<'a> {
     }
 
     #[must_use]
-    pub fn outcome(&self) -> AcquisitionOutcome<'a> {
+    pub fn outcome(&self) -> ConnectionAcquisitionOutcome<'a> {
         self.outcome
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum AcquisitionOutcome<'a> {
+pub enum ConnectionAcquisitionOutcome<'a> {
     Acquired(RouteSelection),
-    Failed(AcquisitionFailure<'a>),
+    Failed(ConnectionAcquisitionFailure<'a>),
 }
 
 /// An acquisition that granted no connection. No Release follows it.
 #[derive(Debug, Clone, Copy)]
-pub struct AcquisitionFailure<'a> {
-    pub(super) reason: AcquisitionReason,
+pub struct ConnectionAcquisitionFailure<'a> {
+    pub(super) reason: ConnectionAcquisitionReason,
     pub(super) diagnostic: &'a FailureDiagnostic,
-    pub(super) cleanup: Option<&'a ReleaseOutcome>,
+    pub(super) cleanup: Option<&'a ConnectionReleaseOutcome>,
     pub(super) selection: Option<RouteSelection>,
 }
 
-impl<'a> AcquisitionFailure<'a> {
-    /// Why no connection was granted, [`AcquisitionReason::PreparationFailed`]
-    /// for a failure that names no reason and for an acquisition dropped
-    /// before it was answered.
+impl<'a> ConnectionAcquisitionFailure<'a> {
+    /// Why no connection was granted,
+    /// [`ConnectionAcquisitionReason::PreparationFailed`] for a failure that
+    /// names no reason and for an acquisition dropped before it was answered.
     #[must_use]
-    pub fn reason(&self) -> AcquisitionReason {
+    pub fn reason(&self) -> ConnectionAcquisitionReason {
         self.reason
     }
 
@@ -672,7 +672,7 @@ impl<'a> AcquisitionFailure<'a> {
     /// What releasing the connection the acquisition had taken established,
     /// where it had taken one.
     #[must_use]
-    pub fn cleanup(&self) -> Option<&'a ReleaseOutcome> {
+    pub fn cleanup(&self) -> Option<&'a ConnectionReleaseOutcome> {
         self.cleanup
     }
 
@@ -686,20 +686,20 @@ impl<'a> AcquisitionFailure<'a> {
 
 /// A connection is about to be given back.
 #[derive(Debug)]
-pub struct ReleaseStarted {
+pub struct ConnectionReleaseStarted {
     pub(super) envelope: Envelope,
 }
 
 /// A connection was given back, or its release is no longer awaited.
 #[derive(Debug)]
-pub struct ReleaseFinished<'a> {
+pub struct ConnectionReleaseFinished<'a> {
     pub(super) envelope: Envelope,
     pub(super) duration: Duration,
     pub(super) hold_duration: Duration,
-    pub(super) cleanup: &'a ReleaseOutcome,
+    pub(super) cleanup: &'a ConnectionReleaseOutcome,
 }
 
-impl<'a> ReleaseFinished<'a> {
+impl<'a> ConnectionReleaseFinished<'a> {
     /// How long giving the connection back took.
     #[must_use]
     pub fn duration(&self) -> Duration {
@@ -717,7 +717,7 @@ impl<'a> ReleaseFinished<'a> {
 
     /// What the release established. It never changes the operation's outcome.
     #[must_use]
-    pub fn cleanup(&self) -> &'a ReleaseOutcome {
+    pub fn cleanup(&self) -> &'a ConnectionReleaseOutcome {
         self.cleanup
     }
 }

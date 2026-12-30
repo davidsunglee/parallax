@@ -23,11 +23,11 @@ use parallax_yaml_json::to_json;
 use super::fixtures;
 use crate::wire::Cell;
 use parallax_core::{
-    AcquisitionFuture, Bind, CellError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
-    DatabasePort, DeclaredRoutes, Dialect, EndedTransaction, EndingFuture, NativeCell,
-    PendingRelease, PoolMetricsSource, PortConnection, PortError, PortFuture, ReadPolicy,
-    ReleaseOutcome, ResourceReportSink, ResultSet, ResultSetRow, Statement, TaskId, TemporalBound,
-    TransactionEnd, TxnOpening, acquire_routed,
+    AcquisitionFuture, Bind, CellError, ConnectionReleaseOutcome, ConnectionSource,
+    DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect,
+    EndedTransaction, EndingFuture, NativeCell, PendingRelease, PoolMetricsSource, PortConnection,
+    PortError, PortFuture, ReadPolicy, ResourceReportSink, ResultSet, ResultSetRow, Statement,
+    TaskId, TemporalBound, TransactionEnd, TxnOpening, acquire_routed,
 };
 
 /// One row a case states: each field's cell by its name.
@@ -306,7 +306,10 @@ impl PortConnection for StandinConnection {
     }
 
     fn release(self: Box<Self>) -> PendingRelease {
-        PendingRelease::settled(ReleaseOutcome::returned(), &ResourceReportSink::inert())
+        PendingRelease::settled(
+            ConnectionReleaseOutcome::returned(),
+            &ResourceReportSink::inert(),
+        )
     }
 
     fn finish(self: Box<Self>, _: TransactionEnd) -> EndingFuture {
@@ -454,7 +457,10 @@ impl PortConnection for RefusingConnection {
     }
 
     fn release(self: Box<Self>) -> PendingRelease {
-        PendingRelease::settled(ReleaseOutcome::returned(), &ResourceReportSink::inert())
+        PendingRelease::settled(
+            ConnectionReleaseOutcome::returned(),
+            &ResourceReportSink::inert(),
+        )
     }
 
     fn finish(self: Box<Self>, _: TransactionEnd) -> EndingFuture {
