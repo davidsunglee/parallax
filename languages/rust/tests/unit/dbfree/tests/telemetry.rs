@@ -12,8 +12,8 @@ use observed_reads::{
     amend, answering, orders, read, read_orders, runtime, stream_orders, transact,
 };
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, BoxError, Error, ExecutionEvent,
-    LifecycleHandler, LifecycleProvider, OrderedWriteResult, PoolMeasurements, PoolMetricsSource,
+    AccessMode, AcquisitionError, BoxError, ConnectionAcquisitionReason, Error, ExecutionEvent,
+    LifecycleHandler, LifecycleProvider, OrderedWriteResult, PoolMetrics, PoolMetricsSource,
     PoolPurpose, PoolSample, PortError, ReadPolicy, ReadPurpose, ResourceReport, RetryPolicy,
     RootExecution, Route, RouteReadiness, Runtime, StandaloneRead, StatementOutcome,
     TransactionOptions,
@@ -101,7 +101,10 @@ fn interrupted(unconfirmed: usize, unsent: usize) -> Answer {
 }
 
 fn unavailable() -> PortError {
-    PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Unavailable, None))
+    PortError::Acquisition(AcquisitionError::new(
+        ConnectionAcquisitionReason::Unavailable,
+        None,
+    ))
 }
 
 const INVOCATION: &str = "parallax.database_invocation";
@@ -847,7 +850,7 @@ impl PoolMetricsSource for CountingPool {
         let mut samples = self.samples.lock().unwrap();
         *samples += 1;
         PoolSample::Available {
-            measurements: PoolMeasurements {
+            measurements: PoolMetrics {
                 min_size: 1,
                 max_size: 8,
                 managed: 4,
@@ -1011,14 +1014,14 @@ fn an_acquisition_that_names_no_route_is_timed_under_an_unknown_one() {
 #[test]
 fn a_failed_acquisition_is_timed_under_its_reason_whose_key_an_observed_pool_has() {
     let reasons = [
-        AcquisitionReason::Timeout,
-        AcquisitionReason::QueueRejected,
-        AcquisitionReason::Closed,
-        AcquisitionReason::Unavailable,
-        AcquisitionReason::PreparationFailed,
-        AcquisitionReason::AuthorizationFailed,
-        AcquisitionReason::AuthenticationRefused,
-        AcquisitionReason::CredentialsRefused,
+        ConnectionAcquisitionReason::Timeout,
+        ConnectionAcquisitionReason::QueueRejected,
+        ConnectionAcquisitionReason::Closed,
+        ConnectionAcquisitionReason::Unavailable,
+        ConnectionAcquisitionReason::PreparationFailed,
+        ConnectionAcquisitionReason::AuthorizationFailed,
+        ConnectionAcquisitionReason::AuthenticationRefused,
+        ConnectionAcquisitionReason::CredentialsRefused,
     ];
     let refused =
         |reason| Answer::Failure(PortError::Acquisition(AcquisitionError::new(reason, None)));
@@ -1045,7 +1048,7 @@ fn a_failed_acquisition_is_timed_under_its_reason_whose_key_an_observed_pool_has
         telemetry,
         seen: Arc::new(
             move |event: &ExecutionEvent<'_>, allocated: AllocationInfo| {
-                if matches!(event, ExecutionEvent::AcquisitionFinished(_)) {
+                if matches!(event, ExecutionEvent::ConnectionAcquisitionFinished(_)) {
                     noted.lock().unwrap().push(allocated.count_total > 0);
                 }
             },

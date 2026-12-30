@@ -13,14 +13,15 @@ use std::time::Duration;
 
 use parallax_core::{
     AcquisitionFuture, AttributeDeclaration, CellError, CleanupCode, CleanupOccasion,
-    ConnectionSource, ContextSource, DatabaseAdapter, DatabaseAuthorization, DatabaseError,
-    DatabasePort, DeclaredRoutes, Dialect, DomainModel, EndedTransaction, EndingFuture,
-    EntityDeclaration, EntityIdentity, IndexDeclaration, IsolationLevel, KeySequence, NativeCell,
-    NativeFailure, NeutralType, OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport,
-    PendingRelease, PoolMetricsSource, PortConnection, PortError, PortFuture, PrimaryKeyGeneration,
-    ReadPolicy, ReleaseOutcome, ReleaseSettlement, ResourceReport, ResourceReportSink, ResultSet,
-    ResultSetRow, Route, RouteCapabilities, RouteFailure, Statement, TaskId, TemporalBound,
-    TransactionEnd, TxnAttempt, TxnOpening, Value, acquire_routed, form_model,
+    ConnectionReleaseOutcome, ConnectionSource, ContextSource, DatabaseAdapter,
+    DatabaseAuthorization, DatabaseError, DatabasePort, DeclaredRoutes, Dialect, DomainModel,
+    EndedTransaction, EndingFuture, EntityDeclaration, EntityIdentity, IndexDeclaration,
+    IsolationLevel, KeySequence, NativeCell, NativeFailure, NeutralType, OrderedWriteFuture,
+    OrderedWriteResult, OrderedWriteTransport, PendingRelease, PoolMetricsSource, PortConnection,
+    PortError, PortFuture, PrimaryKeyGeneration, ReadPolicy, ReleaseSettlement, ResourceReport,
+    ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities, RouteFailure, Statement,
+    TaskId, TemporalBound, TransactionEnd, TxnAttempt, TxnOpening, Value, acquire_routed,
+    form_model,
 };
 
 /// Lends a transaction's closure its attempt and nothing beside it.
@@ -138,8 +139,8 @@ pub fn sqlstate(code: &str) -> Answer {
 }
 
 /// A release that found its connection suspect, and so closed it.
-pub fn suspect() -> ReleaseOutcome {
-    ReleaseOutcome::invalidated(CleanupCode::Suspect.into())
+pub fn suspect() -> ConnectionReleaseOutcome {
+    ConnectionReleaseOutcome::invalidated(CleanupCode::Suspect.into())
 }
 
 /// The report of a [`suspect`] release that no handler received.
@@ -278,7 +279,7 @@ pub enum Answer {
     Failure(PortError),
     /// The acquisition at this position fails having taken a connection, whose
     /// release came to this.
-    Unacquired(PortError, ReleaseOutcome),
+    Unacquired(PortError, ConnectionReleaseOutcome),
     /// The acquisition, begin, statement or finish at this position never
     /// answers.
     Never,
@@ -333,9 +334,9 @@ pub struct ScriptedPort {
     calls: Arc<Mutex<Vec<PortCall>>>,
     recording: Arc<AtomicBool>,
     sink: Arc<Mutex<ResourceReportSink>>,
-    releases: Arc<Mutex<VecDeque<Option<ReleaseOutcome>>>>,
+    releases: Arc<Mutex<VecDeque<Option<ConnectionReleaseOutcome>>>>,
     settlements: Arc<Mutex<VecDeque<ReleaseSettlement>>>,
-    closes_to: ReleaseOutcome,
+    closes_to: ConnectionReleaseOutcome,
     reader: Option<RouteCapabilities>,
     begins_in: Duration,
     waits_forever: bool,
@@ -355,7 +356,7 @@ impl ScriptedPort {
             sink: Arc::new(Mutex::new(ResourceReportSink::inert())),
             releases: Arc::default(),
             settlements: Arc::default(),
-            closes_to: ReleaseOutcome::returned(),
+            closes_to: ConnectionReleaseOutcome::returned(),
             reader: None,
             begins_in: Duration::ZERO,
             waits_forever: false,
@@ -375,13 +376,16 @@ impl ScriptedPort {
 
     /// The port with its next releases coming to `releases` in turn, each
     /// settled at once, or left running where there is none.
-    pub fn releasing(self, releases: impl IntoIterator<Item = Option<ReleaseOutcome>>) -> Self {
+    pub fn releasing(
+        self,
+        releases: impl IntoIterator<Item = Option<ConnectionReleaseOutcome>>,
+    ) -> Self {
         self.releases.lock().unwrap().extend(releases);
         self
     }
 
     /// The port whose closing releases a connection it held to `closes_to`.
-    pub fn closing_to(self, closes_to: ReleaseOutcome) -> Self {
+    pub fn closing_to(self, closes_to: ConnectionReleaseOutcome) -> Self {
         Self { closes_to, ..self }
     }
 
@@ -398,7 +402,7 @@ impl ScriptedPort {
     }
 
     /// Settles the first release left running with `outcome`.
-    pub fn settle(&self, outcome: ReleaseOutcome) {
+    pub fn settle(&self, outcome: ConnectionReleaseOutcome) {
         let settlement = self.settlements.lock().unwrap().pop_front();
         settlement.unwrap().settle(outcome);
     }
@@ -656,7 +660,8 @@ impl PortConnection for ScriptedPort {
         self.record(|| PortCall::Release);
         let sink = self.sink.lock().unwrap().clone();
         let release = self.releases.lock().unwrap().pop_front();
-        if let Some(outcome) = release.unwrap_or_else(|| Some(ReleaseOutcome::returned())) {
+        if let Some(outcome) = release.unwrap_or_else(|| Some(ConnectionReleaseOutcome::returned()))
+        {
             return PendingRelease::settled(outcome, &sink);
         }
         let (settlement, release) = PendingRelease::running(&sink);

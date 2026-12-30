@@ -15,13 +15,13 @@ use std::time::Duration;
 use parallax::RetryPolicy;
 use parallax_core::OrderedWriteResult::{self, Complete, Interrupted};
 use parallax_core::{
-    AcquisitionError, AcquisitionFuture, AcquisitionReason, CleanupCode, ConnectionSource,
-    DatabaseAdapter, DatabaseAuthorization, DatabaseError, DatabasePort, DeclaredRoutes, Dialect,
-    EndedTransaction, EndingFuture, FailedAcquisition, NativeFailure, OrderedWriteFuture,
-    OrderedWriteTransport, PendingRelease, PoolMetricsSource, PortConnection, PortError,
-    PortFuture, ReadPolicy, ReleaseDisposition, ReleaseOutcome, ResourceReportSink, ResultSet,
-    RouteFailure, RoutedConnection, Statement, StatementOutcome, TaskId, TransactionEnd,
-    TxnOpening,
+    AcquisitionError, AcquisitionFuture, CleanupCode, ConnectionAcquisitionReason,
+    ConnectionReleaseDisposition, ConnectionReleaseOutcome, ConnectionSource, DatabaseAdapter,
+    DatabaseAuthorization, DatabaseError, DatabasePort, DeclaredRoutes, Dialect, EndedTransaction,
+    EndingFuture, FailedAcquisition, NativeFailure, OrderedWriteFuture, OrderedWriteTransport,
+    PendingRelease, PoolMetricsSource, PortConnection, PortError, PortFuture, ReadPolicy,
+    ResourceReportSink, ResultSet, RouteFailure, RoutedConnection, Statement, StatementOutcome,
+    TaskId, TransactionEnd, TxnOpening,
 };
 use parallax_postgres::DIALECT;
 use parallax_yaml_json::JsonValue;
@@ -302,7 +302,7 @@ impl FaultingSource {
         let (error, opened) = if let Some(refusal) = fault.refusal() {
             (PortError::Database(refusal), None)
         } else {
-            let reason = AcquisitionReason::PreparationFailed;
+            let reason = ConnectionAcquisitionReason::PreparationFailed;
             let failure = AcquisitionError::new(reason, Some(Arc::new(Injected)));
             (PortError::Acquisition(failure), Some(opening))
         };
@@ -422,9 +422,9 @@ impl PortConnection for FaultingConnection {
         Box::pin(async move {
             let EndedTransaction { result, release } = ending.await;
             let release = release.await;
-            let returned = release.disposition() == ReleaseDisposition::Returned;
+            let returned = release.disposition() == ConnectionReleaseDisposition::Returned;
             let release = if result.is_ok() && returned {
-                ReleaseOutcome::unconfirmed(CleanupCode::HandoffFailed.into())
+                ConnectionReleaseOutcome::unconfirmed(CleanupCode::HandoffFailed.into())
             } else {
                 release
             };

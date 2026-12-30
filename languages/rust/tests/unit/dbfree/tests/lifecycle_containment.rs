@@ -18,7 +18,7 @@ use observed_reads::{
 };
 use parallax_core::{
     AccessMode, AuthoredPayload, BoxError, CleanupCode, CleanupOccasion, ContextSource, Error,
-    ErrorKind, ExecutionEvent, FailureDiagnostic, HandlerError, LifecycleHandler,
+    ErrorKind, ExecutionEvent, FailureDiagnostic, LifecycleHandler, LifecycleHandlerError,
     LifecycleProvider, ReadPolicy, ReadPurpose, ResourceReport, RootExecution, Route, Runtime,
     ScopedRuntime, StandaloneRead, StatedKey, StatedRevision, StreamRead, TransactionEnd,
     TransactionOptions, TxnAttempt, Value, Version, WireInputs, WriteEvidence, WriteIntent,
@@ -33,7 +33,7 @@ type Open = dyn Fn() -> Result<Option<Handle>, BoxError> + Send + Sync;
 #[derive(Clone)]
 struct Scripted {
     open: Arc<Open>,
-    errors: Arc<Mutex<Vec<HandlerError>>>,
+    errors: Arc<Mutex<Vec<LifecycleHandlerError>>>,
     reports: Arc<Mutex<Vec<ResourceReport>>>,
 }
 
@@ -70,7 +70,7 @@ impl Scripted {
         Self::acting_at(sequence, || Err("scripted".into()))
     }
 
-    fn errors(&self) -> Vec<HandlerError> {
+    fn errors(&self) -> Vec<LifecycleHandlerError> {
         self.errors.lock().unwrap().clone()
     }
 
@@ -93,7 +93,7 @@ impl LifecycleProvider for Scripted {
         Ok(opened.map(|handle| Box::new(Named(handle)) as Box<dyn LifecycleHandler>))
     }
 
-    fn report_handler_error(&self, error: &HandlerError) {
+    fn report_handler_error(&self, error: &LifecycleHandlerError) {
         self.errors.lock().unwrap().push(error.clone());
     }
 
@@ -275,7 +275,7 @@ impl LifecycleProvider for OpensNothing {
 fn a_failed_acquisition_s_release_goes_to_the_provider_where_no_handler_returned_from_it() {
     let refused = || {
         let error = parallax_core::AcquisitionError::new(
-            parallax_core::AcquisitionReason::Unavailable,
+            parallax_core::ConnectionAcquisitionReason::Unavailable,
             None,
         );
         ScriptedPort::answering([Answer::Unacquired(
@@ -421,7 +421,7 @@ fn a_panic_as_a_provider_opens_or_is_told_of_a_failure_unwinds() {
             )))
         }
 
-        fn report_handler_error(&self, _: &HandlerError) {
+        fn report_handler_error(&self, _: &LifecycleHandlerError) {
             panic!("scripted")
         }
     }

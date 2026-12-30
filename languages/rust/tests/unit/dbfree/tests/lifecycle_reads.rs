@@ -13,10 +13,10 @@ use std::task::{Context, Poll, Waker};
 
 use observed_reads::{answering, held, orders, read, read_orders, runtime};
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, AttemptPhase, CellError, CleanupCode, DatabaseCallKind,
-    DatabaseErrorKind, Error, ErrorKind, FlushTrigger, NeutralType, PortError, ReadPolicy,
-    ReadPurpose, ReleaseDisposition, ReleaseOutcome, RootExecution, RootExecutionKind, Runtime,
-    StandaloneRead,
+    AcquisitionError, AttemptPhase, CellError, CleanupCode, ConnectionAcquisitionReason,
+    ConnectionReleaseDisposition, ConnectionReleaseOutcome, DatabaseCallKind, DatabaseErrorKind,
+    Error, ErrorKind, FlushTrigger, NeutralType, PortError, ReadPolicy, ReadPurpose, RootExecution,
+    RootExecutionKind, Runtime, StandaloneRead,
 };
 use parallax_lifecycle_recorder::{EventField, FieldValue, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
@@ -234,7 +234,7 @@ fn a_failure_after_the_calls_is_the_read_s_own() {
 
 #[test]
 fn a_failed_acquisition_fails_the_read_and_reports_the_connection_it_took_once() {
-    let unavailable = AcquisitionError::new(AcquisitionReason::Unavailable, None);
+    let unavailable = AcquisitionError::new(ConnectionAcquisitionReason::Unavailable, None);
     let cases = [
         (PortError::Acquisition(unavailable), "unavailable"),
         (
@@ -261,7 +261,10 @@ fn a_failed_acquisition_fails_the_read_and_reports_the_connection_it_took_once()
         assert_eq!(failed.text(EventField::Route), Some("writer"));
         assert_eq!(
             failed.cleanup(),
-            Some((ReleaseDisposition::Invalidated, &[CleanupCode::Suspect][..]))
+            Some((
+                ConnectionReleaseDisposition::Invalidated,
+                &[CleanupCode::Suspect][..]
+            ))
         );
         assert_eq!(recorder.resource_reports(), []);
     }
@@ -293,7 +296,10 @@ fn an_observed_read_waits_for_its_release_before_it_publishes() {
     let events = recorder.events();
     assert_eq!(
         event(&events, "releaseFinished").cleanup(),
-        Some((ReleaseDisposition::Invalidated, &[CleanupCode::Suspect][..]))
+        Some((
+            ConnectionReleaseDisposition::Invalidated,
+            &[CleanupCode::Suspect][..]
+        ))
     );
     assert_eq!(
         events.last().unwrap().to_string(),
@@ -310,7 +316,7 @@ async fn settling(port: ScriptedPort, reading: impl Future<Output = Result<(), E
         let polled = reading.as_mut().poll(context);
         if polled.is_pending() && !settled && port.has_running_release() {
             settled = true;
-            port.settle(ReleaseOutcome::returned());
+            port.settle(ConnectionReleaseOutcome::returned());
         }
         polled
     })
@@ -352,7 +358,7 @@ fn a_read_dropped_while_its_statements_run_finishes_each_activity() {
     }
     assert_eq!(
         event(&events, "releaseFinished").cleanup(),
-        Some((ReleaseDisposition::Returned, &[][..]))
+        Some((ConnectionReleaseDisposition::Returned, &[][..]))
     );
 }
 
@@ -392,7 +398,7 @@ fn a_read_dropped_while_its_release_runs_reports_it_not_awaited_and_its_problem_
     assert_eq!(
         events[6].cleanup(),
         Some((
-            ReleaseDisposition::Unconfirmed,
+            ConnectionReleaseDisposition::Unconfirmed,
             &[CleanupCode::NotAwaited][..]
         ))
     );
@@ -432,7 +438,10 @@ fn a_dropped_read_s_release_that_settled_reports_its_outcome() {
     let events = recorder.events();
     assert_eq!(
         event(&events, "releaseFinished").cleanup(),
-        Some((ReleaseDisposition::Invalidated, &[CleanupCode::Suspect][..]))
+        Some((
+            ConnectionReleaseDisposition::Invalidated,
+            &[CleanupCode::Suspect][..]
+        ))
     );
     assert_eq!(recorder.resource_reports(), []);
 }

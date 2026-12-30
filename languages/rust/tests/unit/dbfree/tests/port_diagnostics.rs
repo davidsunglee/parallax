@@ -2,11 +2,11 @@ use std::error::Error;
 use std::future::{self, Future};
 
 use parallax_core::{
-    AccessMode, AcquisitionReason, CellError, CleanupCode, Concurrency, ConfigurationError,
+    AccessMode, CellError, CleanupCode, Concurrency, ConfigurationError,
+    ConnectionAcquisitionReason, ConnectionReleaseDisposition, ConnectionReleaseOutcome,
     CredentialSource, Credentials, DatabaseAuthorization, DatabaseErrorKind, DriverManaged,
     FallbackReason, IsolationLevel, NeutralType, Password, PendingRelease, PoolObservation,
-    PortError, ReadPolicy, ReleaseDisposition, ReleaseOutcome, ResourceReportSink, Route,
-    RouteFailure, StartupError, StartupPhase,
+    PortError, ReadPolicy, ResourceReportSink, Route, RouteFailure, StartupError, StartupPhase,
 };
 
 struct Vault;
@@ -91,16 +91,16 @@ fn each_vocabulary_is_spelled_as_core_spells_it() {
     );
     assert_eq!(
         [
-            AcquisitionReason::Timeout,
-            AcquisitionReason::QueueRejected,
-            AcquisitionReason::Closed,
-            AcquisitionReason::Unavailable,
-            AcquisitionReason::PreparationFailed,
-            AcquisitionReason::AuthorizationFailed,
-            AcquisitionReason::AuthenticationRefused,
-            AcquisitionReason::CredentialsRefused,
+            ConnectionAcquisitionReason::Timeout,
+            ConnectionAcquisitionReason::QueueRejected,
+            ConnectionAcquisitionReason::Closed,
+            ConnectionAcquisitionReason::Unavailable,
+            ConnectionAcquisitionReason::PreparationFailed,
+            ConnectionAcquisitionReason::AuthorizationFailed,
+            ConnectionAcquisitionReason::AuthenticationRefused,
+            ConnectionAcquisitionReason::CredentialsRefused,
         ]
-        .map(AcquisitionReason::name),
+        .map(ConnectionAcquisitionReason::name),
         [
             "timeout",
             "queue-rejected",
@@ -114,11 +114,11 @@ fn each_vocabulary_is_spelled_as_core_spells_it() {
     );
     assert_eq!(
         [
-            ReleaseDisposition::Returned,
-            ReleaseDisposition::Invalidated,
-            ReleaseDisposition::Unconfirmed,
+            ConnectionReleaseDisposition::Returned,
+            ConnectionReleaseDisposition::Invalidated,
+            ConnectionReleaseDisposition::Unconfirmed,
         ]
-        .map(ReleaseDisposition::name),
+        .map(ConnectionReleaseDisposition::name),
         ["returned", "invalidated", "release-unconfirmed"]
     );
 }
@@ -126,7 +126,7 @@ fn each_vocabulary_is_spelled_as_core_spells_it() {
 #[test]
 fn a_release_reports_nothing_until_it_is_awaited() {
     let sink = ResourceReportSink::new(|_| {});
-    let release = PendingRelease::settled(ReleaseOutcome::returned(), &sink);
+    let release = PendingRelease::settled(ConnectionReleaseOutcome::returned(), &sink);
     let (settlement, _) = PendingRelease::running(&sink);
     assert_eq!(
         [
@@ -152,7 +152,9 @@ fn a_failed_probe_names_its_route_phase_cause_and_release() {
         StartupPhase::Probe,
         RouteFailure {
             error: cause,
-            release: Some(ReleaseOutcome::invalidated(CleanupCode::Suspect.into())),
+            release: Some(ConnectionReleaseOutcome::invalidated(
+                CleanupCode::Suspect.into(),
+            )),
             lost_unused: false,
         },
     );
@@ -161,14 +163,14 @@ fn a_failed_probe_names_its_route_phase_cause_and_release() {
         (
             startup.route(),
             startup.phase(),
-            startup.release().map(ReleaseOutcome::disposition),
+            startup.release().map(ConnectionReleaseOutcome::disposition),
             error.to_string(),
             error.source().map(ToString::to_string),
         ),
         (
             Route::Reader,
             StartupPhase::Probe,
-            Some(ReleaseDisposition::Invalidated),
+            Some(ConnectionReleaseDisposition::Invalidated),
             "the database's reader did not become ready while probing the connection".to_owned(),
             Some("column 0 cannot be read as Int64: a different value".to_owned()),
         )

@@ -12,8 +12,8 @@ use common::{
     open_deferring, open_routes, released, served, statement, told,
 };
 use parallax_core::{
-    AcquisitionReason, CleanupCode, ConfigurationError, ErrorKind, NeutralType, PortConnection,
-    PortError, ReadPolicy, Route, StartupPhase, Value,
+    CleanupCode, ConfigurationError, ConnectionAcquisitionReason, ErrorKind, NeutralType,
+    PortConnection, PortError, ReadPolicy, Route, StartupPhase, Value,
 };
 use parallax_fixture_db::{
     CertificateAuthorities, Opening, PINNED_POSTGRES, SERVER_NAME, TestDatabase, provisioner,
@@ -54,7 +54,7 @@ async fn encrypted(lease: &dyn PortConnection) -> bool {
 
 /// The route whose readiness failed for want of a connection, why, and what the
 /// driver said of it.
-fn unready(refused: Option<&PortError>) -> (Route, Option<AcquisitionReason>, String) {
+fn unready(refused: Option<&PortError>) -> (Route, Option<ConnectionAcquisitionReason>, String) {
     let Some(PortError::Startup(startup)) = refused else {
         panic!("the runtime is not ready, not {refused:?}");
     };
@@ -193,7 +193,7 @@ async fn an_endpoint_that_opens_its_connections_with_tls_is_verified_alike() {
     let lease = lease_on(runtime.as_ref(), Route::Writer).await.unwrap();
     assert!(encrypted(lease.as_ref()).await);
     let (_, reason, told) = unready(direct(&authorities.unrelated).await.err().as_ref());
-    assert_eq!(reason, Some(AcquisitionReason::PreparationFailed));
+    assert_eq!(reason, Some(ConnectionAcquisitionReason::PreparationFailed));
     assert!(told.contains("UnknownIssuer"), "{told}");
 }
 
@@ -220,7 +220,10 @@ async fn a_server_no_root_vouches_for_under_its_host_name_is_refused() {
         let (route, reason, told) = unready(open(endpoint).await.err().as_ref());
         assert_eq!(
             (route, reason),
-            (Route::Writer, Some(AcquisitionReason::PreparationFailed)),
+            (
+                Route::Writer,
+                Some(ConnectionAcquisitionReason::PreparationFailed)
+            ),
             "{told}"
         );
         assert!(told.contains(refusal), "{told}");
@@ -249,7 +252,10 @@ async fn a_reader_that_cannot_be_verified_fails_the_open_even_deferred() {
         let (route, reason, told) = unready(refused.as_ref());
         assert_eq!(
             (route, reason),
-            (Route::Reader, Some(AcquisitionReason::PreparationFailed))
+            (
+                Route::Reader,
+                Some(ConnectionAcquisitionReason::PreparationFailed)
+            )
         );
         assert!(told.contains("UnknownIssuer"), "{told}");
     }
@@ -279,7 +285,7 @@ async fn a_reader_that_can_no_longer_be_verified_does_not_send_its_reads_to_the_
         let preferred = source.acquire(ReadPolicy::ReaderPreferred, None).await;
         assert_eq!(
             ended_on_the_reader(preferred),
-            Some(AcquisitionReason::PreparationFailed)
+            Some(ConnectionAcquisitionReason::PreparationFailed)
         );
         let only = source.acquire(ReadPolicy::ReaderOnly, None).await;
         let refused = only.err().unwrap();
@@ -287,7 +293,7 @@ async fn a_reader_that_can_no_longer_be_verified_does_not_send_its_reads_to_the_
             ended(&refused),
             (
                 Route::Reader,
-                Some(AcquisitionReason::PreparationFailed),
+                Some(ConnectionAcquisitionReason::PreparationFailed),
                 None
             )
         );
@@ -313,7 +319,10 @@ async fn a_reader_refused_at_one_address_is_not_deferred_for_an_outage_at_the_ne
         let (route, reason, told) = unready(opened.err().as_ref());
         assert_eq!(
             (route, reason),
-            (Route::Reader, Some(AcquisitionReason::PreparationFailed))
+            (
+                Route::Reader,
+                Some(ConnectionAcquisitionReason::PreparationFailed)
+            )
         );
         assert!(told.contains(refusal), "{told}");
     };

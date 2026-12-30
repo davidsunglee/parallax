@@ -9,7 +9,7 @@ use common::{
     open, open_within, refused_after, released,
 };
 use parallax_core::{
-    AcquisitionReason, CleanupCode, NeutralType, PortConnection, PortError, Value,
+    CleanupCode, ConnectionAcquisitionReason, NeutralType, PortConnection, PortError, Value,
 };
 use tokio::time::{pause, sleep, timeout};
 
@@ -92,7 +92,7 @@ async fn a_reservation_waiting_past_its_budget_times_out() {
     let refused = refused_after(budget, runtime.acquire_for_reservation()).await;
     assert_eq!(
         acquisition_reason(&refused),
-        Some(AcquisitionReason::Timeout)
+        Some(ConnectionAcquisitionReason::Timeout)
     );
 }
 
@@ -127,7 +127,7 @@ async fn a_reservation_statement_outrunning_its_budget_fails_and_is_abandoned() 
     .err();
     assert_eq!(
         refused.as_ref().and_then(acquisition_reason),
-        Some(AcquisitionReason::Timeout)
+        Some(ConnectionAcquisitionReason::Timeout)
     );
     assert_eq!(
         released(reservation.release()).await,
@@ -188,7 +188,7 @@ async fn a_reservation_connection_still_in_setup_when_the_runtime_closes_is_refu
     let refused = acquiring.await.err();
     assert_eq!(
         refused.as_ref().and_then(acquisition_reason),
-        Some(AcquisitionReason::Closed)
+        Some(ConnectionAcquisitionReason::Closed)
     );
 }
 

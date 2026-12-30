@@ -9,9 +9,10 @@ use common::{
     open_reporting, released, sampled, served, session, told,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, CleanupCode, CleanupOccasion, Credentials, DatabasePort,
-    FailedAcquisition, FallbackReason, IsolationLevel, Password, PoolPurpose, PortError,
-    ReadPolicy, Route, RouteReadiness, StartupError, StartupPhase, TransactionEnd, TxnMode,
+    AccessMode, CleanupCode, CleanupOccasion, ConnectionAcquisitionReason, Credentials,
+    DatabasePort, FailedAcquisition, FallbackReason, IsolationLevel, Password, PoolPurpose,
+    PortError, ReadPolicy, Route, RouteReadiness, StartupError, StartupPhase, TransactionEnd,
+    TxnMode,
 };
 use parallax_fixture_db::{DEFAULT_ROLE, TENANT_ROLE, TcpRelay, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresEndpoint, PostgresRole, ReaderStartup};
@@ -118,7 +119,7 @@ impl Deferred {
             ended(&refused.err().unwrap()),
             (
                 Route::Reader,
-                Some(AcquisitionReason::Unavailable),
+                Some(ConnectionAcquisitionReason::Unavailable),
                 Some(invalidated(CleanupCode::StateUnreadable))
             )
         );
@@ -153,7 +154,7 @@ fn assert_refused(failed: &FailedAcquisition, release: Option<Established>) {
         ended(failed),
         (
             Route::Reader,
-            Some(AcquisitionReason::PreparationFailed),
+            Some(ConnectionAcquisitionReason::PreparationFailed),
             release
         )
     );
@@ -176,7 +177,7 @@ async fn a_deferred_reader_serves_once_it_can_be_reached() {
     assert!(opened.runtime.declared_routes().reader.is_some());
     assert_eq!(
         ended_on_the_reader(opened.acquire(ReadPolicy::ReaderOnly).await),
-        Some(AcquisitionReason::Unavailable)
+        Some(ConnectionAcquisitionReason::Unavailable)
     );
     assert_eq!(
         served(opened.acquire(ReadPolicy::ReaderPreferred).await).await,
@@ -265,7 +266,10 @@ async fn a_required_reader_that_is_unavailable_fails_the_open() {
     let startup = unready(open_adapter(adapter, AMPLE).await);
     assert_eq!(
         (startup.route(), acquisition_reason(startup.cause())),
-        (Route::Reader, Some(AcquisitionReason::Unavailable))
+        (
+            Route::Reader,
+            Some(ConnectionAcquisitionReason::Unavailable)
+        )
     );
 }
 
@@ -320,7 +324,7 @@ async fn a_proof_unanswered_within_the_budget_fails_the_open_or_defers_the_reade
                 (
                     Route::Reader,
                     StartupPhase::Probe,
-                    Some(AcquisitionReason::Timeout),
+                    Some(ConnectionAcquisitionReason::Timeout),
                     DISPOSED
                 )
             );
@@ -376,23 +380,23 @@ async fn deferral_opens_over_no_other_failure_of_the_reader() {
         (
             wrong().min_size(0),
             StartupPhase::Acquire,
-            Some(AcquisitionReason::AuthenticationRefused),
+            Some(ConnectionAcquisitionReason::AuthenticationRefused),
         ),
         // Retried until the budget is spent, with the refusal on record.
         (
             wrong(),
             StartupPhase::Acquire,
-            Some(AcquisitionReason::AuthenticationRefused),
+            Some(ConnectionAcquisitionReason::AuthenticationRefused),
         ),
         (
             database.reader_endpoint_with(refusing).min_size(0),
             StartupPhase::Acquire,
-            Some(AcquisitionReason::CredentialsRefused),
+            Some(ConnectionAcquisitionReason::CredentialsRefused),
         ),
         (
             database.missing_database_endpoint().min_size(0),
             StartupPhase::Acquire,
-            Some(AcquisitionReason::PreparationFailed),
+            Some(ConnectionAcquisitionReason::PreparationFailed),
         ),
         (
             database.driver_managed_endpoint_on(Route::Reader),
@@ -633,7 +637,7 @@ async fn a_connection_lost_after_the_proof_ends_a_preferred_acquisition_on_the_r
         );
         assert_eq!(
             ended_on_the_reader(lost),
-            Some(AcquisitionReason::Unavailable),
+            Some(ConnectionAcquisitionReason::Unavailable),
             "{lost_at}"
         );
         opened.assert_proved().await;
@@ -655,7 +659,7 @@ async fn a_proof_the_server_refuses_or_leaves_unanswered_leaves_the_reader_pendi
         ended(&refused),
         (
             Route::Reader,
-            Some(AcquisitionReason::PreparationFailed),
+            Some(ConnectionAcquisitionReason::PreparationFailed),
             DISPOSED
         )
     );
@@ -669,7 +673,11 @@ async fn a_proof_the_server_refuses_or_leaves_unanswered_leaves_the_reader_pendi
     assert_eq!(unanswered.selection, ON_THE_READER);
     assert_eq!(
         ended(&unanswered),
-        (Route::Reader, Some(AcquisitionReason::Timeout), DISPOSED)
+        (
+            Route::Reader,
+            Some(ConnectionAcquisitionReason::Timeout),
+            DISPOSED
+        )
     );
     opened.relay.resume();
     opened.assert_proof_owed().await;
@@ -695,6 +703,6 @@ async fn a_runtime_closed_during_the_proof_admits_nothing() {
     let (refused, ()) = tokio::join!(opened.acquire(ReadPolicy::ReaderPreferred), closing);
     assert_eq!(
         ended_on_the_reader(refused),
-        Some(AcquisitionReason::Closed)
+        Some(ConnectionAcquisitionReason::Closed)
     );
 }

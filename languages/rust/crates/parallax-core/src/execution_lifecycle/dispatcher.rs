@@ -4,7 +4,7 @@ use std::task::Waker;
 
 use super::diagnostic::FailureDiagnostic;
 use super::event::{Envelope, ExecutionEvent};
-use super::provider::{ExecutionId, HandlerError, LifecycleHandler, Providers};
+use super::provider::{ExecutionId, LifecycleHandler, LifecycleHandlerError, Providers};
 use crate::error::{Error, FailureId};
 
 /// One root execution some handler accepted: who receives its events, and
@@ -187,7 +187,7 @@ impl Delivery<'_> {
                     *received = true;
                     return true;
                 };
-                providers[live.provider_position].report_handler_error(&HandlerError {
+                providers[live.provider_position].report_handler_error(&LifecycleHandlerError {
                     execution_id: root.execution_id,
                     sequence,
                     activity_id,

@@ -1,7 +1,7 @@
 use parallax::{
-    AcquisitionOutcome, ActivityFailure, AttemptFailure, DatabaseCallOutcome,
+    ActivityFailure, AttemptFailure, ConnectionAcquisitionOutcome, DatabaseCallOutcome,
     DatabaseFailureDiagnostic, ExecutionEvent, FailureDiagnostic, FlushOutcome, ReadOutcome,
-    StreamBatchOutcome, StreamOutcome, TransactionAttemptOutcome, TransactionInvocationOutcome,
+    StreamOutcome, StreamPageOutcome, TransactionAttemptOutcome, TransactionInvocationOutcome,
 };
 
 use crate::invocation::FinishedCall;
@@ -107,13 +107,15 @@ fn failure_of<'e>(event: &ExecutionEvent<'e>) -> Option<ActivityFailure<'e>> {
             StreamOutcome::Failed(failure) => failure,
             StreamOutcome::Exhausted | StreamOutcome::ClosedEarly => return None,
         },
-        ExecutionEvent::StreamBatchFinished(batch) => match batch.outcome() {
-            StreamBatchOutcome::Failed(failure) => failure,
-            StreamBatchOutcome::Completed => return None,
+        ExecutionEvent::StreamPageFinished(page) => match page.outcome() {
+            StreamPageOutcome::Failed(failure) => failure,
+            StreamPageOutcome::Completed => return None,
         },
-        ExecutionEvent::AcquisitionFinished(acquisition) => match acquisition.outcome() {
-            AcquisitionOutcome::Failed(failure) => ActivityFailure::Direct(failure.diagnostic()),
-            AcquisitionOutcome::Acquired(_) => return None,
+        ExecutionEvent::ConnectionAcquisitionFinished(acquisition) => match acquisition.outcome() {
+            ConnectionAcquisitionOutcome::Failed(failure) => {
+                ActivityFailure::Direct(failure.diagnostic())
+            }
+            ConnectionAcquisitionOutcome::Acquired(_) => return None,
         },
         _ => return None,
     };
@@ -128,8 +130,10 @@ fn success_of(event: &ExecutionEvent<'_>) -> &'static str {
             StreamOutcome::ClosedEarly => "closed-early",
             _ => "exhausted",
         },
-        ExecutionEvent::AcquisitionFinished(_) => "acquired",
-        ExecutionEvent::ReleaseFinished(release) => release.cleanup().disposition().name(),
+        ExecutionEvent::ConnectionAcquisitionFinished(_) => "acquired",
+        ExecutionEvent::ConnectionReleaseFinished(release) => {
+            release.cleanup().disposition().name()
+        }
         _ => "completed",
     }
 }

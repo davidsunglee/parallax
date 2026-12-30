@@ -16,9 +16,9 @@ use common::{
 use futures_util::StreamExt as _;
 use parallax::prelude::*;
 use parallax::{
-    BoxError, Database, Error, ErrorKind, ExecutionEvent, LifecycleHandler, LifecycleProvider,
-    Node, ReleaseDisposition, RootExecution, RootExecutionKind, ScopedDatabase, SnapshotStream,
-    TransactionContext, Wire,
+    BoxError, ConnectionReleaseDisposition, Database, Error, ErrorKind, ExecutionEvent,
+    LifecycleHandler, LifecycleProvider, Node, RootExecution, RootExecutionKind, ScopedDatabase,
+    SnapshotStream, TransactionContext, Wire,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use tokio::sync::Notify;
@@ -98,7 +98,7 @@ async fn typed_and_wire_reads_report_what_they_ran() {
     assert_eq!(events[4].count(EventField::ReturnedRows), Some(1));
     assert_eq!(
         events[6].cleanup(),
-        Some((ReleaseDisposition::Returned, &[][..]))
+        Some((ConnectionReleaseDisposition::Returned, &[][..]))
     );
     assert!(events[2].duration(EventField::Duration) > Some(Duration::ZERO));
     assert!(events[4].duration(EventField::Duration) > Some(Duration::ZERO));
@@ -533,7 +533,10 @@ async fn a_transaction_reports_its_reads_and_flushes_beside_each_other() {
         ["read-dependency", "pre-commit"]
     );
     let released: Vec<_> = events.iter().filter_map(RecordedEvent::cleanup).collect();
-    assert_eq!(released, [(ReleaseDisposition::Returned, &[][..])]);
+    assert_eq!(
+        released,
+        [(ConnectionReleaseDisposition::Returned, &[][..])]
+    );
     let kinds: Vec<_> = recorder.roots().iter().map(RootExecution::kind).collect();
     assert_eq!(kinds, [RootExecutionKind::TransactionInvocation]);
 }

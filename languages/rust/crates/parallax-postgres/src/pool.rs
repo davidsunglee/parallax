@@ -13,11 +13,11 @@ use std::task::Poll;
 use std::time::Duration;
 
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, CleanupCode, CleanupIssue, CredentialError,
-    Credentials, DatabaseError, EndedTransaction, EndingFuture, IsolationLevel, LruCache,
-    NativeFailure, OrderedWriteTransport, PendingRelease, PoolMeasurements, PortConnection,
-    PortError, PortFuture, ReleaseOutcome, ReleaseSettlement, ResourceReportSink, ResultSet,
-    RouteFailure, Statement, TransactionEnd, TxnMode, TxnOpening,
+    AccessMode, AcquisitionError, CleanupCode, CleanupIssue, ConnectionAcquisitionReason,
+    ConnectionReleaseOutcome, CredentialError, Credentials, DatabaseError, EndedTransaction,
+    EndingFuture, IsolationLevel, LruCache, NativeFailure, OrderedWriteTransport, PendingRelease,
+    PoolMetrics, PortConnection, PortError, PortFuture, ReleaseSettlement, ResourceReportSink,
+    ResultSet, RouteFailure, Statement, TransactionEnd, TxnMode, TxnOpening,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, TryAcquireError};
@@ -109,7 +109,7 @@ struct Idle {
 /// What an attempt to establish a connection met.
 #[derive(Clone)]
 struct DialFailure {
-    reason: AcquisitionReason,
+    reason: ConnectionAcquisitionReason,
     cause: Arc<dyn Error + Send + Sync>,
 }
 
@@ -122,7 +122,7 @@ impl From<DialFailure> for AcquisitionError {
 impl DialFailure {
     fn credentials(error: CredentialError) -> Self {
         Self {
-            reason: AcquisitionReason::CredentialsRefused,
+            reason: ConnectionAcquisitionReason::CredentialsRefused,
             cause: Arc::new(error),
         }
     }
@@ -144,7 +144,7 @@ impl DialFailure {
     /// TLS's refusal of the server at one address.
     fn unverified(error: &io::Error) -> Self {
         Self {
-            reason: AcquisitionReason::PreparationFailed,
+            reason: ConnectionAcquisitionReason::PreparationFailed,
             cause: Arc::new(DriverReport::of(error)),
         }
     }
@@ -152,14 +152,17 @@ impl DialFailure {
 
 /// Why an attempt to connect was refused: by the server's state, by
 /// authentication, or, failing either, by preparing the session.
-pub(crate) fn refusal_reason(sqlstate: Option<&str>, unreached: bool) -> AcquisitionReason {
+pub(crate) fn refusal_reason(
+    sqlstate: Option<&str>,
+    unreached: bool,
+) -> ConnectionAcquisitionReason {
     match sqlstate {
         Some(code) if code.starts_with("08") || code == "57P03" || code == "53300" => {
-            AcquisitionReason::Unavailable
+            ConnectionAcquisitionReason::Unavailable
         }
-        Some(code) if code.starts_with("28") => AcquisitionReason::AuthenticationRefused,
-        None if unreached => AcquisitionReason::Unavailable,
-        Some(_) | None => AcquisitionReason::PreparationFailed,
+        Some(code) if code.starts_with("28") => ConnectionAcquisitionReason::AuthenticationRefused,
+        None if unreached => ConnectionAcquisitionReason::Unavailable,
+        Some(_) | None => ConnectionAcquisitionReason::PreparationFailed,
     }
 }
 
@@ -217,11 +220,11 @@ pub(crate) struct Pool {
 }
 
 fn closed() -> AcquisitionError {
-    AcquisitionError::new(AcquisitionReason::Closed, None)
+    AcquisitionError::new(ConnectionAcquisitionReason::Closed, None)
 }
 
 fn timed_out() -> AcquisitionError {
-    AcquisitionError::new(AcquisitionReason::Timeout, None)
+    AcquisitionError::new(ConnectionAcquisitionReason::Timeout, None)
 }
 
 /// The pause after the first refused connection while a pool is proved.
@@ -234,9 +237,9 @@ const MAX_RETRY_PAUSE: Duration = Duration::from_secs(1);
 fn refused(error: &PortError) -> bool {
     matches!(error, PortError::Acquisition(acquisition) if matches!(
         acquisition.reason(),
-        AcquisitionReason::CredentialsRefused
-            | AcquisitionReason::AuthenticationRefused
-            | AcquisitionReason::PreparationFailed
+        ConnectionAcquisitionReason::CredentialsRefused
+            | ConnectionAcquisitionReason::AuthenticationRefused
+            | ConnectionAcquisitionReason::PreparationFailed
     ))
 }
 
@@ -273,9 +276,9 @@ impl Pool {
     }
 
     /// The pool's bookkeeping as it stands, or none once it has closed.
-    pub(crate) fn measurements(&self) -> Option<PoolMeasurements> {
+    pub(crate) fn metrics(&self) -> Option<PoolMetrics> {
         let state = self.state();
-        (!state.closed).then(|| PoolMeasurements {
+        (!state.closed).then(|| PoolMetrics {
             min_size: self.options.min_size,
             max_size: self.options.max_size,
             managed: state.managed,
@@ -377,7 +380,7 @@ impl Pool {
         Ok(state
             .last_dial
             .as_ref()
-            .filter(|failure| failure.reason == AcquisitionReason::Unavailable)
+            .filter(|failure| failure.reason == ConnectionAcquisitionReason::Unavailable)
             .filter(|_| {
                 !state
                     .idle
@@ -465,7 +468,7 @@ impl Pool {
             Err(refusal) => {
                 self.give_back(physical);
                 Err(RouteFailure {
-                    release: Some(ReleaseOutcome::returned()),
+                    release: Some(ConnectionReleaseOutcome::returned()),
                     ..refusal.into()
                 })
             }
@@ -567,7 +570,9 @@ impl Pool {
         let (client, socketed) = connected.map_err(|error| {
             let last = DialFailure::refused(&error);
             match unverified.get() {
-                Some(refusal) if last.reason == AcquisitionReason::Unavailable => refusal.clone(),
+                Some(refusal) if last.reason == ConnectionAcquisitionReason::Unavailable => {
+                    refusal.clone()
+                }
                 _ => last,
             }
         })?;
@@ -697,7 +702,7 @@ impl<'p> Waiter<'p> {
         let waiting = pool.waiting.fetch_add(1, Ordering::SeqCst) + 1;
         match pool.options.max_waiting {
             Some(max_waiting) if waiting > max_waiting => Err(AcquisitionError::new(
-                AcquisitionReason::QueueRejected,
+                ConnectionAcquisitionReason::QueueRejected,
                 None,
             )),
             _ => Ok(waiter),
@@ -748,16 +753,16 @@ impl Checkout {
 
     /// Gives the connection back to the pool, or disposes of it first where
     /// `issue` says why it cannot be reused.
-    fn hand_back(mut self, issue: Option<CleanupIssue>) -> ReleaseOutcome {
+    fn hand_back(mut self, issue: Option<CleanupIssue>) -> ConnectionReleaseOutcome {
         let physical = self.physical.take().unwrap_or_else(|| unreachable!());
         match issue {
             None => {
                 self.pool.give_back(physical);
-                ReleaseOutcome::returned()
+                ConnectionReleaseOutcome::returned()
             }
             Some(issue) => {
                 self.pool.dispose(physical);
-                ReleaseOutcome::invalidated(issue)
+                ConnectionReleaseOutcome::invalidated(issue)
             }
         }
     }
@@ -765,7 +770,7 @@ impl Checkout {
     /// Resets the session's role by `deadline` and hands the connection back,
     /// disposing of one whose role was not seen to reset. The reset holds no
     /// lock and waits on none, so one left unanswered is not cancelled.
-    async fn reset_role(self, deadline: Instant) -> ReleaseOutcome {
+    async fn reset_role(self, deadline: Instant) -> ConnectionReleaseOutcome {
         let reset = self.physical().client.batch_execute("reset role");
         let answered = answered_by(deadline, reset).await;
         let unrestored = || CleanupIssue::from(CleanupCode::AuthorizationRestoreFailed);
@@ -918,7 +923,7 @@ impl PostgresConnection {
     reason = "each is matched as soon as it is made, and none is kept"
 )]
 enum HandBack {
-    Done(ReleaseOutcome),
+    Done(ConnectionReleaseOutcome),
     /// The session still runs under a principal's role.
     OwesReset(Checkout),
 }
@@ -937,7 +942,7 @@ impl Drop for Stopping {
 fn failed_command(error: PortError, first: bool) -> RouteFailure {
     let lost = matches!(
         &error,
-        PortError::Acquisition(refused) if refused.reason() == AcquisitionReason::Unavailable
+        PortError::Acquisition(refused) if refused.reason() == ConnectionAcquisitionReason::Unavailable
     );
     RouteFailure {
         error,
@@ -1068,7 +1073,7 @@ impl PostgresConnection {
     /// Releases a connection that served no work, completing before this
     /// returns. A session already under the principal's role is disposed of,
     /// because resetting it would wait on the server.
-    pub(crate) fn release_at_once(mut self) -> ReleaseOutcome {
+    pub(crate) fn release_at_once(mut self) -> ConnectionReleaseOutcome {
         let checkout = self.take_checkout();
         let code = self
             .inspect(&checkout)
@@ -1088,9 +1093,9 @@ impl PostgresConnection {
             }
             Err(PortError::Database(_)) => {
                 let reason = if self.ended.load(Ordering::SeqCst) {
-                    AcquisitionReason::Unavailable
+                    ConnectionAcquisitionReason::Unavailable
                 } else {
-                    AcquisitionReason::AuthorizationFailed
+                    ConnectionAcquisitionReason::AuthorizationFailed
                 };
                 Err(PortError::Acquisition(AcquisitionError::new(reason, None)))
             }
@@ -1126,7 +1131,7 @@ impl PostgresConnection {
     pub(crate) fn unavailable_if_ended(&self, error: PortError) -> PortError {
         match error {
             PortError::Database(lost) if self.ended.load(Ordering::SeqCst) => {
-                let reason = AcquisitionReason::Unavailable;
+                let reason = ConnectionAcquisitionReason::Unavailable;
                 PortError::Acquisition(AcquisitionError::new(reason, Some(Arc::new(lost))))
             }
             other => other,

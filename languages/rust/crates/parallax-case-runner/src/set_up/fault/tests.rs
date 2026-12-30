@@ -5,11 +5,11 @@ use std::sync::{Arc, Mutex};
 
 use parallax_core::OrderedWriteResult::{self, Complete, Interrupted};
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, CleanupCode, ConnectionSource,
-    DatabaseAdapter, EndedTransaction, EndingFuture, IsolationLevel, OrderedWriteFuture,
-    OrderedWriteTransport, PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy,
-    ReleaseDisposition, ReleaseOutcome, ResourceReportSink, ResultSet, Statement, StatementOutcome,
-    TransactionEnd, TxnMode, TxnOpening,
+    AccessMode, AcquisitionError, CleanupCode, ConnectionAcquisitionReason,
+    ConnectionReleaseDisposition, ConnectionReleaseOutcome, ConnectionSource, DatabaseAdapter,
+    EndedTransaction, EndingFuture, IsolationLevel, OrderedWriteFuture, OrderedWriteTransport,
+    PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ResourceReportSink,
+    ResultSet, Statement, StatementOutcome, TransactionEnd, TxnMode, TxnOpening,
 };
 
 use super::super::standin::{OfflineAdapter, RefusingConnection};
@@ -54,7 +54,10 @@ impl Recording {
 
 /// A failure of the connection, which no fault injects.
 fn lost() -> PortError {
-    PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Unavailable, None))
+    PortError::Acquisition(AcquisitionError::new(
+        ConnectionAcquisitionReason::Unavailable,
+        None,
+    ))
 }
 
 impl PortConnection for Recording {
@@ -79,9 +82,11 @@ impl PortConnection for Recording {
     }
 
     fn release(self: Box<Self>) -> PendingRelease {
-        let outcome = self.unfit.map_or_else(ReleaseOutcome::returned, |code| {
-            ReleaseOutcome::invalidated(code.into())
-        });
+        let outcome = self
+            .unfit
+            .map_or_else(ConnectionReleaseOutcome::returned, |code| {
+                ConnectionReleaseOutcome::invalidated(code.into())
+            });
         PendingRelease::settled(outcome, &ResourceReportSink::inert())
     }
 
@@ -273,8 +278,8 @@ async fn a_connection_whose_fault_meets_no_write_presents_each_as_given() {
 
 #[tokio::test]
 async fn only_a_commit_that_gave_its_connection_back_goes_unconfirmed() {
-    const RETURNED: (ReleaseDisposition, Option<CleanupCode>) =
-        (ReleaseDisposition::Returned, None);
+    const RETURNED: (ConnectionReleaseDisposition, Option<CleanupCode>) =
+        (ConnectionReleaseDisposition::Returned, None);
     let whole = Recording::default();
     let unended = Recording {
         unended: true,
@@ -290,10 +295,10 @@ async fn only_a_commit_that_gave_its_connection_back_goes_unconfirmed() {
         ..Recording::default()
     };
     let unconfirmed = (
-        ReleaseDisposition::Unconfirmed,
+        ConnectionReleaseDisposition::Unconfirmed,
         Some(CleanupCode::HandoffFailed),
     );
-    let invalidated = |code| (ReleaseDisposition::Invalidated, Some(code));
+    let invalidated = |code| (ConnectionReleaseDisposition::Invalidated, Some(code));
     let not_idle = invalidated(CleanupCode::NotIdle);
     let unreadable = invalidated(CleanupCode::StateUnreadable);
     for (fault, inner, end, established) in [

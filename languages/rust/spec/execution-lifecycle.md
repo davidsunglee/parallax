@@ -44,8 +44,8 @@ let database = Database::connect(adapter, model, binding)
   its future is dropped, and must not block. A handler that has to wait hands
   its work to a channel or a task.
 - Each enum an event states without data gives core's spelling as `name()`, such
-  as `ReadPurpose`, `Route` and `AcquisitionReason`. `ExecutionId` prints as its
-  UUID.
+  as `ReadPurpose`, `Route` and `ConnectionAcquisitionReason`. `ExecutionId`
+  prints as its UUID.
 - The application writes `parallax::BoxError` with its path, since axum exports
   the same name. No lifecycle name is in the prelude.
 
@@ -111,10 +111,10 @@ activity it had started, innermost first, with the code
 - A stream starts at its first poll, once its query is planned, and adopts one
   selection for all its pages. One never polled opens no root, and neither does
   one whose query or page size is refused.
-- `batch_size()` is the stream's `page_size`, 1024 unless the application set
-  it. A stream's `purpose()` is `Typed` or `Wire`.
+- A stream's `page_size()` is 1024 unless the application set it, and its
+  `purpose()` is `Typed` or `Wire`.
 - A page is read when the stream is asked for a root and has none left, and its
-  roots are handed out after its `StreamBatchFinished`. An observed page of a
+  roots are handed out after its `StreamPageFinished`. An observed page of a
   standalone stream waits for its connection's release first, as an observed
   read does.
 - A stream in a transaction is a child of the attempt. The flush a page waits on
@@ -193,8 +193,8 @@ included. An application decides where such text may go.
 - An error from a handler ends delivery to that handler for that root. The
   operation and the other handlers go on. Once no handler is left, the root
   waits on no release, one already under way included. Its provider's
-  `report_handler_error` is given a `HandlerError`, which names the event by its
-  position and never holds it.
+  `report_handler_error` is given a `LifecycleHandlerError`, which names the
+  event by its position and never holds it.
 - **A panic is not caught.** From `open`, a handler or `report_handler_error` it
   unwinds through the operation, which releases its connection, and nothing more
   of that root is delivered to any handler.
@@ -228,8 +228,8 @@ the server's text.
   any pool is offered, and later `Verified` or `Refused`, from within the
   acquisition that settled it. Each is reported once. A reader proved as the
   root opened is not reported. A `ReaderPreferred` read that ran on the writer
-  meanwhile says so in its own events, whose `AcquisitionFinished` has the route
-  `Writer` and the fallback `Unavailable`.
+  meanwhile says so in its own events, whose `ConnectionAcquisitionFinished`
+  has the route `Writer` and the fallback `Unavailable`.
 
 ## Logs, spans and metrics
 

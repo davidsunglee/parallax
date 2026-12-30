@@ -32,19 +32,20 @@ pub use entity::{
 pub use family::{AbstractEntity, ConcreteEntity, IsA, StatedTargets};
 pub use field_type::FieldType;
 pub use parallax_core::{
-    AccessMode, AcquisitionFailure, AcquisitionFinished, AcquisitionOutcome, AcquisitionReason,
-    AcquisitionStarted, ActivityFailure, AttemptFailure, AttemptPhase, Bind, BoxError, CleanupCode,
-    CleanupIssue, CleanupOccasion, CleanupPhase, DatabaseCallFinished, DatabaseCallKind,
+    AccessMode, ActivityFailure, AttemptFailure, AttemptPhase, Bind, BoxError, CleanupCode,
+    CleanupIssue, CleanupOccasion, CleanupPhase, ConnectionAcquisitionFailure,
+    ConnectionAcquisitionFinished, ConnectionAcquisitionOutcome, ConnectionAcquisitionReason,
+    ConnectionAcquisitionStarted, ConnectionReleaseDisposition, ConnectionReleaseFinished,
+    ConnectionReleaseOutcome, ConnectionReleaseStarted, DatabaseCallFinished, DatabaseCallKind,
     DatabaseCallOutcome, DatabaseCallStarted, DatabaseErrorKind, DatabaseFailureDiagnostic,
     ExecutionEvent, ExecutionId, FailureDiagnostic, FallbackReason, FlushFinished, FlushOutcome,
-    FlushStarted, FlushTrigger, HandlerError, LifecycleHandler, LifecycleProvider, NativeCell,
-    PoolMeasurements, PoolMetricsSource, PoolObservation, PoolPurpose, PoolSample, ReadFinished,
-    ReadOutcome, ReadPurpose, ReadStarted, ReleaseDisposition, ReleaseFinished, ReleaseOutcome,
-    ReleaseStarted, ResourceReport, RootExecution, RootExecutionKind, Route, RouteReadiness,
-    RouteSelection, Statement, StreamBatchFinished, StreamBatchOutcome, StreamBatchStarted,
-    StreamFinished, StreamOutcome, StreamStarted, TransactionAttemptFinished,
-    TransactionAttemptOutcome, TransactionAttemptStarted, TransactionInvocationFinished,
-    TransactionInvocationOutcome, TransactionInvocationStarted,
+    FlushStarted, FlushTrigger, LifecycleHandler, LifecycleHandlerError, LifecycleProvider,
+    NativeCell, PoolMetrics, PoolMetricsSource, PoolObservation, PoolPurpose, PoolSample,
+    ReadFinished, ReadOutcome, ReadPurpose, ReadStarted, ResourceReport, RootExecution,
+    RootExecutionKind, Route, RouteReadiness, RouteSelection, Statement, StreamFinished,
+    StreamOutcome, StreamPageFinished, StreamPageOutcome, StreamPageStarted, StreamStarted,
+    TransactionAttemptFinished, TransactionAttemptOutcome, TransactionAttemptStarted,
+    TransactionInvocationFinished, TransactionInvocationOutcome, TransactionInvocationStarted,
 };
 pub use parallax_core::{
     AdaptiveBackoff, AllocatorSettingsChanged, AsOfAxisMetadata, AttributeMetadata,

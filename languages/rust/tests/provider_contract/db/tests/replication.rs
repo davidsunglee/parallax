@@ -12,8 +12,9 @@ use common::{
     open_deferring, open_routes, statement, told,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, ConnectionSource, DatabaseError, DatabasePort, IsolationLevel,
-    NeutralType, PortConnection, PortError, ReadPolicy, Route, TransactionEnd, TxnMode, Value,
+    AccessMode, ConnectionAcquisitionReason, ConnectionSource, DatabaseError, DatabasePort,
+    IsolationLevel, NeutralType, PortConnection, PortError, ReadPolicy, Route, TransactionEnd,
+    TxnMode, Value,
 };
 use parallax_fixture_db::{
     APPLICATION_LOGIN, DEFAULT_ROLE, PINNED_POSTGRES, ReplicationPair, SERVER_NAME, TENANT_ROLE,
@@ -218,7 +219,7 @@ async fn an_endpoint_with_root_certificates_does_not_go_on_in_plaintext_where_tl
     };
     assert_eq!(
         acquisition_reason(startup.cause()),
-        Some(AcquisitionReason::PreparationFailed)
+        Some(ConnectionAcquisitionReason::PreparationFailed)
     );
     let told = told(&refused);
     assert!(told.contains("server does not support TLS"), "{told}");
@@ -252,7 +253,7 @@ async fn a_reader_that_declines_tls_at_one_address_is_no_outage_where_the_next_i
         .await;
     assert_eq!(
         ended_on_the_reader(preferred),
-        Some(AcquisitionReason::PreparationFailed)
+        Some(ConnectionAcquisitionReason::PreparationFailed)
     );
 
     let refused = async || {
@@ -262,7 +263,10 @@ async fn a_reader_that_declines_tls_at_one_address_is_no_outage_where_the_next_i
         };
         assert_eq!(
             (startup.route(), acquisition_reason(startup.cause())),
-            (Route::Reader, Some(AcquisitionReason::PreparationFailed))
+            (
+                Route::Reader,
+                Some(ConnectionAcquisitionReason::PreparationFailed)
+            )
         );
         let told = told(&refused);
         assert!(told.contains("server does not support TLS"), "{told}");

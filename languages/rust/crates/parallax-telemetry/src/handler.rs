@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 #[cfg(feature = "metrics")]
-use parallax::AcquisitionOutcome;
+use parallax::ConnectionAcquisitionOutcome;
 use parallax::{
     BoxError, DatabaseCallFinished, DatabaseCallStarted, ExecutionEvent, LifecycleHandler,
 };
@@ -151,15 +151,15 @@ impl RootHandler {
         let owner = entry(&mut self.open, event.parent_activity_id());
         if let Some((measurements, owner)) = self.measurements.as_ref().zip(owner) {
             match event {
-                ExecutionEvent::AcquisitionFinished(acquisition) => {
+                ExecutionEvent::ConnectionAcquisitionFinished(acquisition) => {
                     owner.pool.route = match acquisition.outcome() {
-                        AcquisitionOutcome::Acquired(selection) => Some(selection),
-                        AcquisitionOutcome::Failed(failure) => failure.selection(),
+                        ConnectionAcquisitionOutcome::Acquired(selection) => Some(selection),
+                        ConnectionAcquisitionOutcome::Failed(failure) => failure.selection(),
                     }
                     .map(|selection| selection.route);
                     measurements.acquired(owner.pool, acquisition);
                 }
-                ExecutionEvent::ReleaseFinished(release) => {
+                ExecutionEvent::ConnectionReleaseFinished(release) => {
                     measurements.released(owner.pool, release);
                 }
                 _ => {}
@@ -182,17 +182,17 @@ impl LifecycleHandler for RootHandler {
             | ExecutionEvent::TransactionInvocationStarted(_)
             | ExecutionEvent::TransactionAttemptStarted(_)
             | ExecutionEvent::StreamStarted(_)
-            | ExecutionEvent::StreamBatchStarted(_)
-            | ExecutionEvent::AcquisitionStarted(_)
-            | ExecutionEvent::ReleaseStarted(_) => self.started(event),
+            | ExecutionEvent::StreamPageStarted(_)
+            | ExecutionEvent::ConnectionAcquisitionStarted(_)
+            | ExecutionEvent::ConnectionReleaseStarted(_) => self.started(event),
             ExecutionEvent::ReadFinished(_)
             | ExecutionEvent::FlushFinished(_)
             | ExecutionEvent::TransactionInvocationFinished(_)
             | ExecutionEvent::TransactionAttemptFinished(_)
             | ExecutionEvent::StreamFinished(_)
-            | ExecutionEvent::StreamBatchFinished(_)
-            | ExecutionEvent::AcquisitionFinished(_)
-            | ExecutionEvent::ReleaseFinished(_) => self.finished(event),
+            | ExecutionEvent::StreamPageFinished(_)
+            | ExecutionEvent::ConnectionAcquisitionFinished(_)
+            | ExecutionEvent::ConnectionReleaseFinished(_) => self.finished(event),
         }
         Ok(())
     }

@@ -12,9 +12,10 @@ use crate::execution_lifecycle::{BoxError, LifecycleHandler, LifecycleProvider, 
 use crate::form_model;
 use crate::model::{AttributeDeclaration, EntityDeclaration, EntityIdentity, PrimaryKeyGeneration};
 use crate::port::{
-    AcquisitionError, AcquisitionReason, CellError, CleanupCode, CleanupOccasion, DatabaseAdapter,
-    DatabasePort, PortError, PortFuture, ReleaseDisposition, ReleaseOutcome, ResourceReport,
-    ResourceReportSink, Route, RouteFailure, StartupError, StartupPhase,
+    AcquisitionError, CellError, CleanupCode, CleanupOccasion, ConnectionAcquisitionReason,
+    ConnectionReleaseDisposition, ConnectionReleaseOutcome, DatabaseAdapter, DatabasePort,
+    PortError, PortFuture, ResourceReport, ResourceReportSink, Route, RouteFailure, StartupError,
+    StartupPhase,
 };
 use crate::value::NeutralType;
 
@@ -38,7 +39,7 @@ impl DatabaseAdapter for Recorded {
         self.opened.store(true, Ordering::SeqCst);
         Box::pin(async {
             Err(PortError::Acquisition(AcquisitionError::new(
-                AcquisitionReason::Closed,
+                ConnectionAcquisitionReason::Closed,
                 None,
             )))
         })
@@ -47,7 +48,7 @@ impl DatabaseAdapter for Recorded {
 
 /// An adapter whose reader fails its proof with a cell error, on a connection
 /// released as `0` says.
-struct Unready(ReleaseOutcome);
+struct Unready(ConnectionReleaseOutcome);
 
 impl DatabaseAdapter for Unready {
     fn dialect(&self) -> &'static Dialect {
@@ -81,7 +82,7 @@ fn a_failed_proof_s_release_is_reported_once_and_stays_on_its_failure() {
         let reports = Arc::clone(&reports);
         ResourceReportSink::new(move |report| reports.lock().unwrap().push(*report))
     };
-    let release = ReleaseOutcome::invalidated(CleanupCode::Suspect.into());
+    let release = ConnectionReleaseOutcome::invalidated(CleanupCode::Suspect.into());
     let adapter = Unready(release);
     let opening = pin!(open_port(&adapter, NonZeroUsize::MIN, sink));
     let Poll::Ready(Err(PortError::Startup(unready))) =
@@ -90,8 +91,8 @@ fn a_failed_proof_s_release_is_reported_once_and_stays_on_its_failure() {
         panic!("the adapter fails its readiness at once");
     };
     assert_eq!(
-        unready.release().map(ReleaseOutcome::disposition),
-        Some(ReleaseDisposition::Invalidated)
+        unready.release().map(ConnectionReleaseOutcome::disposition),
+        Some(ConnectionReleaseDisposition::Invalidated)
     );
     assert_eq!(
         *reports.lock().unwrap(),
@@ -118,7 +119,9 @@ impl LifecycleProvider for Reported {
 
 #[test]
 fn every_provider_hears_what_releasing_a_connection_met_before_the_root_opened() {
-    let adapter = Unready(ReleaseOutcome::invalidated(CleanupCode::Suspect.into()));
+    let adapter = Unready(ConnectionReleaseOutcome::invalidated(
+        CleanupCode::Suspect.into(),
+    ));
     let providers = [Reported::default(), Reported::default()];
     let selection = wallet_selection(&Dialect::POSTGRES, "wallet", "a");
     let opening = pin!(Runtime::open(

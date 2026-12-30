@@ -4,15 +4,14 @@ use std::sync::Arc;
 
 use common::{WriterLeases, database, eventually, open, open_routes, sampled};
 use parallax_core::{
-    DatabasePort, PoolMeasurements, PoolMetricsSource, PoolPurpose, PoolSample, Route,
-    RouteReadiness,
+    DatabasePort, PoolMetrics, PoolMetricsSource, PoolPurpose, PoolSample, Route, RouteReadiness,
 };
 
 /// What the writer's pool for `purpose` measures.
-fn measured(runtime: &dyn DatabasePort, purpose: PoolPurpose) -> PoolMeasurements {
-    let (measurements, readiness) = sampled(runtime, Route::Writer, purpose).unwrap();
+fn measured(runtime: &dyn DatabasePort, purpose: PoolPurpose) -> PoolMetrics {
+    let (metrics, readiness) = sampled(runtime, Route::Writer, purpose).unwrap();
     assert_eq!(readiness, RouteReadiness::Verified);
-    measurements
+    metrics
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -43,7 +42,7 @@ async fn a_sample_reads_the_pool_as_it_stands() {
         .await
         .unwrap();
     let runtime = runtime.as_ref();
-    let resting = PoolMeasurements {
+    let resting = PoolMetrics {
         min_size: 1,
         max_size: 2,
         managed: 1,
@@ -60,7 +59,7 @@ async fn a_sample_reads_the_pool_as_it_stands() {
             measured(runtime, PoolPurpose::Application).waiting == 1
         })
         .await;
-        let full = PoolMeasurements {
+        let full = PoolMetrics {
             managed: 2,
             idle: 0,
             waiting: 1,
@@ -71,7 +70,7 @@ async fn a_sample_reads_the_pool_as_it_stands() {
     };
     let (third, ()) = tokio::join!(source.lease(None), waiting);
     drop((second, third.unwrap()));
-    let rested = PoolMeasurements {
+    let rested = PoolMetrics {
         managed: 2,
         idle: 2,
         ..resting
@@ -83,7 +82,7 @@ async fn a_sample_reads_the_pool_as_it_stands() {
 async fn the_reservations_pool_is_measured_apart_from_the_writer_s() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let unopened = PoolMeasurements {
+    let unopened = PoolMetrics {
         min_size: 0,
         max_size: 1,
         managed: 0,
@@ -94,7 +93,7 @@ async fn the_reservations_pool_is_measured_apart_from_the_writer_s() {
     let application = measured(runtime.as_ref(), PoolPurpose::Application);
     assert_eq!(reservations(), unopened);
     let _reserving = runtime.acquire_for_reservation().await.unwrap();
-    let leased = PoolMeasurements {
+    let leased = PoolMetrics {
         managed: 1,
         ..unopened
     };

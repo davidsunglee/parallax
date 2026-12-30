@@ -161,9 +161,9 @@ impl AttemptActivity {
         &self,
         target: &EntityIdentity,
         purpose: ReadPurpose,
-        batch_size: u64,
+        page_size: u64,
     ) -> StreamActivity {
-        StreamActivity::under(self.observed(), target, purpose, batch_size)
+        StreamActivity::under(self.observed(), target, purpose, page_size)
     }
 
     pub(crate) fn flush(&self, trigger: FlushTrigger) -> FlushActivity {

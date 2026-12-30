@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{Ending, ObservedActivity, ObservedRoot, StreamBatchActivity};
+use super::{Ending, ObservedActivity, ObservedRoot, StreamPageActivity};
 use crate::error::Error;
 use crate::execution_lifecycle::event::{
     ExecutionEvent, ReadPurpose, StreamFinished, StreamOutcome, StreamStarted,
@@ -20,7 +20,7 @@ impl StreamActivity {
         root: &Arc<ObservedRoot>,
         target: &EntityIdentity,
         purpose: ReadPurpose,
-        batch_size: u64,
+        page_size: u64,
         edition: &ModelEdition,
     ) -> Self {
         Self(ObservedActivity::start(root, None, |envelope| {
@@ -28,7 +28,7 @@ impl StreamActivity {
                 envelope,
                 target,
                 purpose,
-                batch_size,
+                page_size,
                 edition: Some(edition),
             })
         }))
@@ -38,7 +38,7 @@ impl StreamActivity {
         attempt: Option<&ObservedActivity>,
         target: &EntityIdentity,
         purpose: ReadPurpose,
-        batch_size: u64,
+        page_size: u64,
     ) -> Self {
         Self(attempt.and_then(|attempt| {
             attempt.start_child(|envelope| {
@@ -46,7 +46,7 @@ impl StreamActivity {
                     envelope,
                     target,
                     purpose,
-                    batch_size,
+                    page_size,
                     edition: None,
                 })
             })
@@ -54,8 +54,8 @@ impl StreamActivity {
     }
 
     /// Starts reading the next page.
-    pub(crate) fn batch(&self) -> StreamBatchActivity {
-        StreamBatchActivity::under(self.0.as_ref())
+    pub(crate) fn page(&self) -> StreamPageActivity {
+        StreamPageActivity::under(self.0.as_ref())
     }
 
     pub(crate) fn exhausted(mut self) {

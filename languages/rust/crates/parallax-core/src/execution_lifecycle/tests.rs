@@ -14,8 +14,8 @@ use crate::auto_retry::RetryPolicy;
 use crate::error::{Error, ErrorKind};
 use crate::model::EntityIdentity;
 use crate::port::{
-    AccessMode, CleanupCode, CleanupOccasion, IsolationLevel, PendingRelease, ReleaseOutcome,
-    ResourceReport, ResourceReportSink, Route, RouteSelection, Statement,
+    AccessMode, CleanupCode, CleanupOccasion, ConnectionReleaseOutcome, IsolationLevel,
+    PendingRelease, ResourceReport, ResourceReportSink, Route, RouteSelection, Statement,
 };
 use crate::provenance::{ModelEdition, RootId};
 
@@ -178,7 +178,7 @@ fn a_release_under_way_as_the_last_handler_fails_is_reported_to_the_sink() {
         route: Route::Writer,
         fallback: None,
     });
-    let suspect = ReleaseOutcome::invalidated(CleanupCode::Suspect.into());
+    let suspect = ConnectionReleaseOutcome::invalidated(CleanupCode::Suspect.into());
     let release = hold.release(|| PendingRelease::settled(suspect, &sink));
     drop(read.call_parent().pipeline(&statements, |_| &ORDER));
     drop(release);

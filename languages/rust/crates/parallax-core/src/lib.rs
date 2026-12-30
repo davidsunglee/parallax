@@ -61,16 +61,16 @@ pub use execution::{
 };
 pub use execution_authority::{ExecutionActor, ExecutionAuthority};
 pub use execution_lifecycle::{
-    AcquisitionFailure, AcquisitionFinished, AcquisitionOutcome, AcquisitionStarted,
-    ActivityFailure, AttemptFailure, AttemptPhase, BoxError, DatabaseCallFinished,
-    DatabaseCallKind, DatabaseCallOutcome, DatabaseCallStarted, DatabaseFailureDiagnostic,
-    ExecutionEvent, ExecutionId, FailureDiagnostic, FlushFinished, FlushOutcome, FlushStarted,
-    FlushTrigger, HandlerError, LifecycleHandler, LifecycleProvider, PoolObservation, ReadFinished,
-    ReadOutcome, ReadPurpose, ReadStarted, ReleaseFinished, ReleaseStarted, RootExecution,
-    RootExecutionKind, StreamBatchFinished, StreamBatchOutcome, StreamBatchStarted, StreamFinished,
-    StreamOutcome, StreamStarted, TransactionAttemptFinished, TransactionAttemptOutcome,
-    TransactionAttemptStarted, TransactionInvocationFinished, TransactionInvocationOutcome,
-    TransactionInvocationStarted,
+    ActivityFailure, AttemptFailure, AttemptPhase, BoxError, ConnectionAcquisitionFailure,
+    ConnectionAcquisitionFinished, ConnectionAcquisitionOutcome, ConnectionAcquisitionStarted,
+    ConnectionReleaseFinished, ConnectionReleaseStarted, DatabaseCallFinished, DatabaseCallKind,
+    DatabaseCallOutcome, DatabaseCallStarted, DatabaseFailureDiagnostic, ExecutionEvent,
+    ExecutionId, FailureDiagnostic, FlushFinished, FlushOutcome, FlushStarted, FlushTrigger,
+    LifecycleHandler, LifecycleHandlerError, LifecycleProvider, PoolObservation, ReadFinished,
+    ReadOutcome, ReadPurpose, ReadStarted, RootExecution, RootExecutionKind, StreamFinished,
+    StreamOutcome, StreamPageFinished, StreamPageOutcome, StreamPageStarted, StreamStarted,
+    TransactionAttemptFinished, TransactionAttemptOutcome, TransactionAttemptStarted,
+    TransactionInvocationFinished, TransactionInvocationOutcome, TransactionInvocationStarted,
 };
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
 pub use object_query::{
@@ -118,16 +118,17 @@ pub use model::{
     ValueObjectDeclaration, ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,
 };
 pub use port::{
-    AccessMode, AcquisitionError, AcquisitionFuture, AcquisitionReason, AuthorizationError, Bind,
-    CellError, CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, ConfigurationError,
+    AccessMode, AcquisitionError, AcquisitionFuture, AuthorizationError, Bind, CellError,
+    CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, ConfigurationError,
+    ConnectionAcquisitionReason, ConnectionReleaseDisposition, ConnectionReleaseOutcome,
     ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
     EndedTransaction, EndingFuture, FailedAcquisition, FallbackReason, IsolationLevel, NativeCell,
-    OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport, PendingRelease,
-    PoolMeasurements, PoolMetricsSource, PoolPurpose, PoolSample, PortConnection, PortError,
-    PortFuture, ReadPolicy, ReleaseDisposition, ReleaseOutcome, ReleaseSettlement, ResourceReport,
-    ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities, RouteFailure,
-    RouteReadiness, RouteSelection, RouteStep, RoutedConnection, StartupError, StartupPhase,
-    Statement, StatementOutcome, TaskId, TransactionEnd, TxnMode, TxnOpening, acquire_routed,
+    OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport, PendingRelease, PoolMetrics,
+    PoolMetricsSource, PoolPurpose, PoolSample, PortConnection, PortError, PortFuture, ReadPolicy,
+    ReleaseSettlement, ResourceReport, ResourceReportSink, ResultSet, ResultSetRow, Route,
+    RouteCapabilities, RouteFailure, RouteReadiness, RouteSelection, RouteStep, RoutedConnection,
+    StartupError, StartupPhase, Statement, StatementOutcome, TaskId, TransactionEnd, TxnMode,
+    TxnOpening, acquire_routed,
 };
 pub use row::{EntityRow, RowValue};
 pub use value::{

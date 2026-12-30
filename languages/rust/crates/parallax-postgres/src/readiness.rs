@@ -4,8 +4,8 @@
 use std::sync::{Arc, OnceLock};
 
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, Bind, CellError, NeutralType, PortConnection, PortError,
-    ResultSet, Route, RouteReadiness, Statement, Value,
+    AcquisitionError, Bind, CellError, ConnectionAcquisitionReason, NeutralType, PortConnection,
+    PortError, ResultSet, Route, RouteReadiness, Statement, Value,
 };
 
 use crate::pool::{Pool, PostgresConnection};
@@ -36,7 +36,7 @@ pub(crate) async fn prove(
     let rows = connection.execute_rows(&statement).await.map_err(|error| {
         match connection.unavailable_if_ended(error) {
             PortError::Database(refused) => {
-                let reason = AcquisitionReason::PreparationFailed;
+                let reason = ConnectionAcquisitionReason::PreparationFailed;
                 PortError::Acquisition(AcquisitionError::new(reason, Some(Arc::new(refused))))
             }
             unproved => unproved,
@@ -154,7 +154,7 @@ impl ReaderProof<'_> {
         let proved = match prove(connection, Some(self.login)).await {
             Ok(_) => Ok(()),
             Err(PortError::Cell(mismatch)) => Err(AcquisitionError::new(
-                AcquisitionReason::PreparationFailed,
+                ConnectionAcquisitionReason::PreparationFailed,
                 Some(Arc::new(mismatch)),
             )),
             Err(inconclusive) => return Err(inconclusive),

@@ -9,8 +9,8 @@ use common::{
     session, statement, told,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, CleanupCode, IsolationLevel, Password, PortError, ReadPolicy,
-    Route, StartupError, StartupPhase, TransactionEnd, TxnMode,
+    AccessMode, CleanupCode, ConnectionAcquisitionReason, IsolationLevel, Password, PortError,
+    ReadPolicy, Route, StartupError, StartupPhase, TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{REFUSED_ROLE, TENANT_ROLE, TestDatabase};
 use parallax_postgres::PostgresRole;
@@ -81,7 +81,10 @@ async fn each_route_has_a_capacity_of_its_own() {
     ] {
         let _held = lease_on(runtime.as_ref(), held).await.unwrap();
         let busy = lease_on(runtime.as_ref(), held).await.err().unwrap();
-        assert_eq!(ended(&busy), (held, Some(AcquisitionReason::Timeout), None));
+        assert_eq!(
+            ended(&busy),
+            (held, Some(ConnectionAcquisitionReason::Timeout), None)
+        );
         lease_on(runtime.as_ref(), other).await.unwrap();
         runtime.acquire_for_reservation().await.unwrap();
     }
@@ -135,7 +138,7 @@ async fn closing_a_runtime_closes_both_routes() {
                 refused.selection.route,
                 acquisition_reason(&refused.failure.error)
             ),
-            (route, Some(AcquisitionReason::Closed))
+            (route, Some(ConnectionAcquisitionReason::Closed))
         );
     }
     no_session_open(&database).await;
@@ -170,17 +173,17 @@ async fn a_reader_that_cannot_connect_ends_the_open_and_closes_the_writer() {
     for (reader, reason) in [
         (
             database.unreachable_reader_endpoint(),
-            AcquisitionReason::Unavailable,
+            ConnectionAcquisitionReason::Unavailable,
         ),
         (
             database
                 .reader_endpoint_with(Password::new("wrong"))
                 .min_size(0),
-            AcquisitionReason::AuthenticationRefused,
+            ConnectionAcquisitionReason::AuthenticationRefused,
         ),
         (
             database.missing_database_endpoint().min_size(0),
-            AcquisitionReason::PreparationFailed,
+            ConnectionAcquisitionReason::PreparationFailed,
         ),
     ] {
         let started = Instant::now();
@@ -239,7 +242,7 @@ async fn both_routes_are_proved_within_one_budget() {
     let startup = unready(refused.err());
     assert_eq!(
         (startup.route(), acquisition_reason(startup.cause())),
-        (Route::Reader, Some(AcquisitionReason::Timeout))
+        (Route::Reader, Some(ConnectionAcquisitionReason::Timeout))
     );
     assert!(started.elapsed() < Duration::from_secs(2));
 }
@@ -274,7 +277,7 @@ async fn a_failed_setup_reports_its_route_and_the_disposal_of_its_connection() {
             ended(&refused),
             (
                 route,
-                Some(AcquisitionReason::AuthorizationFailed),
+                Some(ConnectionAcquisitionReason::AuthorizationFailed),
                 Some(invalidated(CleanupCode::Suspect))
             )
         );
@@ -309,7 +312,7 @@ async fn a_role_taken_on_a_runtime_closed_meanwhile_is_disposed_of_with_its_sess
         ended(&refused.err().unwrap()),
         (
             Route::Writer,
-            Some(AcquisitionReason::Closed),
+            Some(ConnectionAcquisitionReason::Closed),
             Some(invalidated(CleanupCode::Suspect))
         )
     );
@@ -342,7 +345,7 @@ async fn a_connection_granted_too_late_is_reported_as_returned() {
         ended(&late.err().unwrap()),
         (
             Route::Reader,
-            Some(AcquisitionReason::Timeout),
+            Some(ConnectionAcquisitionReason::Timeout),
             Some(RETURNED)
         )
     );

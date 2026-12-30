@@ -6,7 +6,7 @@ use common::{
     RETURNED, WriterLeases, acquisition_reason, backend, database, ended, lease_on, open,
     open_within, refused_after, released,
 };
-use parallax_core::{AcquisitionReason, Route};
+use parallax_core::{ConnectionAcquisitionReason, Route};
 use tokio::time::{advance, pause, resume, sleep, timeout};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -55,7 +55,7 @@ async fn a_caller_that_waits_past_its_budget_times_out() {
     let refused = refused_after(budget, runtime.login_source().lease(None)).await;
     assert_eq!(
         acquisition_reason(&refused),
-        Some(AcquisitionReason::Timeout)
+        Some(ConnectionAcquisitionReason::Timeout)
     );
     assert_eq!(
         refused.to_string(),
@@ -99,7 +99,7 @@ async fn a_queue_of_zero_refuses_to_wait() {
             .and_then(Result::err)
             .as_ref()
             .and_then(acquisition_reason),
-        Some(AcquisitionReason::QueueRejected)
+        Some(ConnectionAcquisitionReason::QueueRejected)
     );
 }
 
@@ -132,7 +132,7 @@ async fn a_lease_granted_after_the_budget_is_spent_is_refused_as_a_timeout() {
         (
             (
                 Route::Writer,
-                Some(AcquisitionReason::Timeout),
+                Some(ConnectionAcquisitionReason::Timeout),
                 Some(RETURNED)
             ),
             RETURNED
@@ -156,7 +156,7 @@ async fn a_closed_runtime_refuses_acquisition_and_closes_its_sessions() {
             released(held.release()).await
         ),
         (
-            Some(AcquisitionReason::Closed),
+            Some(ConnectionAcquisitionReason::Closed),
             Some("no connection was acquired: the runtime is closed".to_owned()),
             RETURNED
         )
@@ -183,7 +183,7 @@ async fn a_closed_runtime_reports_closure_rather_than_a_full_queue() {
             .err()
             .as_ref()
             .and_then(acquisition_reason),
-        Some(AcquisitionReason::Closed)
+        Some(ConnectionAcquisitionReason::Closed)
     );
 }
 
@@ -200,7 +200,7 @@ async fn a_caller_waiting_when_the_runtime_closes_is_refused_as_closed() {
     let (refused, ()) = tokio::join!(source.lease(None), closing);
     assert_eq!(
         refused.err().as_ref().and_then(acquisition_reason),
-        Some(AcquisitionReason::Closed)
+        Some(ConnectionAcquisitionReason::Closed)
     );
 }
 
@@ -239,7 +239,7 @@ async fn a_connection_made_while_the_runtime_closes_is_not_leased() {
     let (refused, ()) = tokio::join!(source.lease(None), closing);
     assert_eq!(
         refused.err().as_ref().and_then(acquisition_reason),
-        Some(AcquisitionReason::Closed)
+        Some(ConnectionAcquisitionReason::Closed)
     );
     drop(held);
     common::eventually("every session closing", || async {

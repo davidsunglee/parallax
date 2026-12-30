@@ -81,7 +81,7 @@ impl<X> StandaloneRead<X> {
             .await
     }
 
-    /// Opens the stream of what `plan` reads in pages of `batch_size` roots, for
+    /// Opens the stream of what `plan` reads in pages of `page_size` roots, for
     /// `purpose`, as a root execution of its own, and answers it with the plan of
     /// its first page. It acquires nothing.
     ///
@@ -92,15 +92,15 @@ impl<X> StandaloneRead<X> {
     pub fn stream(
         self,
         plan: ReadPlan,
-        batch_size: u64,
+        page_size: u64,
         purpose: ReadPurpose,
     ) -> Result<(StreamRead<'static, X>, ReadPlan), Error> {
         self.runtime.refuse_reentry()?;
-        let first = plan.streamed(batch_size)?;
+        let first = plan.streamed(page_size)?;
         let activity = self.runtime.lifecycle.open_stream(
             first.target(self.adopted.model()),
             purpose,
-            batch_size,
+            page_size,
             self.adopted.edition(),
             StreamRead::<X>::abandonment,
         )?;
@@ -115,7 +115,7 @@ impl<X> StandaloneRead<X> {
         plan: &ReadPlan,
     ) -> Result<(FetchedGraph, Origin), Error> {
         self.runtime.refuse_reentry()?;
-        self.run(stream.batch(), plan, |fetched| {
+        self.run(stream.page(), plan, |fetched| {
             Ok((fetched, Origin::Standalone))
         })
         .await

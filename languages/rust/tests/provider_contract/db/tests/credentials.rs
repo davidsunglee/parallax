@@ -6,7 +6,7 @@ use common::{
     Counted, RETURNED, acquisition_reason, backend, column, database, ended, eventually, lease_on,
     open_routes, released, told,
 };
-use parallax_core::{AcquisitionReason, NeutralType, Password, Route, Value};
+use parallax_core::{ConnectionAcquisitionReason, NeutralType, Password, Route, Value};
 use parallax_fixture_db::TestDatabase;
 
 const ROUTES: [Route; 2] = [Route::Writer, Route::Reader];
@@ -124,7 +124,10 @@ async fn a_rotated_password_takes_effect_at_a_route_s_next_connection() {
                 stale.selection.route,
                 acquisition_reason(&stale.failure.error)
             ),
-            (route, Some(AcquisitionReason::AuthenticationRefused))
+            (
+                route,
+                Some(ConnectionAcquisitionReason::AuthenticationRefused)
+            )
         );
         assert!(!told(&stale).contains("first"), "{}", told(&stale));
 
@@ -162,7 +165,7 @@ async fn a_source_that_refuses_ends_its_own_route_s_acquisitions_until_it_recove
         ended(&refused),
         (
             Route::Reader,
-            Some(AcquisitionReason::CredentialsRefused),
+            Some(ConnectionAcquisitionReason::CredentialsRefused),
             None
         )
     );

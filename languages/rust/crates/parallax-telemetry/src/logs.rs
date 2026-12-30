@@ -44,7 +44,7 @@ pub(crate) fn write_summary(
         "parallax.attempts" = totals.attempts,
         "parallax.reads" = totals.reads,
         "parallax.flushes" = totals.flushes,
-        "parallax.stream_batches" = totals.stream_batches,
+        "parallax.stream_batches" = totals.stream_pages,
         "parallax.database_calls" = totals.database_calls,
         "parallax.database_duration_ns" = totals.database_duration_ns,
         "parallax.returned_rows" = totals.returned_rows,
@@ -187,7 +187,7 @@ fn activity_name(event: &ExecutionEvent<'_>) -> &'static str {
         ExecutionEvent::TransactionInvocationFinished(_) => "transaction",
         ExecutionEvent::TransactionAttemptFinished(_) => "transaction attempt",
         ExecutionEvent::StreamFinished(_) => "stream",
-        ExecutionEvent::StreamBatchFinished(_) => "stream batch",
+        ExecutionEvent::StreamPageFinished(_) => "stream batch",
         _ => "acquisition",
     }
 }

@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::db_error::DatabaseError;
-use crate::port::{ReleaseOutcome, Route};
+use crate::port::{ConnectionReleaseOutcome, Route};
 use crate::value::NeutralType;
 
 /// Everything a port call can fail with.
@@ -94,7 +94,7 @@ impl Error for AuthorizationError {}
 /// Why an acquisition produced no usable connection. None of these is a
 /// database error kind: no modeled statement ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AcquisitionReason {
+pub enum ConnectionAcquisitionReason {
     /// The budget was spent with no failure on record.
     Timeout,
     /// The waiting queue was full.
@@ -116,7 +116,7 @@ pub enum AcquisitionReason {
     CredentialsRefused,
 }
 
-impl AcquisitionReason {
+impl ConnectionAcquisitionReason {
     /// The reason as `m-execution-lifecycle` spells it.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -136,18 +136,21 @@ impl AcquisitionReason {
 /// An acquisition that produced no usable connection.
 #[derive(Debug, Clone)]
 pub struct AcquisitionError {
-    reason: AcquisitionReason,
+    reason: ConnectionAcquisitionReason,
     cause: Option<Arc<dyn Error + Send + Sync>>,
 }
 
 impl AcquisitionError {
     #[must_use]
-    pub fn new(reason: AcquisitionReason, cause: Option<Arc<dyn Error + Send + Sync>>) -> Self {
+    pub fn new(
+        reason: ConnectionAcquisitionReason,
+        cause: Option<Arc<dyn Error + Send + Sync>>,
+    ) -> Self {
         Self { reason, cause }
     }
 
     #[must_use]
-    pub fn reason(&self) -> AcquisitionReason {
+    pub fn reason(&self) -> ConnectionAcquisitionReason {
         self.reason
     }
 }
@@ -155,16 +158,20 @@ impl AcquisitionError {
 impl fmt::Display for AcquisitionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let reason = match self.reason {
-            AcquisitionReason::Timeout => "the acquisition budget was spent",
-            AcquisitionReason::QueueRejected => "the waiting queue is full",
-            AcquisitionReason::Closed => "the runtime is closed",
-            AcquisitionReason::Unavailable => "the server is unavailable",
-            AcquisitionReason::PreparationFailed => "the connection could not be prepared",
-            AcquisitionReason::AuthorizationFailed => {
+            ConnectionAcquisitionReason::Timeout => "the acquisition budget was spent",
+            ConnectionAcquisitionReason::QueueRejected => "the waiting queue is full",
+            ConnectionAcquisitionReason::Closed => "the runtime is closed",
+            ConnectionAcquisitionReason::Unavailable => "the server is unavailable",
+            ConnectionAcquisitionReason::PreparationFailed => {
+                "the connection could not be prepared"
+            }
+            ConnectionAcquisitionReason::AuthorizationFailed => {
                 "the principal's database authorization could not be established"
             }
-            AcquisitionReason::AuthenticationRefused => "the server refused the credential",
-            AcquisitionReason::CredentialsRefused => "no credential was produced",
+            ConnectionAcquisitionReason::AuthenticationRefused => {
+                "the server refused the credential"
+            }
+            ConnectionAcquisitionReason::CredentialsRefused => "no credential was produced",
         };
         write!(formatter, "no connection was acquired: {reason}")
     }
@@ -183,7 +190,7 @@ impl Error for AcquisitionError {
 #[derive(Debug, Clone)]
 pub struct RouteFailure {
     pub error: PortError,
-    pub release: Option<ReleaseOutcome>,
+    pub release: Option<ConnectionReleaseOutcome>,
     /// Whether that connection was lost at the first command of its set-up,
     /// before it had been of any use.
     pub lost_unused: bool,
@@ -216,7 +223,7 @@ pub struct StartupError {
     route: Route,
     phase: StartupPhase,
     cause: Box<PortError>,
-    release: Option<ReleaseOutcome>,
+    release: Option<ConnectionReleaseOutcome>,
 }
 
 impl StartupError {
@@ -246,7 +253,7 @@ impl StartupError {
     }
 
     #[must_use]
-    pub fn release(&self) -> Option<&ReleaseOutcome> {
+    pub fn release(&self) -> Option<&ConnectionReleaseOutcome> {
         self.release.as_ref()
     }
 }

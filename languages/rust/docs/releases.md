@@ -28,9 +28,30 @@ Some public names said too little on their own, so they have new ones. The old n
 | `TxnOptions` | `TransactionOptions` |
 | `ReadOnlyTxnOptions` | `ReadOnlyTransactionOptions` |
 | `Category` | `DatabaseErrorKind` |
+| `StreamBatchStarted` | `StreamPageStarted` |
+| `StreamBatchFinished` | `StreamPageFinished` |
+| `StreamBatchOutcome` | `StreamPageOutcome` |
+| `AcquisitionStarted` | `ConnectionAcquisitionStarted` |
+| `AcquisitionFinished` | `ConnectionAcquisitionFinished` |
+| `AcquisitionOutcome` | `ConnectionAcquisitionOutcome` |
+| `AcquisitionFailure` | `ConnectionAcquisitionFailure` |
+| `AcquisitionReason` | `ConnectionAcquisitionReason` |
+| `ReleaseStarted` | `ConnectionReleaseStarted` |
+| `ReleaseFinished` | `ConnectionReleaseFinished` |
+| `ReleaseOutcome` | `ConnectionReleaseOutcome` |
+| `ReleaseDisposition` | `ConnectionReleaseDisposition` |
+| `HandlerError` | `LifecycleHandlerError` |
+| `PoolMeasurements` | `PoolMetrics` |
 | `ModelIssue::location` | `ModelIssue::element` |
 | `DatabaseError::category` | `DatabaseError::kind` |
 | `DatabaseFailureDiagnostic::category` | `DatabaseFailureDiagnostic::kind` |
+| `StreamStarted::batch_size` | `StreamStarted::page_size` |
+| `ExecutionEvent::StreamBatchStarted` | `ExecutionEvent::StreamPageStarted` |
+| `ExecutionEvent::StreamBatchFinished` | `ExecutionEvent::StreamPageFinished` |
+| `ExecutionEvent::AcquisitionStarted` | `ExecutionEvent::ConnectionAcquisitionStarted` |
+| `ExecutionEvent::AcquisitionFinished` | `ExecutionEvent::ConnectionAcquisitionFinished` |
+| `ExecutionEvent::ReleaseStarted` | `ExecutionEvent::ConnectionReleaseStarted` |
+| `ExecutionEvent::ReleaseFinished` | `ExecutionEvent::ConnectionReleaseFinished` |
 
 ## 0.1.0
 

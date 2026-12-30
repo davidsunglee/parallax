@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionError, AcquisitionFuture, AcquisitionReason, ConnectionSource, DatabaseAdapter,
-    DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect, PoolMetricsSource,
-    PortConnection, PortError, PortFuture, ReadPolicy, ResourceReportSink, RouteFailure, TaskId,
-    TxnOpening, acquire_routed,
+    AcquisitionError, AcquisitionFuture, ConnectionAcquisitionReason, ConnectionSource,
+    DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect,
+    PoolMetricsSource, PortConnection, PortError, PortFuture, ReadPolicy, ResourceReportSink,
+    RouteFailure, TaskId, TxnOpening, acquire_routed,
 };
 
 use super::options::Options;
@@ -22,7 +22,10 @@ struct Unreachable;
 
 impl Unreachable {
     fn unavailable() -> PortError {
-        PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Unavailable, None))
+        PortError::Acquisition(AcquisitionError::new(
+            ConnectionAcquisitionReason::Unavailable,
+            None,
+        ))
     }
 }
 

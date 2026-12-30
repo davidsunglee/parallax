@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::database_binding::{BindingPhase, BindingRefusal, BreakingChange};
 use crate::db_error::{DatabaseError, DatabaseErrorKind};
 use crate::model::EntityIdentity;
-use crate::port::{AcquisitionReason, FailedAcquisition, PortError};
+use crate::port::{ConnectionAcquisitionReason, FailedAcquisition, PortError};
 use crate::provenance::ModelEdition;
 use crate::read_delivery::InvalidRoot;
 use crate::value::{Timestamp, Value};
@@ -409,8 +409,11 @@ impl From<PortError> for Error {
             }
             PortError::Acquisition(acquisition) => {
                 let (code, transient) = match acquisition.reason() {
-                    AcquisitionReason::AuthorizationFailed => ("authorization-failed", false),
-                    AcquisitionReason::Closed | AcquisitionReason::AuthenticationRefused => {
+                    ConnectionAcquisitionReason::AuthorizationFailed => {
+                        ("authorization-failed", false)
+                    }
+                    ConnectionAcquisitionReason::Closed
+                    | ConnectionAcquisitionReason::AuthenticationRefused => {
                         ("connection-unavailable", false)
                     }
                     _ => ("connection-unavailable", true),
