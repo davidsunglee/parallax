@@ -142,8 +142,7 @@ pub(crate) struct Fetch {
 
 impl Fetch {
     /// Whether the fetch follows from a parent entry of `concrete`: whether
-    /// it fills the relationship there, by the keys it reads from such
-    /// entries or, at a back reference, with the objects already in hand.
+    /// it fills the relationship there.
     pub(crate) fn follows_from(&self, concrete: EntityId) -> bool {
         self.guard
             .as_ref()
@@ -584,7 +583,7 @@ impl ReadPlan {
     /// How many of the `returned` roots the root statement returned are
     /// within the read's page: all but its lookahead root, and every one
     /// where the read has no page. It counts alone: a stream may end at a
-    /// root within its page, which only the roots' coordinates say.
+    /// root within its page.
     pub(crate) fn within_page(&self, returned: usize) -> usize {
         self.page_window().map_or(returned, |window| {
             usize::try_from(window.size).map_or(returned, |size| returned.min(size))
