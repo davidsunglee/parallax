@@ -61,7 +61,7 @@ impl<V: ValueObject> Collection for Vec<V> {
 /// The scope of a quantifier's closure over the list `L`, which
 /// dereferences to the element's tokens: a value object's fields, or the
 /// scalar element's own token. Its lifetime is fresh for each closure, as
-/// a [`RelationshipScope`](super::RelationshipScope)'s is.
+/// an [`EntityScope`](super::EntityScope)'s is.
 pub struct ElementScope<'s, L: Collection> {
     tokens: L::Tokens<'s>,
     scope: PhantomData<Invariant<'s>>,

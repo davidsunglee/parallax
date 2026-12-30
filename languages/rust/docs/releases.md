@@ -9,10 +9,10 @@ Some public names said too little on their own, so they have new ones. The old n
 | `Page` | `PageRequest` |
 | `PageChecked` | `PageCheckedRequest` |
 | `Bound` | `BoundScope` |
-| `Scope` | `RelationshipScope` |
+| `Scope` | `EntityScope` |
 | `Empty` | `NoEntities` |
 | `Composed` | `HasEntities` |
-| `Ready` | `ValidFromStated` |
+| `Ready` | `Awaitable` |
 | `ValidTimeUnselected` | `NeedsValidTime` |
 | `Direct` | `TopLevelField` |
 | `Inner` | `NestedField` |

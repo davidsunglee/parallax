@@ -38,7 +38,7 @@ core's names:
 | `Field<S, T, R = TopLevelField>` | The token of one field of type `T`. `NestedField` marks a field a value object or a list element holds | A path to a field |
 | `ElementScope<'s, L>` | What a list quantifier's closure receives: the element's fields, or a scalar element's own token | A bound scope |
 | `ToOne<S, T>`, `ToMany<S, T>` | What a relationship method returns, by its cardinality | Relationship |
-| `RelationshipScope<'s, T>` | What a relationship's closure, and that of `is_a_where`, receives: `T`'s fields, building predicates of the scope `BoundScope<'s, T>` that closure binds | A bound scope |
+| `EntityScope<'s, T>` | What a relationship's closure, and that of `is_a_where`, receives: `T`'s fields, building predicates of the scope `BoundScope<'s, T>` that closure binds | A bound scope |
 | `Predicate<T>` | What a `filter` or quantifier closure returns | Predicate |
 | `IncludePath<T>` | What an `include` closure returns | Include Path |
 | `SortKey<T>` | What an `order_by` closure returns | Sort Key |
@@ -186,8 +186,8 @@ written for one scope, fails to compile with one of these errors:
 |---|---|---|
 | `this predicate reads a token from another scope`, at an operator or relationship method of the token | A token of the queried scope, or of a scope reaching another entity, inside a relationship's closure: `c.orders().any(\|_\| c.name.eq(..))` | Read the closure's parameter, `c.orders().any(\|o\| o.status.eq(..))`, or move the test outside the closure. |
 | `lifetime may not live long enough`, where the closure returns, naming the invariant `BoundScope<'_, T>` | A token of an enclosing relationship's closure inside a nested one: `r.reports().any(\|_\| r.id.eq(..))` | Read the nested closure's own parameter. Its suggestion to add `move` does not apply. |
-| `mismatched types`, expected `&OrderFields` and found `&RelationshipScope<'_, Order>` | A helper taking `&OrderFields` called inside a relationship's closure | Make the helper generic over the scope, as `fn is_open<S>(o: &OrderFields<S>) -> Predicate<S>`. |
-| `type mismatch in function arguments`, expected `&RelationshipScope<'_, Order>` | A helper passed by name to a relationship method: `c.orders().any(is_open)` | Call it through a closure: `c.orders().any(\|o\| is_open(o))`. |
+| `mismatched types`, expected `&OrderFields` and found `&EntityScope<'_, Order>` | A helper taking `&OrderFields` called inside a relationship's closure | Make the helper generic over the scope, as `fn is_open<S>(o: &OrderFields<S>) -> Predicate<S>`. |
+| `type mismatch in function arguments`, expected `&EntityScope<'_, Order>` | A helper passed by name to a relationship method: `c.orders().any(is_open)` | Call it through a closure: `c.orders().any(\|o\| is_open(o))`. |
 
 ## Delivery
 

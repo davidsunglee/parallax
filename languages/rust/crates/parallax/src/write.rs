@@ -233,9 +233,8 @@ pub trait InsertPayload: sealed::InsertPayload + Send {
     type Target: Representation;
 
     /// The state the insertion starts in: [`NeedsValidFrom`] for a struct
-    /// of a bitemporal entity, and [`ValidFromStated`] for any other struct
-    /// and for a Wire object input, whose window is judged when it is
-    /// awaited.
+    /// of a bitemporal entity, and [`Awaitable`] for any other struct and
+    /// for a Wire object input, whose window is judged when it is awaited.
     type Start;
 
     #[doc(hidden)]
@@ -291,7 +290,7 @@ impl sealed::InsertPayload for WireObjectInput {}
 
 impl InsertPayload for WireObjectInput {
     type Target = Wire;
-    type Start = ValidFromStated;
+    type Start = Awaitable;
 
     fn entity<'s>(
         &self,
@@ -318,7 +317,7 @@ pub trait IntoWriteLicense: sealed::IntoWriteLicense {
 
     /// The state a write of the object starts in: [`NeedsValidFrom`] for a
     /// stated target of a bitemporal entity's struct, which states its own
-    /// Valid-Time start, and [`ValidFromStated`] for any other.
+    /// Valid-Time start, and [`Awaitable`] for any other.
     type Start;
 
     #[doc(hidden)]
@@ -329,7 +328,7 @@ impl<R: Representation> sealed::IntoWriteLicense for &Node<R> {}
 
 impl<R: Representation> IntoWriteLicense for &Node<R> {
     type Target = R;
-    type Start = ValidFromStated;
+    type Start = Awaitable;
 
     fn into_license(self) -> WriteLicense<R> {
         WriteLicense::SourceBacked(self.clone())
@@ -340,7 +339,7 @@ impl<R: Representation> sealed::IntoWriteLicense for &Inserted<R> {}
 
 impl<R: Representation> IntoWriteLicense for &Inserted<R> {
     type Target = R;
-    type Start = ValidFromStated;
+    type Start = Awaitable;
 
     fn into_license(self) -> WriteLicense<R> {
         WriteLicense::SourceBacked(self.0.clone())
@@ -413,7 +412,7 @@ impl<R: Representation> WriteLicense<R> {
 /// `with` build a write from, and what `delete` and `terminate` take. `S`
 /// is the state a write of it starts in, [`NeedsValidFrom`] for a
 /// bitemporal entity's struct.
-pub struct StatedTarget<R: Representation, S = ValidFromStated> {
+pub struct StatedTarget<R: Representation, S = Awaitable> {
     entity: EntityReference,
     key: StatedKey,
     revision: StatedRevision,
@@ -571,7 +570,7 @@ impl<R: Representation> fmt::Debug for Inserted<R> {
 /// The instruction to write what an edit assigns: an edit of a stated
 /// target, or what `amend` and `replace` take from an [`Edited`] value. `S`
 /// is the state its write starts in, as its stated target's.
-pub struct Edit<R: Representation, S = ValidFromStated> {
+pub struct Edit<R: Representation, S = Awaitable> {
     license: WriteLicense<R>,
     drafts: Drafts<R::Draft>,
     /// What the drafts assign, where reading an [`Edited`] judged it.
@@ -611,7 +610,7 @@ impl<R: Representation, S> Edit<R, S> {
 /// What `replace` writes: an object's whole writable state, under the
 /// license that addresses it. `S` is the state its write starts in, as its
 /// stated target's.
-pub struct Replacement<R: Representation, S = ValidFromStated> {
+pub struct Replacement<R: Representation, S = Awaitable> {
     license: WriteLicense<R>,
     /// The payload stating that state, given the entity the license
     /// addresses.
@@ -660,17 +659,17 @@ type Window = (Option<Timestamp>, Option<Timestamp>);
 #[derive(Debug, Clone, Copy)]
 pub enum NeedsValidFrom {}
 
-/// The state of a request that can be awaited: one that states its
-/// Valid-Time start, needs to state none, or is judged when it is awaited,
-/// as a Wire request is.
+/// The state of a request that can be awaited, which does not promise that
+/// it succeeds: a Wire request is judged only when it is awaited, and fails
+/// then where its entity needs a Valid-Time start it does not state.
 #[derive(Debug, Clone, Copy)]
-pub enum ValidFromStated {}
+pub enum Awaitable {}
 
 /// An insertion not yet admitted, which awaiting admits once it is
-/// [`ValidFromStated`]: an insertion of a bitemporal entity's struct needs
-/// its Valid-Time start first.
+/// [`Awaitable`]: an insertion of a bitemporal entity's struct needs its
+/// Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
-pub struct Insert<'t, P, S = ValidFromStated> {
+pub struct Insert<'t, P, S = Awaitable> {
     context: &'t TransactionContext,
     payload: P,
     /// The Valid-Time start and end the request states.
@@ -683,7 +682,7 @@ impl<'t, P, S> Insert<'t, P, S> {
         self,
         valid_from: Option<Timestamp>,
         until: Option<Timestamp>,
-    ) -> Insert<'t, P, ValidFromStated> {
+    ) -> Insert<'t, P, Awaitable> {
         let (start, end) = self.window;
         Insert {
             context: self.context,
@@ -700,12 +699,12 @@ where
 {
     /// The insertion opening the object's Valid Time at `instant`, which
     /// holds until [`until`](Insert::until) or without end.
-    pub fn valid_from(self, instant: Timestamp) -> Insert<'t, T, ValidFromStated> {
+    pub fn valid_from(self, instant: Timestamp) -> Insert<'t, T, Awaitable> {
         self.with(Some(instant), None)
     }
 }
 
-impl<T: ConcreteEntity> Insert<'_, T, ValidFromStated>
+impl<T: ConcreteEntity> Insert<'_, T, Awaitable>
 where
     T::FrameworkOwned: Bitemporal,
 {
@@ -716,7 +715,7 @@ where
     }
 }
 
-impl Insert<'_, WireObjectInput, ValidFromStated> {
+impl Insert<'_, WireObjectInput, Awaitable> {
     /// The insertion opening the object's Valid Time at `instant`, which
     /// its entity must declare.
     pub fn valid_from(self, instant: Timestamp) -> Self {
@@ -731,20 +730,20 @@ impl Insert<'_, WireObjectInput, ValidFromStated> {
 }
 
 /// An amendment not yet admitted, which awaiting admits once it is
-/// [`ValidFromStated`]: a stated target of a bitemporal entity's struct needs
-/// its Valid-Time start first.
+/// [`Awaitable`]: a stated target of a bitemporal entity's struct needs its
+/// Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
-pub struct Amend<'t, R: Representation, S = ValidFromStated> {
+pub struct Amend<'t, R: Representation, S = Awaitable> {
     context: &'t TransactionContext,
     edit: Edit<R, S>,
     window: Window,
 }
 
 /// A replacement not yet admitted, which awaiting admits once it is
-/// [`ValidFromStated`]: a stated target of a bitemporal entity's struct needs
-/// its Valid-Time start first.
+/// [`Awaitable`]: a stated target of a bitemporal entity's struct needs its
+/// Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
-pub struct Replace<'t, R: Representation, S = ValidFromStated> {
+pub struct Replace<'t, R: Representation, S = Awaitable> {
     context: &'t TransactionContext,
     replacement: Replacement<R, S>,
     window: Window,
@@ -758,10 +757,10 @@ pub struct Delete<'t, R: Representation> {
 }
 
 /// A termination not yet admitted, which awaiting admits once it is
-/// [`ValidFromStated`]: a stated target of a bitemporal entity's struct needs
-/// its Valid-Time start first.
+/// [`Awaitable`]: a stated target of a bitemporal entity's struct needs its
+/// Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
-pub struct Terminate<'t, R: Representation, S = ValidFromStated> {
+pub struct Terminate<'t, R: Representation, S = Awaitable> {
     context: &'t TransactionContext,
     license: WriteLicense<R>,
     window: Window,
@@ -769,7 +768,7 @@ pub struct Terminate<'t, R: Representation, S = ValidFromStated> {
 }
 
 /// Bounds a write of an existing object's Valid Time: offered on a
-/// bitemporal entity's struct once the write is [`ValidFromStated`], and on a
+/// bitemporal entity's struct once the write is [`Awaitable`], and on a
 /// Wire write, whose entity the write judges when it is awaited.
 macro_rules! valid_time_window {
     ($request:ident) => {
@@ -996,7 +995,7 @@ impl TransactionContext {
     }
 }
 
-impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, ValidFromStated> {
+impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Awaitable> {
     type Output = Result<Inserted<P::Target>, Error>;
     type IntoFuture = Pending<'t, Inserted<P::Target>>;
 

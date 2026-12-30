@@ -4,7 +4,7 @@ error: lifetime may not live long enough
 14 |     let _ = Employee::filter(|e| e.reports().any(|r| r.reports().any(|_| r.id.eq(1_i64))));
    |                                                   -                   -  ^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                                   |                   |
-   |                                                   |                   has type `&RelationshipScope<'1, Employee>`
+   |                                                   |                   has type `&EntityScope<'1, Employee>`
    |                                                   lifetime `'2` appears in the type of `r`
    |
    = note: requirement occurs because of the type `BoundScope<'_, Employee>`, which makes the generic argument `'_` invariant
@@ -17,7 +17,7 @@ error: lifetime may not live long enough
 14 |     let _ = Employee::filter(|e| e.reports().any(|r| r.reports().any(|_| r.id.eq(1_i64))));
    |                                                   -                      ^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'static`
    |                                                   |
-   |                                                   has type `&RelationshipScope<'1, Employee>`
+   |                                                   has type `&EntityScope<'1, Employee>`
    |
 help: consider adding 'move' keyword before the nested closure
    |

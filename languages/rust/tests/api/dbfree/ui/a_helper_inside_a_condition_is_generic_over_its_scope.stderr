@@ -2,12 +2,12 @@ error[E0308]: mismatched types
   --> ui/a_helper_inside_a_condition_is_generic_over_its_scope.rs:27:61
    |
 27 |     let _ = Customer::filter(|c| c.orders().any(|o| is_open(o)));
-   |                                                     ------- ^ expected `&OrderFields`, found `&RelationshipScope<'_, Order>`
+   |                                                     ------- ^ expected `&OrderFields`, found `&EntityScope<'_, Order>`
    |                                                     |
    |                                                     arguments to this function are incorrect
    |
    = note: expected reference `&OrderFields`
-              found reference `&RelationshipScope<'_, Order>`
+              found reference `&EntityScope<'_, Order>`
 note: function defined here
   --> ui/a_helper_inside_a_condition_is_generic_over_its_scope.rs:21:4
    |
