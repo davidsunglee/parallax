@@ -10,8 +10,8 @@ use std::sync::Arc;
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::{Narrowing, ResolvedSelection, SubtypeSelection, covering, resolve};
 use crate::model::{
-    DocumentShape, EntityId, EntityIdentity, EntityMetadata, FieldForm, FieldMetadata,
-    FieldPosition, FieldShape, Multiplicity, RelationshipMetadata, Spelled,
+    DocumentShape, EntityId, EntityIdentity, EntityLookup, EntityMetadata, FieldForm,
+    FieldMetadata, FieldPosition, FieldShape, Multiplicity, RelationshipMetadata,
 };
 use crate::relationship::RelationshipNavigation;
 use crate::value::{NeutralType, Value};
@@ -406,7 +406,7 @@ impl FieldPath {
     }
 
     /// The entity the path's first field belongs to at `position`:
-    /// the entity an Entity-qualified path spells, which must cover every
+    /// the entity an Entity-qualified path names, which must cover every
     /// concrete the position selects, and otherwise the position's own.
     /// Refuses a path spelled for another scope than `position`.
     fn anchored<'m>(&self, position: &PredicateScope<'m>) -> Result<EntityMetadata<'m>, Error> {
@@ -436,10 +436,10 @@ impl FieldPath {
                 "{self} is Entity-qualified, and the scope a quantifier or a match binds reads \
                  paths relative to its element"
             )),
-            (Anchor::QueriedEntity(spelling), _) => match entity.spelled(spelling) {
-                Spelled::One(spelled) if spelled.id() == entity.id() => Ok(spelled),
-                Spelled::One(spelled)
-                    if spelled.family_root().id() != entity.family_root().id() =>
+            (Anchor::QueriedEntity(name), _) => match entity.lookup_entity(name) {
+                EntityLookup::Found(named) if named.id() == entity.id() => Ok(named),
+                EntityLookup::Found(named)
+                    if named.family_root().id() != entity.family_root().id() =>
                 {
                     Err(Error::new(
                         ErrorKind::Usage,
@@ -447,31 +447,31 @@ impl FieldPath {
                         format!(
                             "{self} names {}, which shares no inheritance family with the active \
                              position {}",
-                            spelled.identity(),
+                            named.identity(),
                             entity.identity()
                         ),
                     ))
                 }
-                Spelled::One(spelled) if position.covered_by(spelled) => Ok(spelled),
-                Spelled::One(spelled) => Err(Error::new(
+                EntityLookup::Found(named) if position.covered_by(named) => Ok(named),
+                EntityLookup::Found(named) => Err(Error::new(
                     ErrorKind::Usage,
                     "subtype-attribute-outside-narrow-scope",
                     format!(
                         "{self} names {}, which does not cover every concrete subtype the active \
                          position {} selects",
-                        spelled.identity(),
+                        named.identity(),
                         entity.identity()
                     ),
                 )),
-                Spelled::Ambiguous => Err(Error::new(
+                EntityLookup::Ambiguous => Err(Error::new(
                     ErrorKind::Usage,
                     "reference-ambiguous-entity-name",
-                    format!("{self} spells {spelling}, which entities of several namespaces share"),
+                    format!("{self} spells {name}, which entities of several namespaces share"),
                 )),
-                Spelled::Unknown => Err(Error::new(
+                EntityLookup::Unknown => Err(Error::new(
                     ErrorKind::Usage,
                     "entity-not-in-model",
-                    format!("the model holds no entity {spelling}, which {self} names"),
+                    format!("the model holds no entity {name}, which {self} names"),
                 )),
             },
         }

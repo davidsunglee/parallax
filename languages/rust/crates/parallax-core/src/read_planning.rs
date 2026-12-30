@@ -10,8 +10,8 @@ use std::sync::Arc;
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::{ConcreteSelection, Narrowing, resolve};
 use crate::model::{
-    DomainModel, EntityId, EntityIdentity, EntityMetadata, FieldPosition, RelationshipMetadata,
-    Spelled, TemporalDimension, Temporality,
+    DomainModel, EntityId, EntityIdentity, EntityLookup, EntityMetadata, FieldPosition,
+    RelationshipMetadata, TemporalDimension, Temporality,
 };
 use crate::navigate::navigated;
 use crate::object_key::ModelObjectKey;
@@ -1311,14 +1311,14 @@ impl IncludeTree {
 /// A [`ErrorKind::Usage`] error when the model holds no such entity, or a
 /// bare spelling names entities of several namespaces.
 pub fn entity_named<'m>(model: &'m DomainModel, name: &str) -> Result<EntityMetadata<'m>, Error> {
-    match model.entity_spelled(name) {
-        Spelled::One(entity) => Ok(entity),
-        Spelled::Ambiguous => Err(Error::new(
+    match model.lookup_entity(name) {
+        EntityLookup::Found(entity) => Ok(entity),
+        EntityLookup::Ambiguous => Err(Error::new(
             ErrorKind::Usage,
             "reference-ambiguous-entity-name",
             format!("{name} names entities of several namespaces"),
         )),
-        Spelled::Unknown => Err(Error::new(
+        EntityLookup::Unknown => Err(Error::new(
             ErrorKind::Usage,
             "entity-not-in-model",
             format!("the model holds no entity {name}"),

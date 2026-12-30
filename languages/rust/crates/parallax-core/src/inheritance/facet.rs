@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use super::families::{Families, Family};
 use crate::model::{
-    Candidate, CandidateDomainModel, EntityId, EntityMetadata, IndexMetadata, InheritanceMetadata,
-    InheritanceStrategy, Name,
+    CandidateDomainModel, CandidateEntity, EntityId, EntityMetadata, IndexMetadata,
+    InheritanceMetadata, InheritanceStrategy, Name,
 };
 use crate::value::Value;
 
@@ -257,7 +257,7 @@ fn placements(index: usize, family: &Family<'_>) -> Vec<(EntityId, PlacementData
         .filter(|member| member.is_concrete())
         .map(|member| member.entity)
         .collect();
-    let shared_local_name = |concrete: EntityMetadata<'_, Candidate>| {
+    let shared_local_name = |concrete: CandidateEntity<'_>| {
         concretes
             .iter()
             .filter(|other| other.identity().name() == concrete.identity().name())
@@ -304,10 +304,7 @@ fn placements(index: usize, family: &Family<'_>) -> Vec<(EntityId, PlacementData
 }
 
 /// Whether `entity` is `ancestor` or reaches it through its parents.
-fn descends(
-    entity: EntityMetadata<'_, Candidate>,
-    ancestor: EntityMetadata<'_, Candidate>,
-) -> bool {
+fn descends(entity: CandidateEntity<'_>, ancestor: CandidateEntity<'_>) -> bool {
     std::iter::successors(Some(entity), |entity| {
         entity
             .inheritance()

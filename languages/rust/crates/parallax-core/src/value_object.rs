@@ -1,10 +1,7 @@
 //! Value Object's Rule Set: every occurrence's shape has a finite document
 //! form, at most [`MAX_DEPTH`] levels deep.
 
-use crate::model::{
-    CandidateDomainModel, Issue, ModelElement, NestedValueObjectMetadata, ShapeId,
-    ValueObjectMetadata, issue_codes,
-};
+use crate::model::{CandidateDomainModel, Issue, ModelElement, Occurrence, ShapeId, issue_codes};
 
 issue_codes! {
     pub(crate) enum ValueObjectCode {
@@ -26,11 +23,6 @@ struct Pending<'m> {
     enclosing: Vec<(ShapeId, ModelElement)>,
 }
 
-enum Occurrence<'m> {
-    TopLevel(ValueObjectMetadata<'m>),
-    Nested(NestedValueObjectMetadata<'m>),
-}
-
 /// Every containment cycle below each entity's own occurrences, and every
 /// occurrence nested past [`MAX_DEPTH`]. A shape that already encloses its own
 /// occurrence closes a cycle, which the walk reports once at that occurrence
@@ -42,8 +34,8 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
     let mut pending: Vec<Pending<'_>> = candidate
         .entities()
         .flat_map(|entity| entity.declared_value_objects())
-        .map(|occurrence| Pending {
-            occurrence: Occurrence::TopLevel(occurrence),
+        .map(|value_object| Pending {
+            occurrence: value_object.occurrence(),
             enclosing: Vec::new(),
         })
         .collect();
@@ -54,7 +46,7 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
     }) = pending.pop()
     {
         let element = occurrence.element();
-        let shape = occurrence.shape();
+        let shape = occurrence.shape_id();
         if let Some(start) = enclosing
             .iter()
             .position(|(enclosing, _)| *enclosing == shape)
@@ -82,38 +74,14 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
                 ),
             ));
         }
-        let nested: Vec<NestedValueObjectMetadata<'_>> = occurrence.value_objects();
         let below: Vec<(ShapeId, ModelElement)> =
             enclosing.into_iter().chain([(shape, element)]).collect();
-        pending.extend(nested.into_iter().map(|nested| Pending {
-            occurrence: Occurrence::Nested(nested),
+        pending.extend(occurrence.value_objects().map(|nested| Pending {
+            occurrence: nested.occurrence(),
             enclosing: below.clone(),
         }));
     }
     issues
-}
-
-impl<'m> Occurrence<'m> {
-    fn element(&self) -> ModelElement {
-        match self {
-            Self::TopLevel(occurrence) => occurrence.element(),
-            Self::Nested(occurrence) => occurrence.element(),
-        }
-    }
-
-    fn shape(&self) -> ShapeId {
-        match self {
-            Self::TopLevel(occurrence) => occurrence.shape(),
-            Self::Nested(occurrence) => occurrence.shape(),
-        }
-    }
-
-    fn value_objects(&self) -> Vec<NestedValueObjectMetadata<'m>> {
-        match self {
-            Self::TopLevel(occurrence) => occurrence.value_objects().collect(),
-            Self::Nested(occurrence) => occurrence.value_objects().collect(),
-        }
-    }
 }
 
 #[cfg(test)]

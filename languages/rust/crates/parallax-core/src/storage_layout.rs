@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::inheritance::{Families, TableGroup};
 use crate::model::{
-    AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityMetadata, Issue,
+    AttributeId, AttributeMetadata, CandidateDomainModel, CandidateEntity, EntityMetadata, Issue,
     ModelElement, Multiplicity, StorageLayout, ValueObjectMetadata, issue_codes,
 };
 use crate::relationship::Endpoints;
@@ -29,9 +29,6 @@ issue_codes! {
 }
 
 type StorageLayoutIssue = Issue<StorageLayoutCode>;
-type Attribute<'m> = AttributeMetadata<'m>;
-type ValueObject<'m> = ValueObjectMetadata<'m>;
-type Entity<'m> = EntityMetadata<'m, Candidate>;
 
 /// Every column and layout defect of the candidate, mapping owner by mapping
 /// owner. Two owners that declare one table name are no defect here: a
@@ -46,7 +43,7 @@ pub(crate) fn validate<'m>(
     // A table-per-concrete-subtype family reaches an ancestor's field once
     // per concrete table, under one root: the field is one resident.
     let mut seen = HashSet::new();
-    let resident: Vec<(Attribute<'_>, Entity<'_>)> = groups
+    let resident: Vec<(AttributeMetadata<'_>, CandidateEntity<'_>)> = groups
         .iter()
         .flat_map(|owner| {
             owner
@@ -89,7 +86,7 @@ fn override_issue(
     element: ModelElement,
     name: &str,
     column: &str,
-    root: Entity<'_>,
+    root: CandidateEntity<'_>,
 ) -> StorageLayoutIssue {
     Issue::new(
         StorageLayoutCode::DocumentMemberColumnOverride,
@@ -121,9 +118,9 @@ fn owners<'m>(
 struct Owner<'m> {
     group: TableGroup<'m>,
     document: Option<&'m str>,
-    direct: Vec<Attribute<'m>>,
-    resident: Vec<Attribute<'m>>,
-    value_objects: Vec<ValueObject<'m>>,
+    direct: Vec<AttributeMetadata<'m>>,
+    resident: Vec<AttributeMetadata<'m>>,
+    value_objects: Vec<ValueObjectMetadata<'m>>,
 }
 
 impl<'m> Owner<'m> {
@@ -160,11 +157,12 @@ impl<'m> Owner<'m> {
     /// framework-owned claim's element is the root's.
     fn claims(&self) -> impl Iterator<Item = (&'m str, ModelElement)> + '_ {
         let root = self.group.root.element();
-        let (keys, rest): (Vec<&Attribute<'m>>, Vec<&Attribute<'m>>) = self
+        let (keys, rest): (Vec<&AttributeMetadata<'m>>, Vec<&AttributeMetadata<'m>>) = self
             .direct
             .iter()
             .partition(|attribute| attribute.is_primary_key());
-        let attribute = |attribute: &Attribute<'m>| (attribute.column(), attribute.element());
+        let attribute =
+            |attribute: &AttributeMetadata<'m>| (attribute.column(), attribute.element());
         let documents = self
             .value_objects
             .iter()
@@ -202,7 +200,11 @@ impl<'m> Owner<'m> {
 
 /// Whether the attribute keeps a column of its own under a document layout:
 /// a key, a join end, an axis endpoint of the root, or an explicit version.
-fn direct(group: &TableGroup<'_>, endpoints: &Endpoints<'_>, attribute: &Attribute<'_>) -> bool {
+fn direct(
+    group: &TableGroup<'_>,
+    endpoints: &Endpoints<'_>,
+    attribute: &AttributeMetadata<'_>,
+) -> bool {
     attribute.is_primary_key()
         || attribute.optimistic_locking()
         || endpoints.joins(attribute)

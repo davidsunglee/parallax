@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use super::{Owner, owners};
 use crate::inheritance::Families;
 use crate::model::{
-    Accepted, AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, DocumentShape,
+    Accepted, AttributeId, AttributeMetadata, CandidateDomainModel, CandidateEntity, DocumentShape,
     EntityId, EntityMetadata, FieldMetadata, FieldPosition, FieldShape, InheritanceMetadata,
     Multiplicity, Name, Shapes, TemporalDimension, ValueObjectId, ValueObjectMetadata,
 };
@@ -801,11 +801,9 @@ pub(crate) fn compile<'m>(
     }
 }
 
-type Entity<'m> = EntityMetadata<'m, Candidate>;
-
 /// Whether rows of the entity are stored: it is standalone or a concrete
 /// subtype.
-fn owns_rows(entity: &Entity<'_>) -> bool {
+fn owns_rows(entity: &CandidateEntity<'_>) -> bool {
     matches!(
         entity.inheritance(),
         None | Some(InheritanceMetadata::ConcreteSubtype { .. })
@@ -818,7 +816,7 @@ fn owns_rows(entity: &Entity<'_>) -> bool {
 /// columns of the root's own endpoint attributes, so every table of a family
 /// carries the root's axes over its own columns.
 fn keys(
-    root: Entity<'_>,
+    root: CandidateEntity<'_>,
     claims: &[Claim],
 ) -> (Box<[ColumnPosition]>, Option<TemporalConstraints>) {
     let columns: HashMap<AttributeId, ColumnPosition> = claims
@@ -946,13 +944,13 @@ impl Owner<'_> {
 /// An entity whose rows the table stores, and its fields by attribute and
 /// by value object occurrence.
 struct RowOwner<'m> {
-    entity: Entity<'m>,
+    entity: CandidateEntity<'m>,
     fields: HashMap<AttributeId, FieldPosition>,
     value_objects: HashMap<ValueObjectId, FieldPosition>,
 }
 
 impl<'m> RowOwner<'m> {
-    fn of(entity: Entity<'m>) -> Self {
+    fn of(entity: CandidateEntity<'m>) -> Self {
         let fields = entity
             .attributes()
             .enumerate()

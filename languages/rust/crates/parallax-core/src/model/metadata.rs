@@ -7,8 +7,8 @@ use super::declaration::{
 };
 use super::domain_model::{
     AsOfAxisData, AttributeId, CandidateDomainModel, DomainModel, EntityData, EntityId, IndexData,
-    JoinData, JoinSource, Model, NestedData, OccurrenceData, OrderData, RelationshipData,
-    RelationshipForm, RelationshipId, ShapeData, ShapeId, ValueObjectId,
+    JoinData, JoinSource, ModelData, NestedValueObjectData, RelationshipData, RelationshipForm,
+    RelationshipId, RelationshipOrderData, ShapeData, ShapeId, ValueObjectData, ValueObjectId,
 };
 use super::family::{Inheritance, InheritanceStrategy, MisplacedFamilyFact};
 use super::identity::{EntityIdentity, Name, column_override};
@@ -68,10 +68,13 @@ impl FieldPosition {
 /// An entity of a model, by default one formation has accepted.
 #[derive(Debug, Clone, Copy)]
 pub struct EntityMetadata<'m, S: Stage = Accepted> {
-    model: &'m Model,
+    model: &'m ModelData,
     id: EntityId,
     facets: S::Facets<'m>,
 }
+
+/// An entity of a model formation has not judged yet.
+pub(crate) type CandidateEntity<'m> = EntityMetadata<'m, Candidate>;
 
 /// An entity's position in its inheritance family, as its own declaration
 /// states it. The variant is the role.
@@ -103,7 +106,7 @@ impl<'m, S: Stage> InheritanceMetadata<'m, S> {
 /// A relationship of a model, as its declaring entity states it.
 #[derive(Debug, Clone, Copy)]
 pub struct RelationshipMetadata<'m, S: Stage = Accepted> {
-    model: &'m Model,
+    model: &'m ModelData,
     id: RelationshipId,
     facets: S::Facets<'m>,
 }
@@ -127,7 +130,7 @@ pub enum RelationshipKind<'m, S: Stage = Accepted> {
 /// has to an attribute the target entity has.
 #[derive(Debug, Clone, Copy)]
 pub struct JoinMetadata<'m, S: Stage = Accepted> {
-    model: &'m Model,
+    model: &'m ModelData,
     entity: EntityId,
     join: &'m JoinData,
     facets: S::Facets<'m>,
@@ -137,14 +140,14 @@ pub struct JoinMetadata<'m, S: Stage = Accepted> {
 /// reaches, and how it sorts.
 #[derive(Debug, Clone, Copy)]
 pub struct RelationshipOrderMetadata<'m> {
-    model: &'m Model,
-    order: &'m OrderData,
+    model: &'m ModelData,
+    order: &'m RelationshipOrderData,
 }
 
 /// An attribute of a model.
 #[derive(Debug, Clone, Copy)]
 pub struct AttributeMetadata<'m> {
-    model: &'m Model,
+    model: &'m ModelData,
     id: AttributeId,
 }
 
@@ -152,7 +155,7 @@ pub struct AttributeMetadata<'m> {
 /// structured column.
 #[derive(Debug, Clone, Copy)]
 pub struct ValueObjectMetadata<'m> {
-    model: &'m Model,
+    model: &'m ModelData,
     id: ValueObjectId,
 }
 
@@ -160,10 +163,10 @@ pub struct ValueObjectMetadata<'m> {
 /// at its path of occurrence names from the entity.
 #[derive(Debug, Clone)]
 pub struct NestedValueObjectMetadata<'m> {
-    model: &'m Model,
+    model: &'m ModelData,
     entity: EntityId,
     path: Vec<&'m Name>,
-    nested: &'m NestedData,
+    nested: &'m NestedValueObjectData,
 }
 
 /// A scalar field of a value object occurrence.
@@ -214,19 +217,19 @@ impl<'m> FieldMetadata<'m> {
 /// An As-Of Axis of an entity.
 #[derive(Debug, Clone, Copy)]
 pub struct AsOfAxisMetadata<'m> {
-    model: &'m Model,
+    model: &'m ModelData,
     axis: &'m AsOfAxisData,
 }
 
 /// An index of a model.
 #[derive(Debug, Clone, Copy)]
 pub struct IndexMetadata<'m> {
-    model: &'m Model,
+    model: &'m ModelData,
     index: &'m IndexData,
 }
 
 fn entities<'m, S: Stage>(
-    model: &'m Model,
+    model: &'m ModelData,
     facets: S::Facets<'m>,
 ) -> impl ExactSizeIterator<Item = EntityMetadata<'m, S>> {
     (0..model.entities.len()).map(move |position| cursor(model, EntityId(position), facets))
@@ -253,34 +256,34 @@ impl DomainModel {
         cursor(self.model(), id, self.facets())
     }
 
-    /// The entity a reference spells: the one whose canonical spelling it
-    /// is, `<namespace>.<Entity>` or for an entity of no namespace
-    /// `<Entity>`, and otherwise, bare, the one entity of that local name in
-    /// any namespace.
-    pub(crate) fn entity_spelled(&self, spelling: &str) -> Spelled<'_> {
-        spelled(self.model(), self.facets(), spelling)
+    /// The entity a reference names: the one whose canonical name it is,
+    /// `<namespace>.<Entity>` or for an entity of no namespace `<Entity>`,
+    /// and otherwise, bare, the one entity of that local name in any
+    /// namespace.
+    pub(crate) fn lookup_entity(&self, name: &str) -> EntityLookup<'_> {
+        lookup_entity(self.model(), self.facets(), name)
     }
 }
 
-fn spelled<'m, S: Stage>(
-    model: &'m Model,
+fn lookup_entity<'m, S: Stage>(
+    model: &'m ModelData,
     facets: S::Facets<'m>,
-    spelling: &str,
-) -> Spelled<'m, S> {
-    if let Some(&id) = model.by_identity.get(&EntityIdentity::parse(spelling)) {
-        return Spelled::One(cursor(model, id, facets));
+    name: &str,
+) -> EntityLookup<'m, S> {
+    if let Some(&id) = model.by_identity.get(&EntityIdentity::parse(name)) {
+        return EntityLookup::Found(cursor(model, id, facets));
     }
-    let mut named = entities(model, facets).filter(|entity| entity.identity().name() == spelling);
+    let mut named = entities(model, facets).filter(|entity| entity.identity().name() == name);
     match (named.next(), named.next()) {
-        (None, _) => Spelled::Unknown,
-        (Some(entity), None) => Spelled::One(entity),
-        (Some(_), Some(_)) => Spelled::Ambiguous,
+        (None, _) => EntityLookup::Unknown,
+        (Some(entity), None) => EntityLookup::Found(entity),
+        (Some(_), Some(_)) => EntityLookup::Ambiguous,
     }
 }
 
-/// What a reference's Entity spelling names in a model.
-pub(crate) enum Spelled<'m, S: Stage = Accepted> {
-    One(EntityMetadata<'m, S>),
+/// What a model holds under the entity name a reference gives.
+pub(crate) enum EntityLookup<'m, S: Stage = Accepted> {
+    Found(EntityMetadata<'m, S>),
     /// A bare local name that entities of several namespaces share, and no
     /// entity without one has.
     Ambiguous,
@@ -289,7 +292,7 @@ pub(crate) enum Spelled<'m, S: Stage = Accepted> {
 
 impl CandidateDomainModel {
     /// The entities in canonical order, as a Rule Set reads them.
-    pub(crate) fn entities(&self) -> impl ExactSizeIterator<Item = EntityMetadata<'_, Candidate>> {
+    pub(crate) fn entities(&self) -> impl ExactSizeIterator<Item = CandidateEntity<'_>> {
         entities(self.model(), ())
     }
 }
@@ -411,10 +414,10 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
             .map(|&id| self.attribute_metadata(id))
     }
 
-    /// The entity a reference spells in this entity's model, as
+    /// The entity a reference names in this entity's model, as
     /// [`DomainModel`] resolves one.
-    pub(crate) fn spelled(&self, spelling: &str) -> Spelled<'m, S> {
-        spelled(self.model, self.facets, spelling)
+    pub(crate) fn lookup_entity(&self, name: &str) -> EntityLookup<'m, S> {
+        lookup_entity(self.model, self.facets, name)
     }
 
     /// The position among [`attributes`](Self::attributes) of the attribute
@@ -664,7 +667,7 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
 }
 
 fn cursor<'m, S: Stage>(
-    model: &'m Model,
+    model: &'m ModelData,
     id: EntityId,
     facets: S::Facets<'m>,
 ) -> EntityMetadata<'m, S> {
@@ -672,7 +675,7 @@ fn cursor<'m, S: Stage>(
 }
 
 impl<'m, S: Stage> RelationshipMetadata<'m, S> {
-    fn at(model: &'m Model, id: RelationshipId, facets: S::Facets<'m>) -> Self {
+    fn at(model: &'m ModelData, id: RelationshipId, facets: S::Facets<'m>) -> Self {
         Self { model, id, facets }
     }
 
@@ -1067,15 +1070,20 @@ impl<'m> IndexMetadata<'m> {
     }
 }
 
-/// What any occurrence holds through its shape, at its path.
-struct Occurrence<'m> {
-    model: &'m Model,
+/// A value object occurrence at either depth, an entity's own or one nested
+/// in another: what it holds through its shape, at its path.
+pub(crate) struct Occurrence<'m> {
+    model: &'m ModelData,
     entity: EntityId,
     path: Vec<&'m Name>,
     shape: ShapeId,
 }
 
 impl<'m> Occurrence<'m> {
+    pub(crate) fn shape_id(&self) -> ShapeId {
+        self.shape
+    }
+
     fn shape(&self) -> &'m ShapeData {
         self.model.shape(self.shape)
     }
@@ -1091,7 +1099,7 @@ impl<'m> Occurrence<'m> {
         }
     }
 
-    fn nested_at(&self, nested: &'m NestedData) -> NestedValueObjectMetadata<'m> {
+    fn nested_at(&self, nested: &'m NestedValueObjectData) -> NestedValueObjectMetadata<'m> {
         NestedValueObjectMetadata {
             model: self.model,
             entity: self.entity,
@@ -1108,7 +1116,7 @@ impl<'m> Occurrence<'m> {
             .map(move |attribute| self.attribute_at(attribute))
     }
 
-    fn value_objects(self) -> impl Iterator<Item = NestedValueObjectMetadata<'m>> {
+    pub(crate) fn value_objects(self) -> impl Iterator<Item = NestedValueObjectMetadata<'m>> {
         let shape = self.shape();
         shape
             .nested
@@ -1132,7 +1140,7 @@ impl<'m> Occurrence<'m> {
             .map(|&position| self.nested_at(&shape.nested[position]))
     }
 
-    fn element(&self) -> ModelElement {
+    pub(crate) fn element(&self) -> ModelElement {
         ModelElement::ValueObject(
             self.model.entity(self.entity).identity.clone(),
             self.path.iter().map(|&name| name.clone()).collect(),
@@ -1141,11 +1149,11 @@ impl<'m> Occurrence<'m> {
 }
 
 impl<'m> ValueObjectMetadata<'m> {
-    fn data(&self) -> &'m OccurrenceData {
+    fn data(&self) -> &'m ValueObjectData {
         self.model.value_object(self.id)
     }
 
-    fn occurrence(&self) -> Occurrence<'m> {
+    pub(crate) fn occurrence(&self) -> Occurrence<'m> {
         let data = self.data();
         Occurrence {
             model: self.model,
@@ -1225,7 +1233,7 @@ impl<'m> ValueObjectMetadata<'m> {
 }
 
 impl<'m> NestedValueObjectMetadata<'m> {
-    fn occurrence(&self) -> Occurrence<'m> {
+    pub(crate) fn occurrence(&self) -> Occurrence<'m> {
         Occurrence {
             model: self.model,
             entity: self.entity,
@@ -1279,10 +1287,6 @@ impl<'m> NestedValueObjectMetadata<'m> {
     #[must_use]
     pub fn value_object(&self, name: &str) -> Option<NestedValueObjectMetadata<'m>> {
         self.occurrence().value_object(name)
-    }
-
-    pub(crate) fn element(&self) -> ModelElement {
-        self.occurrence().element()
     }
 
     pub(crate) fn shape(&self) -> ShapeId {
