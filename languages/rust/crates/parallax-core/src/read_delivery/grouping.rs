@@ -238,7 +238,7 @@ fn filed(
 }
 
 /// The index of the arena decoded from the rows `pending` lists for
-/// `concrete`, which are added where the read has listed none yet.
+/// `concrete`, whose group is added, empty, where there is none yet.
 fn arena_of(pending: &mut Vec<PendingConcreteRows>, concrete: EntityId) -> u32 {
     let found = pending
         .iter()

@@ -31,9 +31,10 @@ pub struct RootOutcomes {
     pub failure: Option<Error>,
 }
 
-/// A root a read delivers whose stored data contradicts the model, which no
-/// object stands for: its index among the roots its page fetched to deliver,
-/// and the invalid root published in its place.
+/// A root a read fetched to deliver whose stored data contradicts the
+/// model, which no object stands for: its index among the roots so fetched,
+/// and the invalid root that takes its place. A delivery that ends at an
+/// earlier root never reaches it.
 #[derive(Debug, Clone)]
 pub struct ClassifiedRoot {
     pub index: u32,

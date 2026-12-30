@@ -121,15 +121,15 @@ pub(crate) struct TreePositionFetch {
 /// One fetch filling a tree position: the statement reading what one
 /// guarded path's navigation reaches from the entries its parent fetch
 /// delivered. Paths of different guards reaching one view each take a
-/// fetch of its shared position, and each fetch reads keys from the parent
+/// fetch of its shared position, and each fetch follows from the parent
 /// entries its own path reached alone.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Fetch {
     pub(crate) tree_position: u32,
-    /// The fetch whose entries this one reads keys from; none for the
+    /// The fetch whose entries this one follows from; none for the
     /// root's.
     pub(crate) parent: Option<u32>,
-    /// The root concretes the fetch reads keys from, where its path's guard
+    /// The root concretes the fetch follows from, where its path's guard
     /// names fewer than the read selects. Only a fetch whose parent is the
     /// root's holds one: a deeper fetch's parent entries are already the
     /// guarded ones.
@@ -141,7 +141,9 @@ pub(crate) struct Fetch {
 }
 
 impl Fetch {
-    /// Whether the fetch reads keys from a parent entry of `concrete`.
+    /// Whether the fetch follows from a parent entry of `concrete`: whether
+    /// it fills the relationship there, by the keys it reads from such
+    /// entries or, at a back reference, with the objects already in hand.
     pub(crate) fn follows_from(&self, concrete: EntityId) -> bool {
         self.guard
             .as_ref()
@@ -274,8 +276,8 @@ impl ReadPlan {
     /// by the primary key ascending and, for a milestone set, each As-Of
     /// Axis start ascending, Valid Time first, each unless a Sort Key
     /// already orders by it. The query's cap bounds the page's window, and
-    /// only the roots the page delivers reach any tree position below the
-    /// root.
+    /// only the roots the page may deliver, never its lookahead root, reach
+    /// any tree position below the root.
     ///
     /// # Errors
     ///
@@ -579,12 +581,13 @@ impl ReadPlan {
         !self.dormant && self.page_window().is_none_or(|window| window.rows > 0)
     }
 
-    /// How many of the `fetched` roots the root statement returned the read
-    /// delivers: all but a page's lookahead root, and fewer where a stream
-    /// ends at one before it.
-    pub(crate) fn delivered(&self, fetched: usize) -> usize {
-        self.page_window().map_or(fetched, |window| {
-            usize::try_from(window.size).map_or(fetched, |size| fetched.min(size))
+    /// How many of the `returned` roots the root statement returned are
+    /// within the read's page: all but its lookahead root, and every one
+    /// where the read has no page. It counts alone: a stream may end at a
+    /// root within its page, which only the roots' coordinates say.
+    pub(crate) fn within_page(&self, returned: usize) -> usize {
+        self.page_window().map_or(returned, |window| {
+            usize::try_from(window.size).map_or(returned, |size| returned.min(size))
         })
     }
 
@@ -1155,7 +1158,7 @@ fn plan_index(index: usize) -> u32 {
 /// position after its parent and the positions of one depth together.
 /// Paths of different guards filling one view share its position. A
 /// relationship is loaded at an entry where some fetch of the position it
-/// reaches read keys from that entry, and unloaded elsewhere; an entry
+/// reaches follows from that entry, and unloaded elsewhere; an entry
 /// stands only for paths that the same fetches delivered, so what it shows
 /// never depends on another root's path.
 #[derive(Debug, PartialEq, Eq)]

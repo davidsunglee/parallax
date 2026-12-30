@@ -124,7 +124,7 @@ fn a_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
     let window = |limit, size, offset| {
         let plan = page(limit, size, offset).unwrap();
         let counts = [plan.root_rows(), plan.root_offset()];
-        (counts, plan.reads_roots(), plan.delivered(usize::MAX))
+        (counts, plan.reads_roots(), plan.within_page(usize::MAX))
     };
     assert_eq!(window(None, 2, 0), ([3, 0], true, 2));
     assert_eq!(window(None, 2, 7), ([3, 7], true, 2));
@@ -170,7 +170,7 @@ fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
         (
             plan.root_rows(),
             plan.reads_roots(),
-            plan.delivered(usize::MAX),
+            plan.within_page(usize::MAX),
         )
     };
     assert_eq!(window(None, 2, 0), (3, true, 2));
