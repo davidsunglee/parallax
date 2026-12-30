@@ -10,11 +10,11 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, Binding, Clock, Concurrency, ContextSource, DatabaseAdapter, DatabaseAuthorization,
-    DeclaredRoutes, DomainModel, Edition, EntityIdentity, EntityMetadata, Error, ErrorKind,
-    IsolationLevel, LifecycleProvider, ModelSelection, ReadPolicy, RetryPolicy, Runtime,
-    ScopedRuntime, StandaloneRead, TaskId, Timestamp, TransactionError, TxnAttempt, TxnOptions,
-    entity_named,
+    AccessMode, Clock, Concurrency, ContextSource, DatabaseAdapter, DatabaseAuthorization,
+    DatabaseBinding, DeclaredRoutes, DomainModel, EntityIdentity, EntityMetadata, Error, ErrorKind,
+    IsolationLevel, LifecycleProvider, ModelEdition, ModelSelection, ReadPolicy, RetryPolicy,
+    Runtime, ScopedRuntime, StandaloneRead, TaskId, Timestamp, TransactionError, TxnAttempt,
+    TxnOptions, entity_named,
 };
 
 use crate::Pending;
@@ -72,7 +72,7 @@ mod sealed {
 
 /// A model a database root serves: a [`TypedModel`], which offers Typed and
 /// Wire access, or a descriptor's [`DomainModel`], which offers Wire access.
-pub trait RootModel: sealed::Sealed {
+pub trait DatabaseModel: sealed::Sealed {
     #[doc(hidden)]
     fn into_parts(self) -> (DomainModel, StructIndex);
 }
@@ -80,13 +80,13 @@ pub trait RootModel: sealed::Sealed {
 impl sealed::Sealed for TypedModel {}
 impl sealed::Sealed for DomainModel {}
 
-impl RootModel for TypedModel {
+impl DatabaseModel for TypedModel {
     fn into_parts(self) -> (DomainModel, StructIndex) {
         self.into_parts()
     }
 }
 
-impl RootModel for DomainModel {
+impl DatabaseModel for DomainModel {
     fn into_parts(self) -> (DomainModel, StructIndex) {
         (self, StructIndex::default())
     }
@@ -143,7 +143,7 @@ pub struct Connect<A, M> {
 /// What a root opened by [`Connect`] serves.
 enum Served<M> {
     /// A model and its binding, prepared when the request is awaited.
-    Static { model: M, binding: Binding },
+    Static { model: M, binding: DatabaseBinding },
     /// The Serving Model a publisher holds.
     Published(Arc<parallax_core::ServingModel<StructIndex>>),
 }
@@ -158,10 +158,10 @@ impl Database {
     /// model, for a statement cache capacity of zero, and coded
     /// `connect-backend-mismatch` when the binding is for another backend
     /// than the adapter's; and with the adapter's failure to open.
-    pub fn connect<A: DatabaseAdapter, M: RootModel>(
+    pub fn connect<A: DatabaseAdapter, M: DatabaseModel>(
         adapter: A,
         model: M,
-        binding: impl Into<Binding>,
+        binding: impl Into<DatabaseBinding>,
     ) -> Connect<A, M> {
         Connect {
             adapter,
@@ -185,7 +185,7 @@ impl Database {
     /// and coded `connect-backend-mismatch` when the selection held is
     /// prepared for another backend than the adapter's; and with the
     /// adapter's failure to open.
-    pub fn connect_serving_model<A: DatabaseAdapter, M: RootModel>(
+    pub fn connect_serving_model<A: DatabaseAdapter, M: DatabaseModel>(
         adapter: A,
         serving_model: &ServingModel<M>,
     ) -> Connect<A, M> {
@@ -310,7 +310,7 @@ impl<A, M> Connect<A, M> {
     }
 }
 
-impl<A: DatabaseAdapter + 'static, M: RootModel + Send + 'static> IntoFuture for Connect<A, M> {
+impl<A: DatabaseAdapter + 'static, M: DatabaseModel + Send + 'static> IntoFuture for Connect<A, M> {
     type Output = Result<Database, Error>;
     type IntoFuture = Pending<'static, Database>;
 
@@ -467,7 +467,7 @@ impl TxnContext {
     /// every read and write of the attempt runs under and each failure it
     /// hands out reports.
     #[must_use]
-    pub fn edition(&self) -> &Edition {
+    pub fn edition(&self) -> &ModelEdition {
         self.0.edition()
     }
 
@@ -498,7 +498,7 @@ impl ReadOnlyTxnContext {
     /// The edition of the model selection this attempt adopted, as
     /// [`TxnContext::edition`] reports it.
     #[must_use]
-    pub fn edition(&self) -> &Edition {
+    pub fn edition(&self) -> &ModelEdition {
         self.0.edition()
     }
 }

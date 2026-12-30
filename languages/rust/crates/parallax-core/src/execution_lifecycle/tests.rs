@@ -17,7 +17,7 @@ use crate::port::{
     AccessMode, CleanupCode, CleanupOccasion, IsolationLevel, PendingRelease, ReleaseOutcome,
     ResourceReport, ResourceReportSink, Route, RouteSelection, Statement,
 };
-use crate::provenance::{Edition, RootId};
+use crate::provenance::{ModelEdition, RootId};
 
 static ORDER: EntityIdentity = EntityIdentity::new(None, "Order");
 
@@ -44,7 +44,7 @@ impl Noting {
     /// A Read this provider alone observes.
     fn read(&self) -> ReadActivity {
         InstalledProviders::new(RootId::next(), vec![Box::new(self.clone())])
-            .open_read(&ORDER, ReadPurpose::Typed, &Edition::next_static())
+            .open_read(&ORDER, ReadPurpose::Typed, &ModelEdition::next_static())
             .unwrap()
     }
 
@@ -59,7 +59,7 @@ impl Noting {
                 failure,
             )
             .unwrap();
-        let attempt = invocation.attempt(&Edition::next_static());
+        let attempt = invocation.attempt(&ModelEdition::next_static());
         (invocation, attempt)
     }
 }
@@ -256,7 +256,7 @@ fn a_failure_marked_while_shared_is_still_the_one_its_call_reported() {
     let marked = reported
         .clone()
         .transient()
-        .with_edition(&Edition::next_static());
+        .with_edition(&ModelEdition::next_static());
     assert!(marked.same_failure(&reported));
     assert_eq!(ended_by(&reported, &reported, &marked), "1 failed by 3");
     assert!(!failure().same_failure(&reported));

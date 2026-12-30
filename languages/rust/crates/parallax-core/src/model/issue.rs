@@ -7,14 +7,14 @@ use super::temporal::TemporalDimension;
 
 /// One reason formation refused a model.
 ///
-/// Two issues are equal when their code, location and related locations are,
-/// and they order by location, then code, then related locations. The message
+/// Two issues are equal when their code, element and related elements are,
+/// and they order by element, then code, then related elements. The message
 /// takes part in neither.
 #[derive(Debug, Clone)]
 pub struct ModelIssue {
     code: &'static str,
-    location: ModelLocation,
-    related: Vec<ModelLocation>,
+    element: ModelElement,
+    related: Vec<ModelElement>,
     message: String,
 }
 
@@ -22,7 +22,7 @@ pub struct ModelIssue {
 /// addressed by its path of occurrence names from the entity, and one of its
 /// attributes by that path and the attribute's name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ModelLocation {
+pub enum ModelElement {
     Entity(EntityIdentity),
     Attribute(EntityIdentity, Name),
     Relationship(EntityIdentity, Name),
@@ -71,14 +71,14 @@ pub(crate) struct Issue<C>(ModelIssue, PhantomData<C>);
 impl<C: IssueCode> Issue<C> {
     pub(crate) fn new(
         code: C,
-        location: ModelLocation,
-        related: Vec<ModelLocation>,
+        element: ModelElement,
+        related: Vec<ModelElement>,
         message: String,
     ) -> Self {
         Self(
             ModelIssue {
                 code: code.code(),
-                location,
+                element,
                 related,
                 message,
             },
@@ -99,12 +99,12 @@ impl ModelIssue {
     }
 
     #[must_use]
-    pub fn location(&self) -> &ModelLocation {
-        &self.location
+    pub fn element(&self) -> &ModelElement {
+        &self.element
     }
 
     #[must_use]
-    pub fn related(&self) -> &[ModelLocation] {
+    pub fn related(&self) -> &[ModelElement] {
         &self.related
     }
 
@@ -130,11 +130,7 @@ impl PartialOrd for ModelIssue {
 
 impl Ord for ModelIssue {
     fn cmp(&self, other: &Self) -> Ordering {
-        (&self.location, self.code, &self.related).cmp(&(
-            &other.location,
-            other.code,
-            &other.related,
-        ))
+        (&self.element, self.code, &self.related).cmp(&(&other.element, other.code, &other.related))
     }
 }
 
@@ -143,12 +139,12 @@ impl fmt::Display for ModelIssue {
         write!(
             formatter,
             "{}  {}  {}",
-            self.location, self.code, self.message
+            self.element, self.code, self.message
         )
     }
 }
 
-impl ModelLocation {
+impl ModelElement {
     fn entity(&self) -> &EntityIdentity {
         match self {
             Self::Entity(entity)
@@ -161,7 +157,7 @@ impl ModelLocation {
         }
     }
 
-    /// The fixed rank of the location's kind within its entity.
+    /// The fixed rank of the element's kind within its entity.
     fn rank(&self) -> u8 {
         match self {
             Self::Entity(_) => 0,
@@ -174,7 +170,7 @@ impl ModelLocation {
         }
     }
 
-    /// The occurrence path of a value object location; empty for any other.
+    /// The occurrence path of a value object element; empty for any other.
     fn path(&self) -> &[Name] {
         match self {
             Self::ValueObject(_, path) | Self::ValueObjectAttribute(_, path, _) => path,
@@ -200,13 +196,13 @@ impl ModelLocation {
     }
 }
 
-impl PartialOrd for ModelLocation {
+impl PartialOrd for ModelElement {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for ModelLocation {
+impl Ord for ModelElement {
     fn cmp(&self, other: &Self) -> Ordering {
         (
             self.entity(),
@@ -225,7 +221,7 @@ impl Ord for ModelLocation {
     }
 }
 
-impl fmt::Display for ModelLocation {
+impl fmt::Display for ModelElement {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path().iter().map(|segment| format!(".{segment}"));
         let qualified = format!("{}{}", self.entity(), path.collect::<String>());

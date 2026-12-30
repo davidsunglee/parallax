@@ -30,11 +30,11 @@ fn a_clone_of_a_serving_model_publishes_to_the_one_holder_and_both_print_its_sel
     assert_eq!(serving.current().edition(), "b");
     assert_eq!(
         format!("{:?}", serving.current()),
-        r#"ModelSelection { edition: Edition("b"), .. }"#
+        r#"ModelSelection { edition: ModelEdition("b"), .. }"#
     );
     assert_eq!(
         format!("{publisher:?}"),
-        r#"ServingModel { current: ModelSelection { edition: Edition("b"), .. } }"#
+        r#"ServingModel { current: ModelSelection { edition: ModelEdition("b"), .. } }"#
     );
 }
 

@@ -1,13 +1,13 @@
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
-use crate::database_binding::{Binding, Location, resolve};
+use crate::database_binding::{DatabaseBinding, Location, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
 use crate::model::{
-    AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, Inheritance, InheritanceStrategy, Multiplicity, NullPlacement,
-    PrimaryKeyGeneration, RelationshipDeclaration, SortDirection,
+    AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, EntityReference,
+    Inheritance, InheritanceStrategy, Multiplicity, NullPlacement, PrimaryKeyGeneration,
+    RelationshipCardinality, RelationshipDeclaration, SortDirection,
 };
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery, SortKey};
 use crate::port::Bind;
@@ -66,7 +66,7 @@ fn documents() -> DomainModel {
         concrete("Invoice", "invoice", FINANCIAL, amount("amountDue")).relationships([
             RelationshipDeclaration::defining(
                 "binder",
-                Cardinality::ManyToOne,
+                RelationshipCardinality::ManyToOne,
                 "folderId",
                 EntityReference::Exact(FOLDER),
                 "id",
@@ -87,7 +87,7 @@ fn documents() -> DomainModel {
             .relationships([
                 RelationshipDeclaration::defining(
                     "cover",
-                    Cardinality::ManyToOne,
+                    RelationshipCardinality::ManyToOne,
                     "coverId",
                     EntityReference::Exact(DOCUMENT),
                     "id",
@@ -95,7 +95,7 @@ fn documents() -> DomainModel {
                 ),
                 RelationshipDeclaration::defining(
                     "documents",
-                    Cardinality::OneToMany,
+                    RelationshipCardinality::OneToMany,
                     "id",
                     EntityReference::Exact(DOCUMENT),
                     "folderId",
@@ -662,7 +662,7 @@ fn vessels() -> DomainModel {
             .attributes([id(), name()])
             .relationships([RelationshipDeclaration::defining(
                 "vessels",
-                Cardinality::OneToMany,
+                RelationshipCardinality::OneToMany,
                 "id",
                 EntityReference::Exact(VESSEL),
                 "harborId",
@@ -951,7 +951,7 @@ fn a_locking_include_over_tables_of_their_own_locks_each_branch_of_its_union() {
         },
     )
     .unwrap();
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),

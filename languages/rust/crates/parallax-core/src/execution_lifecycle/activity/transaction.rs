@@ -17,7 +17,7 @@ use crate::execution_lifecycle::event::{
 };
 use crate::model::EntityIdentity;
 use crate::port::{AccessMode, IsolationLevel};
-use crate::provenance::Edition;
+use crate::provenance::ModelEdition;
 
 /// A transaction with all its attempts.
 pub(crate) struct InvocationActivity(Option<ObservedInvocation>);
@@ -55,7 +55,7 @@ impl InvocationActivity {
     }
 
     /// Starts an attempt that adopted the model of `edition`.
-    pub(crate) fn attempt(&self, edition: &Edition) -> AttemptActivity {
+    pub(crate) fn attempt(&self, edition: &ModelEdition) -> AttemptActivity {
         let started = self.0.as_ref().and_then(|invocation| {
             invocation.activity.start_child(|envelope| {
                 ExecutionEvent::TransactionAttemptStarted(TransactionAttemptStarted {

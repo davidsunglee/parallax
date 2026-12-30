@@ -14,16 +14,16 @@ pub enum FieldValue {
     /// A scalar collection's values, in order, none of them null.
     Scalars(Box<[Value]>),
     /// One value object, or none.
-    Document(Option<Document>),
+    Document(Option<DocumentValue>),
     /// A collection of value objects, in order.
-    Documents(Box<[Document]>),
+    Documents(Box<[DocumentValue]>),
 }
 
 /// One value object: each field's value, in its shape's field order, and
 /// the stored document's keys no field declares, which a write that keeps
 /// the value object writes back after its fields.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Document {
+pub struct DocumentValue {
     fields: Box<[FieldValue]>,
     undeclared: Option<Box<UndeclaredKeys>>,
 }
@@ -76,8 +76,8 @@ impl FieldValue {
     /// field of its shape declares.
     pub(crate) fn holds_undeclared(&self) -> bool {
         match self {
-            Self::Document(document) => document.iter().any(Document::holds_undeclared),
-            Self::Documents(documents) => documents.iter().any(Document::holds_undeclared),
+            Self::Document(document) => document.iter().any(DocumentValue::holds_undeclared),
+            Self::Documents(documents) => documents.iter().any(DocumentValue::holds_undeclared),
             Self::Scalar(_) | Self::Scalars(_) => false,
         }
     }
@@ -111,7 +111,7 @@ impl From<Value> for FieldValue {
     }
 }
 
-impl Document {
+impl DocumentValue {
     /// The value object whose fields hold `fields`, in its shape's field
     /// order, and no key its shape does not declare.
     #[must_use]

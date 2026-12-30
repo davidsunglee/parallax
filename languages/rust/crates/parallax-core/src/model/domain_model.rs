@@ -6,7 +6,7 @@ use crate::facets::Facets;
 use super::declaration::{AttributeDeclaration, Multiplicity, PersistenceMode, StorageLayout};
 use super::family::{Inheritance, MisplacedFamilyFact};
 use super::identity::{EntityIdentity, Name};
-use super::relationship::{Cardinality, NullPlacement, SortDirection};
+use super::relationship::{NullPlacement, RelationshipCardinality, SortDirection};
 use super::temporal::{TemporalDimension, Temporality};
 use super::value_object::ValueObjectAttributeDeclaration;
 
@@ -92,7 +92,7 @@ pub(crate) struct RelationshipData {
 #[derive(Debug)]
 pub(crate) enum RelationshipForm {
     Defining {
-        cardinality: Cardinality,
+        cardinality: RelationshipCardinality,
         join: JoinData,
         dependent: bool,
     },

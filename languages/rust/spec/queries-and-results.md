@@ -214,11 +214,12 @@ has begun. See [pages](../tests/api/db/tests/pages.rs),
   A stored document that contradicts its value object's or scalar
   collection's shape ([Invalid stored data](../../../core/spec/m-document-codec.md#invalid-stored-data))
   yields an issue per finding, in the order of the shape's fields. Its
-  `path()` steps from the field to the judged position as `PathStep`s, its
-  `field()` joins their names with dots, and the printed issue places it as
-  `billing.phones[0].number`. `rejected_value()` answers a `RejectedValue`:
-  `Scalar` for a column's value, `Json` for the stored JSON text at the
-  path, and `MissingField` for a key the document does not hold.
+  `path()` steps from the field to the judged position as
+  `StoredValuePathStep`s, its `field()` joins their names with dots, and the
+  printed issue places it as `billing.phones[0].number`. `rejected_value()`
+  answers a `RejectedValue`: `Scalar` for a column's value, `Json` for the
+  stored JSON text at the path, and `MissingField` for a key the document
+  does not hold.
   An `InvalidRoot` also says where the root stands. `ordinal()` counts it
   from zero among every root its delivery handed out: a whole result's, a
   requested page's whatever its offset, or a stream's across its pages.

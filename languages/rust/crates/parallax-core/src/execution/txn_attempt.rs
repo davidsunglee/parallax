@@ -26,7 +26,7 @@ use crate::port::{
     AccessMode, NativeCell, OrderedWriteTransport, PortConnection, ResultSet, Statement,
     TransactionEnd, TxnMode,
 };
-use crate::provenance::{AttemptId, Edition, Origin, ReadEvidence, RootId};
+use crate::provenance::{AttemptId, ModelEdition, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
 use crate::row::EntityRow;
@@ -147,7 +147,7 @@ impl<X> TxnAttempt<X> {
 
     /// The edition of the selection the attempt adopted.
     #[must_use]
-    pub fn edition(&self) -> &Edition {
+    pub fn edition(&self) -> &ModelEdition {
         self.adopted.edition()
     }
 

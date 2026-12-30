@@ -8,8 +8,8 @@ use crate::formation::{self, Contribution};
 use crate::inheritance::InheritanceCode;
 use crate::model::ResolutionCode;
 use crate::model::{
-    AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityReference, Issue,
-    ModelLocation, PrimaryKeyGeneration, RelationshipDeclaration,
+    AttributeDeclaration, DomainModel, EntityDeclaration, EntityReference, Issue, ModelElement,
+    PrimaryKeyGeneration, RelationshipCardinality, RelationshipDeclaration,
 };
 use crate::pk_gen::PkGenCode;
 use crate::relationship::RelationshipCode;
@@ -121,19 +121,19 @@ fn rule_sets_run_in_manifest_order() {
 
 #[test]
 fn issues_equal_in_code_location_and_related_are_one_issue_whatever_their_messages() {
-    let location =
-        || ModelLocation::ValueObject(EntityIdentity::new(None, "Customer"), vec!["phones".into()]);
+    let element =
+        || ModelElement::ValueObject(EntityIdentity::new(None, "Customer"), vec!["phones".into()]);
     let cycle = |message: &str| {
         Issue::new(
             ValueObjectCode::ContainmentCycle,
-            location(),
+            element(),
             Vec::new(),
             message.to_owned(),
         )
     };
     let conflict = Issue::new(
         PkGenCode::KeySequenceConflict,
-        location(),
+        element(),
         Vec::new(),
         String::new(),
     );
@@ -169,7 +169,7 @@ fn reference(name: &'static str) -> AttributeDeclaration {
 
 fn defining(
     name: &'static str,
-    cardinality: Cardinality,
+    cardinality: RelationshipCardinality,
     source: &'static str,
     target: EntityIdentity,
     attribute: &'static str,
@@ -195,7 +195,7 @@ fn model() -> DomainModel {
             .attributes([key(), reference("betaId")])
             .relationships([defining(
                 "beta",
-                Cardinality::ManyToOne,
+                RelationshipCardinality::ManyToOne,
                 "betaId",
                 BETA,
                 "id",
@@ -204,15 +204,27 @@ fn model() -> DomainModel {
             .table(Some("beta"))
             .attributes([key(), reference("leadId")])
             .relationships([
-                defining("deltas", Cardinality::OneToMany, "id", DELTA, "betaId"),
-                defining("lead", Cardinality::OneToOne, "leadId", ALPHA, "id"),
+                defining(
+                    "deltas",
+                    RelationshipCardinality::OneToMany,
+                    "id",
+                    DELTA,
+                    "betaId",
+                ),
+                defining(
+                    "lead",
+                    RelationshipCardinality::OneToOne,
+                    "leadId",
+                    ALPHA,
+                    "id",
+                ),
             ]),
         EntityDeclaration::new(DELTA)
             .table(Some("delta"))
             .attributes([key(), reference("betaId"), reference("alphaId")])
             .relationships([defining(
                 "alpha",
-                Cardinality::ManyToOne,
+                RelationshipCardinality::ManyToOne,
                 "alphaId",
                 ALPHA,
                 "id",
@@ -221,8 +233,14 @@ fn model() -> DomainModel {
             .table(Some("gamma"))
             .attributes([key(), reference("parentId")])
             .relationships([
-                defining("parent", Cardinality::ManyToOne, "parentId", GAMMA, "id"),
-                defining("twin", Cardinality::OneToOne, "id", ALPHA, "id"),
+                defining(
+                    "parent",
+                    RelationshipCardinality::ManyToOne,
+                    "parentId",
+                    GAMMA,
+                    "id",
+                ),
+                defining("twin", RelationshipCardinality::OneToOne, "id", ALPHA, "id"),
             ]),
     ])
     .unwrap()

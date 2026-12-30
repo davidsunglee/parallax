@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use parallax_core::{
-    Binding, Credentials, Dialect, DomainModel, DriverManaged, NeutralType, Password,
+    Credentials, DatabaseBinding, Dialect, DomainModel, DriverManaged, NeutralType, Password,
 };
 use parallax_postgres::{DIALECT, PostgresEndpoint};
 use tokio_postgres::types::{Kind, Type};
@@ -448,7 +448,7 @@ impl TestDatabase {
 
     /// Creates the schemas `binding` places `model`'s tables in, then runs
     /// [`provisioning_statements`].
-    pub async fn create_tables(&self, model: &DomainModel, binding: impl Into<Binding>) {
+    pub async fn create_tables(&self, model: &DomainModel, binding: impl Into<DatabaseBinding>) {
         let binding = binding.into();
         let statements = tables::schema_statements(model, &binding)
             .into_iter()

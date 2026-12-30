@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use crate::document_codec::{Document, FieldValue, UndeclaredKeys};
-use crate::document_codec::{Finding, PathStep};
+use crate::document_codec::{DocumentValue, FieldValue, UndeclaredKeys};
+use crate::document_codec::{Finding, StoredValuePathStep};
 use crate::error::Error;
 use crate::model::{DocumentShape, EntityMetadata, FieldForm, FieldPosition, FieldShape};
 use crate::port::CellError;
@@ -168,7 +168,7 @@ impl<'f> FetchedRow<'f> {
     fn shared_document(
         &self,
         (shape, _): Shared<'f>,
-    ) -> Result<Result<Document, Vec<Finding>>, Error> {
+    ) -> Result<Result<DocumentValue, Vec<Finding>>, Error> {
         let (cell, text) = self.shared_text()?;
         text.and_then(|text| shape.decode(text))
             .ok_or_else(|| no_object(cell))
@@ -215,7 +215,7 @@ impl<'f> FetchedRow<'f> {
                     let first = findings.into_iter().next();
                     let first = first.unwrap_or_else(|| unreachable!("a refusal has a finding"));
                     let finding = Finding {
-                        path: std::iter::once(PathStep::Field(resident.name().into()))
+                        path: std::iter::once(StoredValuePathStep::Field(resident.name().into()))
                             .chain(first.path)
                             .collect(),
                         ..first

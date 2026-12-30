@@ -1,7 +1,8 @@
 use crate::form_model;
+use crate::model::RelationshipCardinality::{ManyToOne, OneToMany, OneToOne};
 use crate::model::{
-    AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, IndexDeclaration, PrimaryKeyGeneration, RelationshipDeclaration,
+    AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, EntityReference,
+    IndexDeclaration, PrimaryKeyGeneration, RelationshipDeclaration,
 };
 use crate::object_query::ObjectQuery;
 use crate::port::Bind;
@@ -49,7 +50,7 @@ fn sales() -> DomainModel {
                     EntityReference::Exact(ORDER),
                     "customer",
                 ),
-                to_one("card", Cardinality::OneToOne, "id", CARD, "customerId"),
+                to_one("card", OneToOne, "id", CARD, "customerId"),
             ]),
         EntityDeclaration::new(CARD)
             .table(Some("card"))
@@ -58,18 +59,12 @@ fn sales() -> DomainModel {
             .table(Some("orders"))
             .attributes([key(), reference("customerId"), text("status")])
             .relationships([
-                to_one(
-                    "customer",
-                    Cardinality::ManyToOne,
-                    "customerId",
-                    CUSTOMER,
-                    "id",
-                ),
-                to_one("region", Cardinality::OneToOne, "id", REGION, "orderId"),
-                to_one("courier", Cardinality::OneToOne, "id", COURIER, "orderId"),
+                to_one("customer", ManyToOne, "customerId", CUSTOMER, "id"),
+                to_one("region", OneToOne, "id", REGION, "orderId"),
+                to_one("courier", OneToOne, "id", COURIER, "orderId"),
                 RelationshipDeclaration::defining(
                     "items",
-                    Cardinality::OneToMany,
+                    OneToMany,
                     "id",
                     EntityReference::Exact(ITEM),
                     "orderId",
@@ -97,13 +92,7 @@ fn sales() -> DomainModel {
                 text("label"),
                 reference("managerId"),
             ])
-            .relationships([to_one(
-                "manager",
-                Cardinality::ManyToOne,
-                "managerId",
-                CUSTOMER,
-                "id",
-            )]),
+            .relationships([to_one("manager", ManyToOne, "managerId", CUSTOMER, "id")]),
         EntityDeclaration::new(COURIER)
             .table(Some("courier"))
             .attributes([key(), reference("orderId"), text("name")])

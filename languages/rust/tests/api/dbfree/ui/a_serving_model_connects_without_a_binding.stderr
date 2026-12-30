@@ -7,7 +7,7 @@ error[E0061]: this function takes 2 arguments but 3 arguments were supplied
 note: associated function defined here
  --> $WORKSPACE/crates/parallax/src/database.rs
   |
-  |     pub fn connect_serving_model<A: DatabaseAdapter, M: RootModel>(
+  |     pub fn connect_serving_model<A: DatabaseAdapter, M: DatabaseModel>(
   |            ^^^^^^^^^^^^^^^^^^^^^
 help: remove the extra argument
   |

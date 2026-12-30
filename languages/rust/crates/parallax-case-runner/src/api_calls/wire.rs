@@ -7,7 +7,7 @@ use parallax::{
     AsOf, Edit, EntityMetadata, EntityRow, FieldPosition, Inserted, Latest, Node, Replacement,
     StatedTarget, TemporalDimension, Timestamp, TxnContext, Value, Wire, WireDraft, WireQuery,
 };
-use parallax_core::{Document, DocumentShape, FieldForm, FieldShape, FieldValue, RowValue};
+use parallax_core::{DocumentShape, DocumentValue, FieldForm, FieldShape, FieldValue, RowValue};
 use parallax_yaml_json::JsonValue;
 
 use super::Form;
@@ -49,7 +49,7 @@ fn query(keyed: &Keyed) -> WireQuery {
 /// own members with no value as null besides. A value of another form than the
 /// field's is refused, since [`Wire`]'s projection can read it as null.
 fn held_by(shape: &FieldShape, value: &FieldValue) -> Result<JsonValue, Unassembled> {
-    let members = |shape: &DocumentShape, document: &Document| {
+    let members = |shape: &DocumentShape, document: &DocumentValue| {
         let fields = shape.fields().iter().zip(document.fields());
         let members = fields.map(|(shape, value)| Ok((shape.name(), held_by(shape, value)?)));
         members.collect::<Result<Vec<_>, _>>().map(object)

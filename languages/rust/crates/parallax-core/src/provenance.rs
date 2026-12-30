@@ -18,9 +18,9 @@ fn stamp() -> u64 {
 /// only for equality, which every result and failure of an operation that
 /// adopted the selection reports.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Edition(Arc<str>);
+pub struct ModelEdition(Arc<str>);
 
-impl Edition {
+impl ModelEdition {
     /// The edition named `name`, which is not empty.
     pub(crate) fn named(name: &str) -> Self {
         Self(name.into())
@@ -37,19 +37,19 @@ impl Edition {
     }
 }
 
-impl fmt::Display for Edition {
+impl fmt::Display for ModelEdition {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
     }
 }
 
-impl PartialEq<str> for Edition {
+impl PartialEq<str> for ModelEdition {
     fn eq(&self, other: &str) -> bool {
         *self.0 == *other
     }
 }
 
-impl PartialEq<&str> for Edition {
+impl PartialEq<&str> for ModelEdition {
     fn eq(&self, other: &&str) -> bool {
         *self.0 == **other
     }

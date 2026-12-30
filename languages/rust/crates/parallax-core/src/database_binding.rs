@@ -68,7 +68,7 @@ impl SequenceOverride {
 /// A binding for one backend, normalized: each map in canonical order. Two
 /// bindings are equal when their normalized contents are.
 #[derive(Debug, Clone)]
-pub struct Binding {
+pub struct DatabaseBinding {
     backend: &'static Dialect,
     /// The name of the location's one component in the binding document.
     component: &'static str,
@@ -81,7 +81,7 @@ pub struct Binding {
     defined: bool,
 }
 
-impl Binding {
+impl DatabaseBinding {
     /// The binding for `backend`, whose locations' component is named
     /// `component` in its document.
     #[must_use]
@@ -148,7 +148,7 @@ impl Binding {
     }
 }
 
-impl PartialEq for Binding {
+impl PartialEq for DatabaseBinding {
     fn eq(&self, other: &Self) -> bool {
         self.backend == other.backend
             && self.component == other.component
@@ -159,7 +159,7 @@ impl PartialEq for Binding {
     }
 }
 
-impl Eq for Binding {}
+impl Eq for DatabaseBinding {}
 
 /// Which stage refused a binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -548,7 +548,7 @@ fn refused(phase: BindingPhase, mut issues: Vec<BindingIssue>) -> Result<(), Bin
     }
 }
 
-impl Binding {
+impl DatabaseBinding {
     /// Every place a location of this binding is written, with its path.
     fn locations(&self) -> impl Iterator<Item = (Vec<String>, &Location)> {
         let component = self.component;
@@ -657,7 +657,10 @@ fn sequence_key(allocator: &str) -> Option<BindingIssue> {
 ///
 /// [`BindingRefusal`] holds every issue of the binding's own shape, or else
 /// every issue of placing the model.
-pub fn resolve(binding: &Binding, model: &DomainModel) -> Result<ResolvedBinding, BindingRefusal> {
+pub fn resolve(
+    binding: &DatabaseBinding,
+    model: &DomainModel,
+) -> Result<ResolvedBinding, BindingRefusal> {
     if !binding.defined {
         binding.definition()?;
     }
@@ -766,7 +769,7 @@ struct SequenceIssues<'m> {
 /// Places every logical allocator of `model`, judging each against the
 /// tables `holders` already hold.
 fn sequence_issues<'m>(
-    binding: &Binding,
+    binding: &DatabaseBinding,
     model: &'m DomainModel,
     holders: &HashMap<(&[String], &str), &EntityIdentity>,
 ) -> SequenceIssues<'m> {
@@ -874,7 +877,10 @@ fn supplied<'b>(
 
 /// The owner's physical table: its location from its entry, its namespace or
 /// the default, and its name from its entry or its declared table.
-fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, Vec<BindingIssue>> {
+fn place(
+    binding: &DatabaseBinding,
+    owner: EntityMetadata<'_>,
+) -> Result<ResolvedTable, Vec<BindingIssue>> {
     let identity = owner.identity();
     let entry_path = path(&["entities", &identity.to_string()]);
     let entry = binding.entities.get(identity);
@@ -953,7 +959,10 @@ impl Relation {
 /// The allocator's physical sequence: its location from its entry or the
 /// default, and its name from its entry or its allocator key. Sequences
 /// follow no namespace.
-fn place_sequence(binding: &Binding, allocator: &str) -> Result<Relation, Vec<BindingIssue>> {
+fn place_sequence(
+    binding: &DatabaseBinding,
+    allocator: &str,
+) -> Result<Relation, Vec<BindingIssue>> {
     let entry_path = path(&["sequences", allocator]);
     let entry = binding.sequences.get(allocator);
     let component = binding.component;

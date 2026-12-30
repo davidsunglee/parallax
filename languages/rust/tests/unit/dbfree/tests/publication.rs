@@ -11,8 +11,8 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 
 use parallax_core::{
-    AttributeDeclaration, Binding, Dialect, EntityDeclaration, EntityIdentity, ErrorKind, Location,
-    ModelSelection, NeutralType, PrimaryKeyGeneration, Runtime, ServingModel, form_model,
+    AttributeDeclaration, DatabaseBinding, Dialect, EntityDeclaration, EntityIdentity, ErrorKind,
+    Location, ModelSelection, NeutralType, PrimaryKeyGeneration, Runtime, ServingModel, form_model,
 };
 use scripted_port::ScriptedPort;
 
@@ -26,7 +26,7 @@ fn wallet(edition: &str) -> ModelSelection<()> {
                 .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))]),
     ])
     .unwrap();
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),

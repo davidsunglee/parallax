@@ -1,7 +1,7 @@
 //! Where one deployment places a model's tables and sequences in Postgres.
 
 use parallax_core::{
-    Binding, BindingDocument, BindingRefusal, EntityIdentity, Location, SequenceOverride,
+    BindingDocument, BindingRefusal, DatabaseBinding, EntityIdentity, Location, SequenceOverride,
     TableOverride,
 };
 
@@ -69,14 +69,14 @@ impl PostgresSequence {
 /// problem at its document path. Two bindings are equal when they place
 /// alike, however each was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostgresBinding(Binding);
+pub struct PostgresBinding(DatabaseBinding);
 
 /// The key of a Postgres location's one component in a binding document.
 const SCHEMA: &str = "schema";
 
 impl Default for PostgresBinding {
     fn default() -> Self {
-        Self(Binding::new(&DIALECT, SCHEMA, None, [], [], []))
+        Self(DatabaseBinding::new(&DIALECT, SCHEMA, None, [], [], []))
     }
 }
 
@@ -128,7 +128,7 @@ impl TryFrom<BindingDocument> for PostgresBinding {
     }
 }
 
-impl From<PostgresBinding> for Binding {
+impl From<PostgresBinding> for DatabaseBinding {
     fn from(binding: PostgresBinding) -> Self {
         binding.0
     }

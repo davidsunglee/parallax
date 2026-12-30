@@ -4,11 +4,11 @@
 use std::borrow::Cow;
 
 use parallax_core::{
-    Assignments, AttributeDeclaration, AuthoredPayload, Document, DomainModel, EntityDeclaration,
-    EntityIdentity, EntityReference, FieldPosition, FieldValue, Inheritance, InheritanceStrategy,
-    Multiplicity, NeutralType, PersistenceMode, PrimaryKeyGeneration, StatedKey, Value,
-    ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
-    ValueObjectSource, WireInputs, WriteIntent, form_model, judge_keyed,
+    Assignments, AttributeDeclaration, AuthoredPayload, DocumentValue, DomainModel,
+    EntityDeclaration, EntityIdentity, EntityReference, FieldPosition, FieldValue, Inheritance,
+    InheritanceStrategy, Multiplicity, NeutralType, PersistenceMode, PrimaryKeyGeneration,
+    StatedKey, Value, ValueObjectAttributeDeclaration, ValueObjectDeclaration,
+    ValueObjectOccurrence, ValueObjectSource, WireInputs, WriteIntent, form_model, judge_keyed,
 };
 
 const PAYMENT: EntityIdentity = EntityIdentity::new(Some("billing"), "Payment");
@@ -168,8 +168,8 @@ fn typed_refusal(field: usize, value: FieldValue) -> &'static str {
 #[test]
 fn a_typed_value_of_another_form_than_its_field_or_holding_no_value_it_requires_is_refused() {
     let street =
-        |street: &str| Document::new([FieldValue::Scalar(Value::String(street.to_owned()))]);
-    let no_street = Document::new([]);
+        |street: &str| DocumentValue::new([FieldValue::Scalar(Value::String(street.to_owned()))]);
+    let no_street = DocumentValue::new([]);
     assert_eq!(
         typed_refusal(1, FieldValue::Scalars(Box::new([]))),
         "field-value-unstorable"

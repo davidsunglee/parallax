@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use parallax_core::{
-    AccessMode, Assignments, AuthoredPayload, Bind, Binding, Concurrency, Dialect, EntityIdentity,
-    Error, Location, ModelSelection, ObjectQuery, Predicate, ReadPlan, ReadPolicy, ReadPurpose,
-    RetryPolicy, Route, Runtime, ServingModel, StatedKey, StatedRevision, Statement,
+    AccessMode, Assignments, AuthoredPayload, Bind, Concurrency, DatabaseBinding, Dialect,
+    EntityIdentity, Error, Location, ModelSelection, ObjectQuery, Predicate, ReadPlan, ReadPolicy,
+    ReadPurpose, RetryPolicy, Route, Runtime, ServingModel, StatedKey, StatedRevision, Statement,
     TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
 };
 use scripted_port::{
@@ -77,7 +77,7 @@ async fn polled<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
 /// What a transaction running `body` on `port` returned, polled only when
 /// woken.
 fn transacting(port: &ScriptedPort, body: &impl AsyncFn(Txn<'_>)) -> Result<(), Error> {
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),

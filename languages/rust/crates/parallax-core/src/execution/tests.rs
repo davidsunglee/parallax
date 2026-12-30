@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use super::{ModelSelection, Runtime, ServingModel, open_port};
-use crate::database_binding::{Binding, Location};
+use crate::database_binding::{DatabaseBinding, Location};
 use crate::dialect::Dialect;
 use crate::error::Error;
 use crate::execution_lifecycle::{BoxError, LifecycleHandler, LifecycleProvider, RootExecution};
@@ -209,7 +209,7 @@ fn wallet_selection(dialect: &'static Dialect, table: &str, edition: &str) -> Mo
                 .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))]),
     ])
     .unwrap();
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         dialect,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),

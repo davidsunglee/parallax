@@ -6,7 +6,7 @@ use crate::execution_lifecycle::event::{
     ExecutionEvent, ReadPurpose, StreamFinished, StreamOutcome, StreamStarted,
 };
 use crate::model::EntityIdentity;
-use crate::provenance::Edition;
+use crate::provenance::ModelEdition;
 
 /// A stream with all its pages. Dropping it says that its caller stopped early.
 pub(crate) struct StreamActivity(Option<ObservedActivity>);
@@ -21,7 +21,7 @@ impl StreamActivity {
         target: &EntityIdentity,
         purpose: ReadPurpose,
         batch_size: u64,
-        edition: &Edition,
+        edition: &ModelEdition,
     ) -> Self {
         Self(ObservedActivity::start(root, None, |envelope| {
             ExecutionEvent::StreamStarted(StreamStarted {

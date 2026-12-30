@@ -10,7 +10,7 @@ mod field_value;
 
 pub(crate) use decode::same_json;
 pub(crate) use field_value::UndeclaredKeys;
-pub use field_value::{Document, FieldValue};
+pub use field_value::{DocumentValue, FieldValue};
 
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::value::{NeutralType, Value};
@@ -23,7 +23,7 @@ use crate::wire::{LiteralRefusal, ScalarInput, WireFieldInput, WireInputs};
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Finding {
     pub(crate) kind: FindingKind,
-    pub(crate) path: Box<[PathStep]>,
+    pub(crate) path: Box<[StoredValuePathStep]>,
     pub(crate) rejected: Rejected,
 }
 
@@ -40,12 +40,12 @@ pub(crate) enum FindingKind {
 /// One step of a path to a stored value: a declared field by name, or a
 /// collection's element by its position.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum PathStep {
+pub enum StoredValuePathStep {
     Field(Box<str>),
     Index(usize),
 }
 
-impl PathStep {
+impl StoredValuePathStep {
     /// The field the step names; none for a collection element.
     pub(crate) fn field(&self) -> Option<&str> {
         match self {
@@ -106,14 +106,14 @@ pub(crate) fn candidate(leaves: &[(&[Box<str>], &Value)]) -> String {
 }
 
 /// `field` followed by `below`, spelled `field.name[index]`.
-pub(crate) fn place(field: &str, below: &[PathStep]) -> String {
+pub(crate) fn place(field: &str, below: &[StoredValuePathStep]) -> String {
     below.iter().fold(field.to_owned(), |mut place, step| {
         match step {
-            PathStep::Field(name) => {
+            StoredValuePathStep::Field(name) => {
                 place.push('.');
                 place.push_str(name);
             }
-            PathStep::Index(index) => {
+            StoredValuePathStep::Index(index) => {
                 place.push('[');
                 place.push_str(&index.to_string());
                 place.push(']');
@@ -136,7 +136,7 @@ pub(crate) enum Rejected {
 /// path below that field.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Refusal {
-    pub(crate) path: Box<[PathStep]>,
+    pub(crate) path: Box<[StoredValuePathStep]>,
     pub(crate) kind: RefusalKind,
 }
 
@@ -312,7 +312,7 @@ impl DocumentShape {
     ///
     /// Every finding of a stored value that contradicts the shape, each at
     /// its path from the document's root, in the shape's field order.
-    pub(crate) fn decode(&self, text: &str) -> Option<Result<Document, Vec<Finding>>> {
+    pub(crate) fn decode(&self, text: &str) -> Option<Result<DocumentValue, Vec<Finding>>> {
         decode::shared(self, text)
     }
 
@@ -337,7 +337,7 @@ impl DocumentShape {
         encode::object(self, fields, undeclared)
     }
 
-    fn canonical(&self, document: Document) -> Document {
+    fn canonical(&self, document: DocumentValue) -> DocumentValue {
         let (fields, undeclared) = document.into_parts();
         let fields: Vec<FieldValue> = self
             .fields()
@@ -345,14 +345,14 @@ impl DocumentShape {
             .zip(fields.into_vec())
             .map(|(field, value)| field.canonical(value))
             .collect();
-        Document::new(fields).with_undeclared(undeclared)
+        DocumentValue::new(fields).with_undeclared(undeclared)
     }
 }
 
 /// One judgment's path and the first refusal it met.
 #[derive(Default)]
 struct Judge {
-    path: Vec<PathStep>,
+    path: Vec<StoredValuePathStep>,
     refused: Option<RefusalKind>,
 }
 
@@ -371,7 +371,11 @@ impl Judge {
 
     /// `step`'s value as `judge` judges it, the path at `step` kept where
     /// it refuses.
-    fn at<T>(&mut self, step: PathStep, judge: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+    fn at<T>(
+        &mut self,
+        step: StoredValuePathStep,
+        judge: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
         self.path.push(step);
         let judged = judge(self)?;
         self.path.pop();
@@ -416,7 +420,7 @@ impl Judge {
                 .into_iter()
                 .enumerate()
                 .map(|(index, value)| {
-                    self.at(PathStep::Index(index), |judge| {
+                    self.at(StoredValuePathStep::Index(index), |judge| {
                         judge.element(*neutral_type, ScalarInput::Value(value))
                     })
                 })
@@ -436,17 +440,21 @@ impl Judge {
                 .into_iter()
                 .enumerate()
                 .map(|(index, object)| {
-                    self.at(PathStep::Index(index), |judge| {
+                    self.at(StoredValuePathStep::Index(index), |judge| {
                         judge.admitted_document(document, object)
                     })
                 })
-                .collect::<Option<Box<[Document]>>>()
+                .collect::<Option<Box<[DocumentValue]>>>()
                 .map(FieldValue::Documents),
             _ => self.refuse(RefusalKind::ValueTypeMismatch),
         }
     }
 
-    fn admitted_document(&mut self, shape: &DocumentShape, object: Document) -> Option<Document> {
+    fn admitted_document(
+        &mut self,
+        shape: &DocumentShape,
+        object: DocumentValue,
+    ) -> Option<DocumentValue> {
         let fields = object.into_fields();
         if fields.len() != shape.fields().len() {
             return self.refuse(RefusalKind::ValueTypeMismatch);
@@ -456,12 +464,12 @@ impl Judge {
             .iter()
             .zip(fields.into_vec())
             .map(|(field, value)| {
-                self.at(PathStep::Field(field.name().into()), |judge| {
+                self.at(StoredValuePathStep::Field(field.name().into()), |judge| {
                     judge.admitted(field, value)
                 })
             })
             .collect::<Option<Vec<FieldValue>>>()
-            .map(Document::new)
+            .map(DocumentValue::new)
     }
 
     fn authored(&mut self, shape: &FieldShape, input: PositionedInput) -> Option<FieldValue> {
@@ -476,7 +484,7 @@ impl Judge {
                 .into_iter()
                 .enumerate()
                 .map(|(index, input)| {
-                    self.at(PathStep::Index(index), |judge| match input {
+                    self.at(StoredValuePathStep::Index(index), |judge| match input {
                         PositionedInput::Scalar(input) => judge.element(*neutral_type, input),
                         PositionedInput::List(_) | PositionedInput::ValueObject(_) => judge.refuse(
                             RefusalKind::Inadmissible(*neutral_type, LiteralRefusal::TypeMismatch),
@@ -504,7 +512,7 @@ impl Judge {
                 .into_iter()
                 .enumerate()
                 .map(|(index, input)| {
-                    self.at(PathStep::Index(index), |judge| match input {
+                    self.at(StoredValuePathStep::Index(index), |judge| match input {
                         PositionedInput::ValueObject(fields) => {
                             judge.authored_document(document, fields)
                         }
@@ -513,7 +521,7 @@ impl Judge {
                         }
                     })
                 })
-                .collect::<Option<Box<[Document]>>>()
+                .collect::<Option<Box<[DocumentValue]>>>()
                 .map(FieldValue::Documents),
             (FieldForm::Document(_) | FieldForm::Documents(_), _) => {
                 self.refuse(RefusalKind::ValueTypeMismatch)
@@ -533,7 +541,7 @@ impl Judge {
                 .enumerate()
                 .map(|(index, input)| match input {
                     WireFieldInput::ValueObject(fields) => self
-                        .at(PathStep::Index(index), |judge| {
+                        .at(StoredValuePathStep::Index(index), |judge| {
                             judge.positioned_document(document, fields)
                         }),
                     input => Some(PositionedInput::unpositioned(input)),
@@ -559,9 +567,11 @@ impl Judge {
                 return self.refuse(RefusalKind::NameUndeclared(name.into()));
             };
             let field = &declared[index];
-            positioned[index] = Some(self.at(PathStep::Field(field.name().into()), |judge| {
-                judge.positioned(field, input)
-            })?);
+            positioned[index] = Some(
+                self.at(StoredValuePathStep::Field(field.name().into()), |judge| {
+                    judge.positioned(field, input)
+                })?,
+            );
         }
         Some(PositionedInput::ValueObject(positioned.into()))
     }
@@ -572,19 +582,22 @@ impl Judge {
         &mut self,
         shape: &DocumentShape,
         fields: Box<[Option<PositionedInput>]>,
-    ) -> Option<Document> {
+    ) -> Option<DocumentValue> {
         shape
             .fields()
             .iter()
             .zip(fields)
             .map(|(field, input)| {
-                self.at(PathStep::Field(field.name().into()), |judge| match input {
-                    Some(input) => judge.authored(field, input),
-                    None => judge.omitted(field),
-                })
+                self.at(
+                    StoredValuePathStep::Field(field.name().into()),
+                    |judge| match input {
+                        Some(input) => judge.authored(field, input),
+                        None => judge.omitted(field),
+                    },
+                )
             })
             .collect::<Option<Vec<FieldValue>>>()
-            .map(Document::new)
+            .map(DocumentValue::new)
     }
 
     /// What a field its author omits holds.

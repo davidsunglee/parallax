@@ -4,7 +4,7 @@
 
 use crate::model::{
     Accepted, AttributeMetadata, CandidateDomainModel, EntityMetadata, FieldPosition, Issue,
-    ModelLocation, TemporalDimension, issue_codes,
+    ModelElement, TemporalDimension, issue_codes,
 };
 
 issue_codes! {
@@ -22,7 +22,7 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<Issue<Concurrenc
             let transaction_time = entity
                 .declared_as_of_axes()
                 .find(|axis| axis.dimension() == TemporalDimension::TransactionTime)
-                .map(|axis| ModelLocation::AsOfAxis(entity.identity().clone(), axis.dimension()));
+                .map(|axis| ModelElement::AsOfAxis(entity.identity().clone(), axis.dimension()));
             transaction_time
                 .into_iter()
                 .flat_map(|axis| {
@@ -32,7 +32,7 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<Issue<Concurrenc
                         .map(move |version| {
                             Issue::new(
                                 ConcurrencyCode::TemporalExplicitVersion,
-                                version.location(),
+                                version.element(),
                                 vec![axis.clone()],
                                 "a Transaction-Time entity is versioned by its milestone start"
                                     .to_owned(),

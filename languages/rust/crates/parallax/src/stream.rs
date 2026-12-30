@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use parallax_core::{
-    Edition, Error, InvalidRoot, ModelSelection, ReadPlan, Runtime, StreamAfterPage, StreamRead,
+    Error, InvalidRoot, ModelEdition, ModelSelection, ReadPlan, Runtime, StreamAfterPage,
+    StreamRead,
 };
 
 use crate::checked::{CheckedIter, CheckedSnapshot};
@@ -97,7 +98,7 @@ struct PagedRoots<'r, R: Representation> {
     page_size: usize,
     /// The edition of the selection the stream adopted on its first poll,
     /// which outlives the operation that adopted it.
-    edition: Option<Edition>,
+    edition: Option<ModelEdition>,
     state: State<'r, R>,
 }
 
@@ -183,7 +184,7 @@ impl<'r, R: Representation> SnapshotStream<'r, R> {
     /// page was read, which every page is read under; none before then. It
     /// stays once the stream has ended.
     #[must_use]
-    pub fn edition(&self) -> Option<&Edition> {
+    pub fn edition(&self) -> Option<&ModelEdition> {
         self.0.edition.as_ref()
     }
 
@@ -225,7 +226,7 @@ impl<R: Representation> CheckedSnapshotStream<'_, R> {
     /// The edition of the model selection the stream adopted, as
     /// [`SnapshotStream::edition`] reports it.
     #[must_use]
-    pub fn edition(&self) -> Option<&Edition> {
+    pub fn edition(&self) -> Option<&ModelEdition> {
         self.0.edition.as_ref()
     }
 

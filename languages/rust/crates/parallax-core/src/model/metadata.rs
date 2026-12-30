@@ -12,8 +12,8 @@ use super::domain_model::{
 };
 use super::family::{Inheritance, InheritanceStrategy, MisplacedFamilyFact};
 use super::identity::{EntityIdentity, Name, column_override};
-use super::issue::ModelLocation;
-use super::relationship::{Cardinality, NullPlacement, SortDirection};
+use super::issue::ModelElement;
+use super::relationship::{NullPlacement, RelationshipCardinality, SortDirection};
 use super::temporal::{TemporalDimension, Temporality};
 use super::value_object::ValueObjectAttributeDeclaration;
 use crate::value::NeutralType;
@@ -113,7 +113,7 @@ pub struct RelationshipMetadata<'m, S: Stage = Accepted> {
 #[derive(Debug, Clone, Copy)]
 pub enum RelationshipKind<'m, S: Stage = Accepted> {
     Defining {
-        cardinality: Cardinality,
+        cardinality: RelationshipCardinality,
         join: JoinMetadata<'m, S>,
         /// Whether the relationship's entity owns the entities it reaches.
         dependent: bool,
@@ -585,8 +585,8 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         })
     }
 
-    pub(crate) fn location(&self) -> ModelLocation {
-        ModelLocation::Entity(self.identity().clone())
+    pub(crate) fn element(&self) -> ModelElement {
+        ModelElement::Entity(self.identity().clone())
     }
 
     /// The attribute at `field` among [`attributes`](Self::attributes),
@@ -738,8 +738,8 @@ impl<'m, S: Stage> RelationshipMetadata<'m, S> {
             .map(move |order| RelationshipOrderMetadata { model, order })
     }
 
-    pub(crate) fn location(&self) -> ModelLocation {
-        ModelLocation::Relationship(self.entity().identity().clone(), self.data().name.clone())
+    pub(crate) fn element(&self) -> ModelElement {
+        ModelElement::Relationship(self.entity().identity().clone(), self.data().name.clone())
     }
 
     pub(crate) fn id(&self) -> RelationshipId {
@@ -772,18 +772,18 @@ impl<'m, S: Stage> JoinMetadata<'m, S> {
         }
     }
 
-    /// Where the source is addressed: at the declaring entity, whichever
-    /// ancestor declares the attribute.
-    pub(crate) fn source_location(&self) -> ModelLocation {
-        ModelLocation::Attribute(
+    /// The source as an attribute of the declaring entity, whichever ancestor
+    /// declares it.
+    pub(crate) fn source_element(&self) -> ModelElement {
+        ModelElement::Attribute(
             self.model.entity(self.entity).identity.clone(),
             self.source_name().to_owned().into(),
         )
     }
 
-    /// Where the target is addressed: at the entity the join names.
-    pub(crate) fn target_location(&self) -> ModelLocation {
-        ModelLocation::Attribute(
+    /// The target as an attribute of the entity the join names.
+    pub(crate) fn target_element(&self) -> ModelElement {
+        ModelElement::Attribute(
             self.target_entity().identity().clone(),
             self.target().name().to_owned().into(),
         )
@@ -1014,8 +1014,8 @@ impl<'m> AttributeMetadata<'m> {
             || self.id.position >= self.model.entity(self.id.entity).authored_attributes
     }
 
-    pub(crate) fn location(&self) -> ModelLocation {
-        ModelLocation::Attribute(self.entity().clone(), self.declaration().name.clone())
+    pub(crate) fn element(&self) -> ModelElement {
+        ModelElement::Attribute(self.entity().clone(), self.declaration().name.clone())
     }
 
     pub(crate) fn id(&self) -> AttributeId {
@@ -1132,8 +1132,8 @@ impl<'m> Occurrence<'m> {
             .map(|&position| self.nested_at(&shape.nested[position]))
     }
 
-    fn location(&self) -> ModelLocation {
-        ModelLocation::ValueObject(
+    fn element(&self) -> ModelElement {
+        ModelElement::ValueObject(
             self.model.entity(self.entity).identity.clone(),
             self.path.iter().map(|&name| name.clone()).collect(),
         )
@@ -1211,8 +1211,8 @@ impl<'m> ValueObjectMetadata<'m> {
         self.occurrence().value_object(name)
     }
 
-    pub(crate) fn location(&self) -> ModelLocation {
-        self.occurrence().location()
+    pub(crate) fn element(&self) -> ModelElement {
+        self.occurrence().element()
     }
 
     pub(crate) fn id(&self) -> ValueObjectId {
@@ -1281,8 +1281,8 @@ impl<'m> NestedValueObjectMetadata<'m> {
         self.occurrence().value_object(name)
     }
 
-    pub(crate) fn location(&self) -> ModelLocation {
-        self.occurrence().location()
+    pub(crate) fn element(&self) -> ModelElement {
+        self.occurrence().element()
     }
 
     pub(crate) fn shape(&self) -> ShapeId {

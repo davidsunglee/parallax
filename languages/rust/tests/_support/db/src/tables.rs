@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use parallax_core::{
-    AttributeMetadata, Binding, Column, ColumnPosition, ColumnTier, ColumnType, DomainModel,
-    EntityMetadata, IndexMetadata, KeySequence, NeutralType, ResolvedBinding, ResolvedTable, Table,
-    derived_name, resolve,
+    AttributeMetadata, Column, ColumnPosition, ColumnTier, ColumnType, DatabaseBinding,
+    DomainModel, EntityMetadata, IndexMetadata, KeySequence, NeutralType, ResolvedBinding,
+    ResolvedTable, Table, derived_name, resolve,
 };
 
 use crate::failed;
@@ -22,7 +22,7 @@ const INDEX_NAMESPACE: &str = "pxi";
 const FINGERPRINT_VERSION: &str = "pxi-1";
 const EMPTY_PREFIX: &str = "index";
 
-fn resolved(model: &DomainModel, binding: &Binding) -> ResolvedBinding {
+fn resolved(model: &DomainModel, binding: &DatabaseBinding) -> ResolvedBinding {
     let resolved = resolve(binding, model)
         .unwrap_or_else(|refusal| failed("the test binding does not place the model", refusal));
     if resolved.dialect() != &parallax_postgres::DIALECT {
@@ -298,7 +298,10 @@ fn create_indices<'m>(
 /// # Panics
 ///
 /// If `binding` does not place `model` in Postgres.
-pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>) -> Vec<String> {
+pub fn provisioning_statements(
+    model: &DomainModel,
+    binding: impl Into<DatabaseBinding>,
+) -> Vec<String> {
     let resolved = resolved(model, &binding.into());
     let mut tables: Vec<(&str, &[String], Vec<String>)> = model
         .entities()
@@ -368,7 +371,7 @@ fn create_sequences(model: &DomainModel, resolved: &ResolvedBinding) -> Vec<Stri
 
 /// The statements that create every schema `binding` places `model`'s tables
 /// or key sequences in, unless it exists.
-pub(crate) fn schema_statements(model: &DomainModel, binding: &Binding) -> Vec<String> {
+pub(crate) fn schema_statements(model: &DomainModel, binding: &DatabaseBinding) -> Vec<String> {
     let resolved = resolved(model, binding);
     let tables = model
         .entities()

@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use parallax_core::{
-    AttributeDeclaration, ConversionError, Date, Document, EntityDeclaration, FieldValue,
+    AttributeDeclaration, ConversionError, Date, DocumentValue, EntityDeclaration, FieldValue,
     KeySequence, Multiplicity, NestedValueObjectOccurrence, NeutralType, Numeric,
     PrimaryKeyGeneration, Time, Timestamp, Uuid, Value, ValueObjectAttributeDeclaration,
     ValueObjectDeclaration, ValueObjectOccurrence, ValueObjectSource,
@@ -471,11 +471,11 @@ const fn occurrence<T: ValueObject>(nullable: bool, multiplicity: Multiplicity) 
 
 /// The value object `document` holds: `Err(None)` where its fields are
 /// not the ones `T` declares.
-fn decode_document<T: ValueObject>(document: Document) -> Result<T, Option<ConversionError>> {
+fn decode_document<T: ValueObject>(document: DocumentValue) -> Result<T, Option<ConversionError>> {
     T::decode(&mut DocumentReader::new(document, T::ATTRIBUTES))
 }
 
-fn encode_document<T: ValueObject>(object: &T) -> Result<Document, ConversionError> {
+fn encode_document<T: ValueObject>(object: &T) -> Result<DocumentValue, ConversionError> {
     let mut writer = DocumentWriter::default();
     object.encode(&mut writer);
     writer.document()

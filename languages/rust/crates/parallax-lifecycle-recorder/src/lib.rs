@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use parallax_core::{
     AcquisitionOutcome, ActivityFailure, AttemptFailure, BoxError, Category, CleanupCode,
-    CleanupIssue, DatabaseCallFinished, DatabaseCallOutcome, DatabaseFailureDiagnostic, Edition,
+    CleanupIssue, DatabaseCallFinished, DatabaseCallOutcome, DatabaseFailureDiagnostic,
     EntityIdentity, ExecutionEvent, ExecutionId, FailureDiagnostic, FlushOutcome, HandlerError,
-    LifecycleHandler, LifecycleProvider, ReadOutcome, ReadPurpose, ReleaseDisposition,
-    ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution, RouteSelection, Statement,
-    StreamBatchOutcome, StreamOutcome, TransactionAttemptOutcome, TransactionInvocationOutcome,
-    TransactionInvocationStarted,
+    LifecycleHandler, LifecycleProvider, ModelEdition, ReadOutcome, ReadPurpose,
+    ReleaseDisposition, ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution, RouteSelection,
+    Statement, StreamBatchOutcome, StreamOutcome, TransactionAttemptOutcome,
+    TransactionInvocationOutcome, TransactionInvocationStarted,
 };
 
 /// A provider that accepts every root and records each event, handler failure
@@ -457,7 +457,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
 }
 
 /// What a read or a stream asks for, and the edition of one that is a root.
-fn asked(target: &EntityIdentity, purpose: ReadPurpose, edition: Option<&Edition>) -> Fields {
+fn asked(target: &EntityIdentity, purpose: ReadPurpose, edition: Option<&ModelEdition>) -> Fields {
     let fields = [
         (EventField::Target, text(target.to_string())),
         (EventField::Purpose, text(purpose.name())),

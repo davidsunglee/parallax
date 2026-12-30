@@ -1,6 +1,6 @@
 use parallax::prelude::*;
 use parallax::{
-    BuildError, EntityIdentity, ModelIssues, ModelLocation, NeutralType, PersistenceMode,
+    BuildError, EntityIdentity, ModelElement, ModelIssues, NeutralType, PersistenceMode,
     RegistrationIssue,
 };
 
@@ -33,7 +33,7 @@ fn formation_issues(model: Result<TypedModel, BuildError>) -> ModelIssues {
 fn issues(issues: &ModelIssues) -> Vec<(String, &'static str)> {
     issues
         .iter()
-        .map(|issue| (issue.location().to_string(), issue.code()))
+        .map(|issue| (issue.element().to_string(), issue.code()))
         .collect()
 }
 
@@ -476,13 +476,13 @@ fn an_index_is_found_by_name_whether_derived_or_authored() {
 #[test]
 fn an_entity_sorts_before_its_attributes_and_its_attributes_before_its_indices() {
     let entity = || EntityIdentity::new(None, "Order");
-    let locations = [
-        ModelLocation::Entity(entity()),
-        ModelLocation::Attribute(entity(), "z".into()),
-        ModelLocation::Index(entity(), "a".into()),
-        ModelLocation::Entity(EntityIdentity::new(None, "Product")),
+    let elements = [
+        ModelElement::Entity(entity()),
+        ModelElement::Attribute(entity(), "z".into()),
+        ModelElement::Index(entity(), "a".into()),
+        ModelElement::Entity(EntityIdentity::new(None, "Product")),
     ];
-    assert!(locations.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(elements.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
 #[test]

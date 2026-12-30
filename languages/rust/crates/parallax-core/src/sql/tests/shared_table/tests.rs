@@ -1,13 +1,13 @@
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
-use crate::database_binding::{Binding, Location, resolve};
+use crate::database_binding::{DatabaseBinding, Location, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
 use crate::inheritance::SubtypeSelection;
 use crate::model::{
-    AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, Inheritance, InheritanceStrategy, Multiplicity, PrimaryKeyGeneration,
+    AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, EntityReference,
+    Inheritance, InheritanceStrategy, Multiplicity, PrimaryKeyGeneration, RelationshipCardinality,
     RelationshipDeclaration, ValueObjectAttributeDeclaration, ValueObjectDeclaration,
     ValueObjectOccurrence, ValueObjectSource,
 };
@@ -67,7 +67,7 @@ fn an_abstract_read_projects_its_concretes_columns_and_the_tag_and_guards_below_
 #[test]
 fn an_authored_narrowing_to_the_whole_family_guards_a_shared_table_and_caches_apart() {
     let model = billing();
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),
@@ -178,7 +178,7 @@ fn kennel_declarations() -> Vec<EntityDeclaration> {
     let to_one = |name, source, target, field| {
         RelationshipDeclaration::defining(
             name,
-            Cardinality::ManyToOne,
+            RelationshipCardinality::ManyToOne,
             source,
             EntityReference::Exact(target),
             field,
@@ -195,7 +195,7 @@ fn kennel_declarations() -> Vec<EntityDeclaration> {
             .relationships([
                 RelationshipDeclaration::defining(
                     "animals",
-                    Cardinality::OneToMany,
+                    RelationshipCardinality::OneToMany,
                     "id",
                     EntityReference::Exact(ANIMAL),
                     "ownerId",
@@ -203,7 +203,7 @@ fn kennel_declarations() -> Vec<EntityDeclaration> {
                 ),
                 RelationshipDeclaration::defining(
                     "birds",
-                    Cardinality::OneToMany,
+                    RelationshipCardinality::OneToMany,
                     "id",
                     EntityReference::Exact(BIRD),
                     "ownerId",
@@ -213,7 +213,7 @@ fn kennel_declarations() -> Vec<EntityDeclaration> {
                 to_one("favoriteBird", "favoriteId", BIRD, "id"),
                 RelationshipDeclaration::defining(
                     "firstAnimal",
-                    Cardinality::OneToOne,
+                    RelationshipCardinality::OneToOne,
                     "id",
                     EntityReference::Exact(ANIMAL),
                     "ownerId",
@@ -242,7 +242,7 @@ fn kennel_declarations() -> Vec<EntityDeclaration> {
         ])
         .relationships([RelationshipDeclaration::defining(
             "trainer",
-            Cardinality::ManyToOne,
+            RelationshipCardinality::ManyToOne,
             "trainerId",
             EntityReference::Exact(TRAINER),
             "id",
@@ -274,7 +274,7 @@ fn bird() -> EntityDeclaration {
         .relationships([
             RelationshipDeclaration::defining(
                 "young",
-                Cardinality::OneToMany,
+                RelationshipCardinality::OneToMany,
                 "id",
                 EntityReference::Exact(ANIMAL),
                 "ownerId",
@@ -282,7 +282,7 @@ fn bird() -> EntityDeclaration {
             ),
             RelationshipDeclaration::defining(
                 "keeper",
-                Cardinality::ManyToOne,
+                RelationshipCardinality::ManyToOne,
                 "ownerId",
                 EntityReference::Exact(TRAINER),
                 "id",

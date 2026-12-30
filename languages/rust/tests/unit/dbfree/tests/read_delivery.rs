@@ -7,12 +7,12 @@ mod scripted_port;
 use std::sync::Arc;
 
 use parallax_core::{
-    AttributeDeclaration, Bind, Binding, Cardinality, Dialect, DomainModel, EntityDeclaration,
+    AttributeDeclaration, Bind, DatabaseBinding, Dialect, DomainModel, EntityDeclaration,
     EntityIdentity, EntityReference, Error, ErrorKind, FetchedGraph, IncludePath, Location,
     ModelSelection, NeutralType, ObjectLocation, ObjectQuery, Path, Predicate,
-    PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipDeclaration, RootOutcomes,
-    Route, Runtime, ServingModel, StandaloneRead, Statement, StoredDataIssue, TreePositionEntries,
-    Value, form_model,
+    PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipCardinality,
+    RelationshipDeclaration, RootOutcomes, Route, Runtime, ServingModel, StandaloneRead, Statement,
+    StoredDataIssue, TreePositionEntries, Value, form_model,
 };
 use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run};
 
@@ -28,7 +28,7 @@ fn key() -> AttributeDeclaration {
 fn held(name: &'static str, target: EntityIdentity, by: &'static str) -> RelationshipDeclaration {
     RelationshipDeclaration::defining(
         name,
-        Cardinality::OneToMany,
+        RelationshipCardinality::OneToMany,
         "id",
         EntityReference::Exact(target),
         by,
@@ -119,7 +119,7 @@ fn fetched(
     plan: &ReadPlan,
     port: &ScriptedPort,
 ) -> Result<FetchedGraph, Error> {
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),

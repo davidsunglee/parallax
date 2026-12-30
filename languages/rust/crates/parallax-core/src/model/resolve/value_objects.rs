@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::{ResolutionIssue, collisions};
 use crate::model::domain_model::{EntityData, NestedData, OccurrenceData, ShapeData, ShapeId};
 use crate::model::identity::Name;
-use crate::model::issue::ModelLocation;
+use crate::model::issue::ModelElement;
 use crate::model::value_object::{
     ValueObjectDeclaration, ValueObjectOccurrence, ValueObjectSource,
 };
@@ -142,7 +142,7 @@ pub(super) fn collisions_in(entity: &EntityData, shapes: &[ShapeData]) -> Vec<Re
             .map(|attribute| {
                 (
                     &attribute.name,
-                    ModelLocation::ValueObjectAttribute(
+                    ModelElement::ValueObjectAttribute(
                         identity.clone(),
                         path.clone(),
                         attribute.name.clone(),
@@ -152,7 +152,7 @@ pub(super) fn collisions_in(entity: &EntityData, shapes: &[ShapeData]) -> Vec<Re
             .chain(data.nested.iter().map(|nested| {
                 (
                     &nested.name,
-                    ModelLocation::ValueObject(identity.clone(), nested_path(&nested.name)),
+                    ModelElement::ValueObject(identity.clone(), nested_path(&nested.name)),
                 )
             }));
         issues.extend(collisions(fields));

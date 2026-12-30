@@ -21,7 +21,7 @@ mod write;
 
 pub use checked::{CheckedIter, CheckedSnapshot, CheckedSnapshotPage};
 pub use database::{
-    Connect, Database, ReadOnlyTxnContext, ReadOnlyTxnOptions, RootModel, ScopedDatabase,
+    Connect, Database, DatabaseModel, ReadOnlyTxnContext, ReadOnlyTxnOptions, ScopedDatabase,
     TxnContext,
 };
 pub use edited::{EditSource, Edited};
@@ -47,25 +47,25 @@ pub use parallax_core::{
     TransactionInvocationOutcome, TransactionInvocationStarted,
 };
 pub use parallax_core::{
-    AdaptiveBackoff, AllocatorSettingsChanged, AsOfAxisMetadata, AttributeMetadata, Binding,
-    BindingDocument, BindingIssue, BindingPhase, BindingRefusal, BreakingChange, Cardinality,
-    Clock, Column, ColumnPosition, ColumnTier, ColumnType, Concurrency, ConversionError,
-    DatabaseError, Date, DomainModel, Edition, EntityIdentity, EntityMapping, EntityMetadata,
-    EntityRow, Error, ErrorKind, FieldPlacement, FieldPosition, IndexMetadata, InheritanceMetadata,
-    InheritanceStrategy, InvalidRoot, IsolationLevel, JoinMetadata, KeySequence, ModelIssue,
-    ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
+    AdaptiveBackoff, AllocatorSettingsChanged, AsOfAxisMetadata, AttributeMetadata,
+    BindingDocument, BindingIssue, BindingPhase, BindingRefusal, BreakingChange, Clock, Column,
+    ColumnPosition, ColumnTier, ColumnType, Concurrency, ConversionError, DatabaseBinding,
+    DatabaseError, Date, DomainModel, EntityIdentity, EntityMapping, EntityMetadata, EntityRow,
+    Error, ErrorKind, FieldPlacement, FieldPosition, IndexMetadata, InheritanceMetadata,
+    InheritanceStrategy, InvalidRoot, IsolationLevel, JoinMetadata, KeySequence, ModelEdition,
+    ModelElement, ModelIssue, ModelIssues, Multiplicity, NestedValueObjectMetadata, NeutralType,
     NullPlacement, Numeric, NumericParameters, ObjectKey, PersistenceMode, PrimaryKeyGeneration,
-    PublicationConflict, ReadPolicy, RelationshipKind, RelationshipMetadata,
-    RelationshipOrderMetadata, ResolvedSequence, ResolvedTable, RetryPolicy, SequenceRelocated,
-    SortDirection, StorageLayout, StoredDataIssue, Table, TableRelocated, TemporalBound,
-    TemporalConflict, TemporalCoordinate, TemporalDimension, TemporalInterval, TemporalIntervals,
-    TemporalPin, Temporality, Time, Timestamp, TransactionError, TxnOptions, Uuid, Value,
-    ValueObjectAttributeMetadata, ValueObjectMetadata, Version, WriteEffect,
+    PublicationConflict, ReadPolicy, RelationshipCardinality, RelationshipKind,
+    RelationshipMetadata, RelationshipOrderMetadata, ResolvedSequence, ResolvedTable, RetryPolicy,
+    SequenceRelocated, SortDirection, StorageLayout, StoredDataIssue, Table, TableRelocated,
+    TemporalBound, TemporalConflict, TemporalCoordinate, TemporalDimension, TemporalInterval,
+    TemporalIntervals, TemporalPin, Temporality, Time, Timestamp, TransactionError, TxnOptions,
+    Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version, WriteEffect,
 };
 pub use parallax_core::{CredentialSource, DriverManaged, Password};
 pub use parallax_core::{
-    Document, DocumentShape, FieldForm, FieldShape, FieldValue, Literal, LiteralNumber,
-    LiteralRefusal, PathStep, RejectedValue, ScalarInput, WireFieldInput, WireInputs,
+    DocumentShape, DocumentValue, FieldForm, FieldShape, FieldValue, Literal, LiteralNumber,
+    LiteralRefusal, RejectedValue, ScalarInput, StoredValuePathStep, WireFieldInput, WireInputs,
     WireValueObjectInput,
 };
 pub use parallax_macros::{Entity, ValueObject};

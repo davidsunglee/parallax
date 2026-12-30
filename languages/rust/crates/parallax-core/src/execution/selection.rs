@@ -5,10 +5,10 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use super::serving_model::Publication;
-use crate::database_binding::{Binding, ResolvedBinding, resolve};
+use crate::database_binding::{DatabaseBinding, ResolvedBinding, resolve};
 use crate::error::{Error, ErrorKind};
 use crate::model::DomainModel;
-use crate::provenance::Edition;
+use crate::provenance::ModelEdition;
 use crate::sql::StatementCache;
 use crate::unit_work::WriteOrderRules;
 
@@ -22,7 +22,7 @@ struct Selected<X> {
     model: DomainModel,
     binding: ResolvedBinding,
     write_order: Arc<WriteOrderRules>,
-    edition: Edition,
+    edition: ModelEdition,
     extension: X,
 }
 
@@ -37,7 +37,7 @@ impl<X> ModelSelection<X> {
     /// edition, and the refusal of a binding that does not place `model`.
     pub fn prepare(
         model: DomainModel,
-        binding: &Binding,
+        binding: &DatabaseBinding,
         edition: &str,
         extension: X,
     ) -> Result<Self, Error> {
@@ -48,7 +48,7 @@ impl<X> ModelSelection<X> {
                 "a model edition names its selection with at least one character",
             ));
         }
-        Self::prepared(model, binding, Edition::named(edition), extension)
+        Self::prepared(model, binding, ModelEdition::named(edition), extension)
     }
 
     /// The selection [`Self::prepare`] prepares, under a new edition
@@ -59,16 +59,16 @@ impl<X> ModelSelection<X> {
     /// The refusal of a binding that does not place `model`.
     pub fn prepare_static(
         model: DomainModel,
-        binding: &Binding,
+        binding: &DatabaseBinding,
         extension: X,
     ) -> Result<Self, Error> {
-        Self::prepared(model, binding, Edition::next_static(), extension)
+        Self::prepared(model, binding, ModelEdition::next_static(), extension)
     }
 
     fn prepared(
         model: DomainModel,
-        binding: &Binding,
-        edition: Edition,
+        binding: &DatabaseBinding,
+        edition: ModelEdition,
         extension: X,
     ) -> Result<Self, Error> {
         let binding = resolve(binding, &model)?;
@@ -87,7 +87,7 @@ impl<X> ModelSelection<X> {
     }
 
     #[must_use]
-    pub fn edition(&self) -> &Edition {
+    pub fn edition(&self) -> &ModelEdition {
         &self.0.edition
     }
 
@@ -161,7 +161,7 @@ impl<X> AdoptedSelection<X> {
     }
 
     #[must_use]
-    pub fn edition(&self) -> &Edition {
+    pub fn edition(&self) -> &ModelEdition {
         self.selection().edition()
     }
 

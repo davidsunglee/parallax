@@ -26,7 +26,7 @@ pub use family::{EntityReference, Inheritance, InheritanceStrategy, MisplacedFam
 pub use identity::EntityIdentity;
 pub(crate) use identity::Name;
 pub(crate) use issue::{Issue, IssueCode, issue_codes};
-pub use issue::{ModelIssue, ModelLocation};
+pub use issue::{ModelElement, ModelIssue};
 pub(crate) use metadata::{Accepted, Candidate, Spelled};
 pub use metadata::{
     AsOfAxisMetadata, AttributeMetadata, EntityMetadata, FieldMetadata, FieldPosition,
@@ -35,7 +35,8 @@ pub use metadata::{
     ValueObjectMetadata,
 };
 pub use relationship::{
-    Cardinality, NullPlacement, OrderDeclaration, RelationshipDeclaration, SortDirection,
+    NullPlacement, OrderDeclaration, RelationshipCardinality, RelationshipDeclaration,
+    SortDirection,
 };
 #[cfg(test)]
 pub(crate) use resolve::ResolutionCode;

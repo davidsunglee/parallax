@@ -7,8 +7,8 @@ mod scripted_port;
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, Assignments, AuthoredPayload, Bind, Binding, Concurrency, DatabaseError, Dialect,
-    EntityRow, Error, ErrorKind, Location, ModelSelection, NeutralType, ObjectQuery,
+    AccessMode, Assignments, AuthoredPayload, Bind, Concurrency, DatabaseBinding, DatabaseError,
+    Dialect, EntityRow, Error, ErrorKind, Location, ModelSelection, NeutralType, ObjectQuery,
     OrderedWriteResult, Origin, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route,
     Runtime, ServingModel, Source, StatedKey, StatedRevision, Statement, StatementOutcome,
     TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
@@ -31,7 +31,7 @@ enum Write {
 
 /// What a transaction flushing `writes` at its commit on `port` returned.
 fn flushing(port: &ScriptedPort, writes: &[Write]) -> Result<(), Error> {
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),

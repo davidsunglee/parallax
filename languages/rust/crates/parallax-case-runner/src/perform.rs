@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use parallax::{
-    Cardinality, EntityMetadata, RelationshipKind, RelationshipMetadata, Value, WireQuery,
+    EntityMetadata, RelationshipCardinality, RelationshipKind, RelationshipMetadata, Value,
+    WireQuery,
 };
 use parallax_core::WIRE_TYPE_KEY;
 use parallax_fixture_db::Provisioner;
@@ -283,11 +284,13 @@ pub(crate) fn queried(document: &JsonValue) -> Result<&str, Unassembled> {
 /// Whether `relationship` reaches many entities from one.
 pub(crate) fn reaches_many(relationship: RelationshipMetadata<'_>) -> bool {
     match relationship.kind() {
-        RelationshipKind::Defining { cardinality, .. } => cardinality == Cardinality::OneToMany,
+        RelationshipKind::Defining { cardinality, .. } => {
+            cardinality == RelationshipCardinality::OneToMany
+        }
         RelationshipKind::Reverse { reverse_of } => matches!(
             reverse_of.kind(),
             RelationshipKind::Defining {
-                cardinality: Cardinality::ManyToOne,
+                cardinality: RelationshipCardinality::ManyToOne,
                 ..
             }
         ),

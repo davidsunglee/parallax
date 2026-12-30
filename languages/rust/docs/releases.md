@@ -16,6 +16,14 @@ Some public names said too little on their own, so they have new ones. The old n
 | `ValidTimeUnselected` | `NeedsValidTime` |
 | `Direct` | `TopLevelField` |
 | `Inner` | `NestedField` |
+| `Binding` | `DatabaseBinding` |
+| `Edition` | `ModelEdition` |
+| `RootModel` | `DatabaseModel` |
+| `ModelLocation` | `ModelElement` |
+| `Cardinality` | `RelationshipCardinality` |
+| `Document` | `DocumentValue` |
+| `PathStep` | `StoredValuePathStep` |
+| `ModelIssue::location` | `ModelIssue::element` |
 
 ## 0.1.0
 
