@@ -4,7 +4,7 @@ error[E0277]: this predicate reads a token from another scope
 22 |     let _ = Customer::filter(|c| c.orders().any(|_| c.name.eq("Ada")));
    |                                                            ^^ this token does not belong to the closure's scope
    |
-help: the trait `parallax::__private::Within<parallax::Bound<'_, Order>>` is not implemented for `Customer`
+help: the trait `parallax::__private::Within<BoundScope<'_, Order>>` is not implemented for `Customer`
   --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:6:1
    |
  6 | pub struct Customer {
@@ -26,7 +26,7 @@ error[E0277]: this predicate reads a token from another scope
 23 |     let _ = Order::filter(|o| o.customer().exists_where(|_| o.id.eq(1)));
    |                                                                  ^^ this token does not belong to the closure's scope
    |
-help: the trait `parallax::__private::Within<parallax::Bound<'_, Customer>>` is not implemented for `Order`
+help: the trait `parallax::__private::Within<BoundScope<'_, Customer>>` is not implemented for `Order`
   --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:15:1
    |
 15 | pub struct Order {

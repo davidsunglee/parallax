@@ -1,5 +1,22 @@
 # Release notes
 
+## Unreleased
+
+Some public names said too little on their own, so they have new ones. The old names are gone: replace each use with the name beside it. Only the Rust names change. Your queries, writes and stored data behave as before.
+
+| 0.1.0 | Now |
+|---|---|
+| `Page` | `PageRequest` |
+| `PageChecked` | `PageCheckedRequest` |
+| `Bound` | `BoundScope` |
+| `Scope` | `RelationshipScope` |
+| `Empty` | `NoEntities` |
+| `Composed` | `HasEntities` |
+| `Ready` | `ValidFromStated` |
+| `ValidTimeUnselected` | `NeedsValidTime` |
+| `Direct` | `TopLevelField` |
+| `Inner` | `NestedField` |
+
 ## 0.1.0
 
 The first release of Parallax for Rust.

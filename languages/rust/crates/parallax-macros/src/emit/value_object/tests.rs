@@ -126,13 +126,13 @@ fn a_value_object_expands_to_its_field_tokens_last() {
         #[doc = "The field tokens of [`Address`], building predicates of the scope `S`."]
         pub struct AddressFields<S> {
             #[doc = "The token of the `street` field, of type `String`."]
-            pub street: ::parallax::Field<S, <Address as __AddressTypes<0>>::Type, ::parallax::Inner>,
+            pub street: ::parallax::Field<S, <Address as __AddressTypes<0>>::Type, ::parallax::NestedField>,
             #[doc = "The token of the `zip` field, of type `Option<String>`."]
-            pub zip: ::parallax::Field<S, <Address as __AddressTypes<1>>::Type, ::parallax::Inner>,
+            pub zip: ::parallax::Field<S, <Address as __AddressTypes<1>>::Type, ::parallax::NestedField>,
             #[doc = "The token of the `latitude` field, of type `Decimal`."]
-            pub latitude: ::parallax::Field<S, <Address as __AddressTypes<2>>::Type, ::parallax::Inner>,
+            pub latitude: ::parallax::Field<S, <Address as __AddressTypes<2>>::Type, ::parallax::NestedField>,
             #[doc = "The token of the `geo` field, of type `Option<GeoPoint>`."]
-            pub geo: ::parallax::Field<S, <Address as __AddressTypes<3>>::Type, ::parallax::Inner>,
+            pub geo: ::parallax::Field<S, <Address as __AddressTypes<3>>::Type, ::parallax::NestedField>,
         }
 
         #[automatically_derived]

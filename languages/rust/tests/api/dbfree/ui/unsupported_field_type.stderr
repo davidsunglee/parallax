@@ -29,7 +29,7 @@ help: the following other types implement trait `FieldType`
 note: required by a bound in `parallax::Field`
  --> $WORKSPACE/crates/parallax/src/entity.rs
   |
-  | pub struct Field<S, T: FieldType, R = Direct> {
+  | pub struct Field<S, T: FieldType, R = TopLevelField> {
   |                        ^^^^^^^^^ required by this bound in `Field`
   = note: this error originates in the derive macro `Entity` which comes from the expansion of the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
 
@@ -45,7 +45,7 @@ error[E0277]: `u8` is neither a value object nor a field type Parallax supports
 note: required because it appears within the type `parallax::Field<Sensor, u8>`
  --> $WORKSPACE/crates/parallax/src/entity.rs
   |
-  | pub struct Field<S, T: FieldType, R = Direct> {
+  | pub struct Field<S, T: FieldType, R = TopLevelField> {
   |            ^^^^^
 note: required because it appears within the type `SensorFields`
  --> ui/unsupported_field_type.rs:3:10

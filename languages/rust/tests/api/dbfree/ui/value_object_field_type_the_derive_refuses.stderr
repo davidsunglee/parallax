@@ -21,7 +21,7 @@ help: the following other types implement trait `parallax::ValueObject`
 note: required by a bound in `parallax::Field`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
-   | pub struct Field<S, T: FieldType, R = Direct> {
+   | pub struct Field<S, T: FieldType, R = TopLevelField> {
    |                        ^^^^^^^^^ required by this bound in `Field`
    = note: this error originates in the derive macro `ValueObject` (in Nightly builds, run with -Z macro-backtrace for more info)
 
@@ -46,7 +46,7 @@ error[E0277]: `Vec<Vec<i64>>` is not a field type Parallax supports
 note: required by a bound in `parallax::Field`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
-   | pub struct Field<S, T: FieldType, R = Direct> {
+   | pub struct Field<S, T: FieldType, R = TopLevelField> {
    |                        ^^^^^^^^^ required by this bound in `Field`
    = note: this error originates in the derive macro `ValueObject` (in Nightly builds, run with -Z macro-backtrace for more info)
 

@@ -1,4 +1,4 @@
-error[E0277]: `TypedQuery<Position, ValidTimeUnselected>` is not a query
+error[E0277]: `TypedQuery<Position, NeedsValidTime>` is not a query
   --> ui/a_corpus_query_the_typed_form_cannot_state.rs:29:21
    |
 29 |     let _ = db.find(Position::all().tx_time(Latest)).await;
@@ -6,7 +6,7 @@ error[E0277]: `TypedQuery<Position, ValidTimeUnselected>` is not a query
    |                |
    |                required by a bound introduced by this call
    |
-   = help: the trait `Query` is not implemented for `TypedQuery<Position, ValidTimeUnselected>`
+   = help: the trait `Query` is not implemented for `TypedQuery<Position, NeedsValidTime>`
    = note: a read takes `Order::filter(..)`, `Order::all()` or a `WireQuery`
    = note: a read of a bitemporal entity first selects its Valid Time: `.valid_time(AsOf(instant))` or `.valid_time(Latest)`
 help: the trait `Query` is implemented for `TypedQuery<T>`
@@ -22,21 +22,21 @@ note: required by a bound in `parallax::Readable::find`
    |     fn find<Q: Query>(&self, query: Q) -> Find<'_, Self, Q>
    |                ^^^^^ required by this bound in `Readable::find`
 
-error[E0277]: `Find<'_, ScopedDatabase, TypedQuery<Position, ValidTimeUnselected>>` is not a future
+error[E0277]: `Find<'_, ScopedDatabase, TypedQuery<Position, NeedsValidTime>>` is not a future
   --> ui/a_corpus_query_the_typed_form_cannot_state.rs:29:54
    |
 29 |     let _ = db.find(Position::all().tx_time(Latest)).await;
-   |                                                      ^^^^^ `Find<'_, ScopedDatabase, TypedQuery<Position, ValidTimeUnselected>>` is not a future
+   |                                                      ^^^^^ `Find<'_, ScopedDatabase, TypedQuery<Position, NeedsValidTime>>` is not a future
    |
-   = help: the trait `IntoFuture` is not implemented for `Find<'_, ScopedDatabase, TypedQuery<Position, ValidTimeUnselected>>`
-   = note: Find<'_, ScopedDatabase, TypedQuery<Position, ValidTimeUnselected>> must be a future or must implement `IntoFuture` to be awaited
+   = help: the trait `IntoFuture` is not implemented for `Find<'_, ScopedDatabase, TypedQuery<Position, NeedsValidTime>>`
+   = note: Find<'_, ScopedDatabase, TypedQuery<Position, NeedsValidTime>> must be a future or must implement `IntoFuture` to be awaited
 help: the trait `IntoFuture` is conditionally implemented for `Find<'_, S, Q>`
   --> $WORKSPACE/crates/parallax/src/read.rs
    |
    | impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for Find<'r, S, Q> {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |                                    |
-   |                                    unsatisfied requirement introduced here: `TypedQuery<Position, ValidTimeUnselected>: Query`
+   |                                    unsatisfied requirement introduced here: `TypedQuery<Position, NeedsValidTime>: Query`
 help: remove the `.await`
    |
 29 -     let _ = db.find(Position::all().tx_time(Latest)).await;
@@ -165,7 +165,7 @@ help: the following other types implement trait `IsA<P>`
 ...
    | #[derive(Entity)]
    |          ^^^^^^ `WildBoar`
-   = note: there's an inherent method on `AnimalFields<parallax::Bound<'_, Pet>, Pet>` of the same name, which can be auto-dereferenced from `&AnimalFields<S, P>`
+   = note: there's an inherent method on `AnimalFields<BoundScope<'_, Pet>, Pet>` of the same name, which can be auto-dereferenced from `&AnimalFields<S, P>`
 note: required for `WildBoar` to implement `IsA<Pet>`
   --> ui/../../cases/models/animal.rs
    |
@@ -180,7 +180,7 @@ note: required by a bound in `PetFields::<S, P>::is_a`
    | #[derive(Entity)]
    |          ^^^^^^ required by this bound in `PetFields::<S, P>::is_a`
    = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
-help: to access the inherent method on `AnimalFields<parallax::Bound<'_, Pet>, Pet>`, use the fully-qualified path
+help: to access the inherent method on `AnimalFields<BoundScope<'_, Pet>, Pet>`, use the fully-qualified path
    |
 41 -     let _ = Person::filter(|p| p.pets().any(|pet| pet.is_a::<WildBoar>()));
 41 +     let _ = Person::filter(|p| p.pets().any(|pet| AnimalFields::is_a(&pet)));
@@ -375,7 +375,7 @@ note: required by a bound in `parallax::Field::<S, T, R>::is_null`
    |         T: Nullable,
    |            ^^^^^^^^ required by this bound in `Field::<S, T, R>::is_null`
 
-error[E0609]: no field `r#type` on type `parallax::Field<Customer, Vec<customer::Phone>, Inner>`
+error[E0609]: no field `r#type` on type `parallax::Field<Customer, Vec<customer::Phone>, NestedField>`
   --> ui/a_corpus_query_the_typed_form_cannot_state.rs:51:51
    |
 51 |     let _ = Customer::filter(|c| c.address.phones.r#type.eq("home"));
@@ -393,7 +393,7 @@ error[E0599]: no method named `exists` found for struct `parallax::ToMany<Order,
 54 |     let _ = Order::filter(|o| o.items().exists());
    |                                         ^^^^^^ method not found in `parallax::ToMany<Order, OrderItem>`
 
-error[E0599]: no method named `exists_where` found for struct `parallax::Field<Customer, Option<customer::Geo>, Inner>` in the current scope
+error[E0599]: no method named `exists_where` found for struct `parallax::Field<Customer, Option<customer::Geo>, NestedField>` in the current scope
   --> ui/a_corpus_query_the_typed_form_cannot_state.rs:55:48
    |
 55 |     let _ = Customer::filter(|c| c.address.geo.exists_where(|g| g.country.eq("US")));
@@ -461,7 +461,7 @@ error[E0277]: this predicate reads a token from another scope
 60 |     let _ = Order::filter(|o| o.items().any(|_| o.name.eq("Ada")));
    |                                                        ^^ this token does not belong to the closure's scope
    |
-help: the trait `parallax::__private::Within<parallax::Bound<'_, OrderItem>>` is not implemented for `Order`
+help: the trait `parallax::__private::Within<BoundScope<'_, OrderItem>>` is not implemented for `Order`
   --> ui/../../cases/models/orders.rs
    |
    | pub struct Order {
@@ -483,7 +483,7 @@ error[E0277]: this predicate reads a token from another scope
 61 |     let _ = Basket::filter(|b| b.owner().exists_where(|_| b.label.eq("one")));
    |                                                                   ^^ this token does not belong to the closure's scope
    |
-help: the trait `parallax::__private::Within<parallax::Bound<'_, Owner>>` is not implemented for `Basket`
+help: the trait `parallax::__private::Within<BoundScope<'_, Owner>>` is not implemented for `Basket`
   --> ui/../../cases/models/predicate_collections.rs
    |
    | pub struct Basket {
@@ -505,7 +505,7 @@ error[E0277]: this predicate reads a token from another scope
 65 |             element = tag.eq("urgent");
    |                           ^^ this token does not belong to the closure's scope
    |
-   = help: the trait `parallax::__private::Within<CollectionTwinItem>` is not implemented for `parallax::Bound<'_, std::string::String>`
+   = help: the trait `parallax::__private::Within<CollectionTwinItem>` is not implemented for `BoundScope<'_, std::string::String>`
    = note: use the closure's own scope parameter
 note: required by a bound in `parallax::Field::<S, T, R>::eq`
   --> $WORKSPACE/crates/parallax/src/entity.rs

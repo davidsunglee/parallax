@@ -83,7 +83,7 @@ from ancestors.
 | `is_null` or `is_not_null` on a field that is not optional | The field token of a field whose type is no `Option`. |
 | A predicate that crosses a to-many relationship without a quantifier | The relationship method of a to-many relationship, which offers the target's attributes only inside a quantifier's closure. |
 | A read past a list of value objects without a quantifier, a comparison of a whole list, or a presence test of a required value object | The field token of the list, which offers its elements only inside a quantifier's closure, and of the value object, which offers `exists` only where its type is an `Option` ([Queries and results](queries-and-results.md#value-objects-and-lists)). |
-| A Sort Key on a field inside a value object or a list element | The `Inner` field token, which offers no `asc` or `desc`. |
+| A Sort Key on a field inside a value object or a list element | The `NestedField` field token, which offers no `asc` or `desc`. |
 | A predicate inside a relationship's closure that reads a token of another scope | The closure, whose parameter builds predicates of a scope it alone binds ([Queries and results](queries-and-results.md#scope-errors)). |
 | A read of a bitemporal entity that selects no Valid Time | `find`, `page` and `stream`, which take such an entity's query only after `valid_time(..)` or `at_pin(..)`. |
 | `valid_time(..)` on an entity that is not bitemporal, or `tx_time(..)` or `at_pin(..)` on one that is not temporal | The entity's `TypedQuery<T>`. |
@@ -103,7 +103,7 @@ from ancestors.
 | A key and a version exchanged | The arguments of `if_version`, a key and then a `Version`: `Order::if_version(seen, id)` is a type error. |
 | `valid_from` on a write that a read or inserted object backs | The write request, which offers `valid_from` only for an insert or a stated target. |
 | A bitemporal insert or stated-target write without `valid_from` | The request the verb returns, which can be awaited only once `.valid_from(..)` is given. The compiler's message names the missing Valid Time start. |
-| `valid_from` or `until` on a struct's insert or write of an entity that is not bitemporal, or `until` before `valid_from` | The insert request and a bitemporal stated target's `amend`, `replace` and `terminate` requests, whose `NeedsValidFrom` state offers only `valid_from`, and every `Ready` request, which offers `until` only on a bitemporal entity. A Wire request offers both and is judged when it is awaited ([Valid Time](execution.md#valid-time)). |
+| `valid_from` or `until` on a struct's insert or write of an entity that is not bitemporal, or `until` before `valid_from` | The insert request and a bitemporal stated target's `amend`, `replace` and `terminate` requests, whose `NeedsValidFrom` state offers only `valid_from`, and every `ValidFromStated` request, which offers `until` only on a bitemporal entity. A Wire request offers both and is judged when it is awaited ([Valid Time](execution.md#valid-time)). |
 | An endpoint that does not say how it authenticates | `PostgresEndpoint::new`, whose second argument is required. |
 | A relationship named like a reserved `Node<T>` method or a relationship token's method | The derive, against the [reserved names](#what-every-public-type-promises). |
 | A field type Parallax does not support, `Option<Vec<T>>` of a value object among them | The derive, whose generated declaration needs the field's type to implement `FieldType`. |

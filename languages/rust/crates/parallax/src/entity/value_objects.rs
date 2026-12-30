@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use parallax_core::Quantifier;
 
-use super::{Bound, Field, Inner, Invariant, TokenPath, Tokens, Within};
+use super::{BoundScope, Field, Invariant, NestedField, TokenPath, Tokens, Within};
 use crate::field_type::FieldType;
 use crate::read::Predicate;
 use crate::value_object::ValueObject;
@@ -51,9 +51,9 @@ pub trait Collection: FieldType {
 impl<V: ValueObject> Collection for Vec<V> {
     type Element = V;
 
-    type Tokens<'s> = V::Fields<Bound<'s, V>>;
+    type Tokens<'s> = V::Fields<BoundScope<'s, V>>;
 
-    fn tokens<'s>() -> V::Fields<Bound<'s, V>> {
+    fn tokens<'s>() -> V::Fields<BoundScope<'s, V>> {
         Tokens::SCOPE
     }
 }
@@ -61,7 +61,7 @@ impl<V: ValueObject> Collection for Vec<V> {
 /// The scope of a quantifier's closure over the list `L`, which
 /// dereferences to the element's tokens: a value object's fields, or the
 /// scalar element's own token. Its lifetime is fresh for each closure, as
-/// a relationship's [`Scope`](super::Scope) is.
+/// a [`RelationshipScope`](super::RelationshipScope)'s is.
 pub struct ElementScope<'s, L: Collection> {
     tokens: L::Tokens<'s>,
     scope: PhantomData<Invariant<'s>>,
@@ -84,7 +84,7 @@ impl<'s, L: Collection> Deref for ElementScope<'s, L> {
     }
 }
 
-impl<S, T: FieldType> Field<S, T, Inner> {
+impl<S, T: FieldType> Field<S, T, NestedField> {
     /// The token of the scalar element a list quantifier binds.
     pub(crate) const fn element() -> Self {
         Self::at(TokenPath::ELEMENT, "")
@@ -156,7 +156,7 @@ impl<S, T: Collection, R> Field<S, T, R> {
     #[must_use]
     pub fn any<O>(
         &self,
-        condition: impl for<'s> FnOnce(&ElementScope<'s, T>) -> Predicate<Bound<'s, T::Element>>,
+        condition: impl for<'s> FnOnce(&ElementScope<'s, T>) -> Predicate<BoundScope<'s, T::Element>>,
     ) -> Predicate<O>
     where
         S: Within<O>,
@@ -170,7 +170,7 @@ impl<S, T: Collection, R> Field<S, T, R> {
     #[must_use]
     pub fn all<O>(
         &self,
-        condition: impl for<'s> FnOnce(&ElementScope<'s, T>) -> Predicate<Bound<'s, T::Element>>,
+        condition: impl for<'s> FnOnce(&ElementScope<'s, T>) -> Predicate<BoundScope<'s, T::Element>>,
     ) -> Predicate<O>
     where
         S: Within<O>,
@@ -183,7 +183,7 @@ impl<S, T: Collection, R> Field<S, T, R> {
     #[must_use]
     pub fn none<O>(
         &self,
-        condition: impl for<'s> FnOnce(&ElementScope<'s, T>) -> Predicate<Bound<'s, T::Element>>,
+        condition: impl for<'s> FnOnce(&ElementScope<'s, T>) -> Predicate<BoundScope<'s, T::Element>>,
     ) -> Predicate<O>
     where
         S: Within<O>,

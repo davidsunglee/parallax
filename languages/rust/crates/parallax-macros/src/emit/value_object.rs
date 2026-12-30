@@ -97,7 +97,7 @@ fn tokens(
             code_span(&field.ty)
         );
         let field = &field.ident;
-        quote!(#[doc = #doc] pub #field: ::parallax::Field<S, #ty, ::parallax::Inner>,)
+        quote!(#[doc = #doc] pub #field: ::parallax::Field<S, #ty, ::parallax::NestedField>,)
     });
     let (idents, names): (Vec<_>, Vec<_>) = fields
         .iter()

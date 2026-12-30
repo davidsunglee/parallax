@@ -9,7 +9,7 @@ use parallax_core::{
     ValueObjectDeclaration, ValueObjectOccurrence, ValueObjectSource,
 };
 
-use crate::entity::{Bound, Collection, Field, Inner, NestedTokens, Unnested};
+use crate::entity::{BoundScope, Collection, Field, NestedField, NestedTokens, Unnested};
 use crate::value_object::{DocumentReader, DocumentWriter, ValueObject};
 
 /// Closes every trait of this module to the types implemented here: each
@@ -411,9 +411,9 @@ macro_rules! field_types {
             impl Collection for Vec<$field_type> {
                 type Element = $field_type;
 
-                type Tokens<'s> = Field<Bound<'s, $field_type>, $field_type, Inner>;
+                type Tokens<'s> = Field<BoundScope<'s, $field_type>, $field_type, NestedField>;
 
-                fn tokens<'s>() -> Field<Bound<'s, $field_type>, $field_type, Inner> {
+                fn tokens<'s>() -> Field<BoundScope<'s, $field_type>, $field_type, NestedField> {
                     Field::element()
                 }
             }
