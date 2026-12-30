@@ -6,7 +6,7 @@ use crate::error::Error;
 use crate::model::FieldPosition;
 use crate::object_key::ModelObjectKey;
 use crate::planned_step::ObjectStateKey;
-use crate::provenance::Stamp;
+use crate::provenance::ProcessCounterValue;
 use crate::row::EntityRow;
 use crate::temporal_read::{TemporalInterval, TemporalIntervals};
 use crate::temporal_write::{CoverageTransform, NewLineage};
@@ -80,7 +80,7 @@ pub(super) struct TemporalChange {
 pub(super) struct Retained {
     pub(super) milestone: TemporalIntervals,
     pub(super) completed: Result<EntityRow, Error>,
-    pub(super) read: Stamp,
+    pub(super) read: ProcessCounterValue,
 }
 
 /// The row a stated target's acquisition found, as the call judges it: its
@@ -419,34 +419,37 @@ impl PendingWrite {
             && self.row.fields() == next.row.fields()
     }
 }
-/// How an admitted write joins what the buffer holds for its object.
+/// How an admitted write coalesces with what the buffer holds for its
+/// object, each pending write named by its position.
 #[derive(Debug)]
-pub(super) enum Join {
-    /// It opens a pending write of its own, with the change it makes of a
-    /// temporal object's coverage where it edits a still-pending opening.
+pub(super) enum WriteCoalescing {
+    /// It combines with no pending write. A write of a temporal object holds
+    /// the change it makes of the object's coverage, which
+    /// [`TemporalChange::editing`] bounds where the write edits a
+    /// still-pending opening.
     Open(Option<TemporalChange>),
     /// It deletes an object whose insertion is still pending, which no
     /// write buffered since follows, or destroys all of the coverage that
     /// insertion opens, which cancels that insertion.
     CancelOpening(usize),
-    /// Its stated fields fold over the pending write's.
-    Overlay(usize),
-    /// It deletes an object whose update is pending, in that update's place.
-    Supersede(usize),
     /// It deletes an object whose deletion is already pending.
     Repeat(usize),
-    /// It composes after the latest pending write of the temporal object it
-    /// writes, or the pending opening of the insertion that authorized it,
-    /// the two becoming the first change; the second is its own, which it
-    /// keeps where it stays apart.
-    Compose(usize, TemporalChange, TemporalChange),
+    /// It combines as `combination` says with its object's latest write, at
+    /// `pending`, unless [`UnitOfWork::placement`] keeps the two apart.
+    /// `arriving_change` is the change a write of a temporal object then
+    /// makes on its own.
+    Combine {
+        pending: usize,
+        combination: WriteCombination,
+        arriving_change: Option<TemporalChange>,
+    },
 }
 
 /// Where an admitted write and the pending write it combines with go: the
 /// combination at the pending write's place, the combination at the
 /// arriving write's own place, or both writes apart, each at its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Place {
+pub(super) enum WritePlacement {
     First,
     Second,
     Both,
@@ -562,9 +565,9 @@ impl UnitOfWork {
     /// follow no write authored since, at `arriving`'s own place where no
     /// write authored since had to follow the one at `position`, and apart
     /// otherwise.
-    pub(super) fn placement(&mut self, position: usize, arriving: &PendingWrite) -> Place {
+    pub(super) fn placement(&mut self, position: usize, arriving: &PendingWrite) -> WritePlacement {
         if self.pending.iter().rposition(Option::is_some) == Some(position) {
-            return Place::First;
+            return WritePlacement::First;
         }
         let (pending, rules) = (&self.pending, &self.rules);
         let order = self
@@ -576,15 +579,15 @@ impl UnitOfWork {
                 .positions
                 .last_performer(rules.actions(arriving).follows()),
         ) {
-            Place::First
+            WritePlacement::First
         } else if !authored_since(
             order
                 .positions
                 .last_follower(order.actions[position].performs()),
         ) {
-            Place::Second
+            WritePlacement::Second
         } else {
-            Place::Both
+            WritePlacement::Both
         }
     }
 
@@ -622,7 +625,7 @@ impl UnitOfWork {
 /// later one's row overlaid on the pending one's, its row in place of it,
 /// or the temporal change the two compose into.
 #[derive(Debug)]
-pub(super) enum Combination {
+pub(super) enum WriteCombination {
     Overlay,
     Supersede,
     Compose(TemporalChange),
@@ -633,7 +636,7 @@ pub(super) enum Combination {
 pub(super) fn combine(
     pending: &mut PendingWrite,
     arriving: PendingWrite,
-    combination: Combination,
+    combination: WriteCombination,
 ) {
     let fold = |pending: &mut PendingWrite, arriving: &PendingWrite| {
         pending.authorized_by_insertion |= arriving.authorized_by_insertion;
@@ -642,18 +645,18 @@ pub(super) fn combine(
         }
     };
     match combination {
-        Combination::Overlay => {
+        WriteCombination::Overlay => {
             follow(&mut pending.row, &arriving.row);
             if pending.kind != WriteKind::Insert {
                 fold(pending, &arriving);
             }
         }
-        Combination::Supersede => {
+        WriteCombination::Supersede => {
             fold(pending, &arriving);
             (pending.kind, pending.gate, pending.row) =
                 (arriving.kind, arriving.gate, arriving.row);
         }
-        Combination::Compose(composed) => {
+        WriteCombination::Compose(composed) => {
             if pending.kind != WriteKind::Insert {
                 pending.kind = composed.kind();
             }

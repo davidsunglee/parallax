@@ -22,7 +22,7 @@ use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, FieldPosition, SequencedKey, Temporality};
 use crate::object_key::ModelObjectKey;
 use crate::planned_step::{ObjectStateKey, Shortfall};
-use crate::provenance::{AttemptId, InsertionAuthority, ObjectOrigin, RootId, Stamp};
+use crate::provenance::{AttemptId, InsertionAuthority, ObjectOrigin, ProcessCounterValue, RootId};
 use crate::row::{EntityRow, FieldSet};
 use crate::temporal_read::{
     TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, covers,
@@ -40,8 +40,8 @@ use keyed::{conditioned, family_judged, gate, keyed, pinned, writable};
 use ownership::{FlushContinuation, WriteOwnership};
 pub(crate) use pending::StoredRow;
 use pending::{
-    Anchor, Claim, Combination, Condition, Held, Join, Observed, PendingWrite, Place, Retained,
-    SlotOrder, TemporalChange, WriteKind, combine,
+    Anchor, Claim, Condition, Held, Observed, PendingWrite, Retained, SlotOrder, TemporalChange,
+    WriteCoalescing, WriteCombination, WriteKind, WritePlacement, combine,
 };
 pub(crate) use planning::{PlanEntry, WriteGroup, WritePlan};
 use preparation::opening;
@@ -317,42 +317,50 @@ enum Verb {
     Delete,
 }
 
-/// A write judged and ready to join the buffer, beside what a write under
-/// the Locking strategy needs first: a stated target's participation in its
-/// object's stored state, proved by a pending write of that state or by an
+/// A write judged and ready to buffer, beside what a write under the Locking
+/// strategy needs first: a stated target's participation in its object's
+/// stored state, proved by a pending write of that state or by an
 /// acquisition.
 #[derive(Debug)]
 pub(crate) struct Prepared<'e> {
     entity: EntityMetadata<'e>,
     write: PendingWrite,
     /// Whether the write must participate in its object's stored state
-    /// before it joins the buffer.
+    /// before it is buffered.
     participates: bool,
-    /// The settled count of changes at which an acquisition proved that
-    /// state, none where a flush was in flight when its read was asked for.
-    proved_at: Option<u64>,
+    /// The settled count of changes when the read that proved that state was
+    /// asked for: none before such a read, or where a flush was in flight
+    /// then.
+    proved_at_changes: Option<u64>,
 }
 
-/// Whether a prepared write joined the buffer.
+/// Whether the buffer took a prepared write, or its target's stored row has
+/// to be read first.
 #[derive(Debug)]
-pub(crate) enum Buffered<'e> {
-    Joined,
+pub(crate) enum BufferOutcome<'e> {
+    /// The buffer coalesced the write with what it held, which can leave
+    /// nothing of it pending.
+    Buffered,
     /// Nothing proves the stored state the write starts from: the stored row
     /// is read under the shared lock, and the write offered again once
     /// [`UnitOfWork::proved`] holds what that read found.
-    Unproven(Box<Acquisition<'e>>),
+    NeedsTargetRow(Box<TargetReadRequest<'e>>),
 }
 
-/// A stated target's stored state to read, as the buffer stood when its
-/// read was asked for, and when that was.
+/// A request to read the stored row of a prepared write's stated target.
 #[derive(Debug)]
-pub(crate) struct Acquisition<'e> {
+pub(crate) struct TargetReadRequest<'e> {
     prepared: Prepared<'e>,
-    at: Option<u64>,
-    asked: Stamp,
+    /// The settled count of changes when the read was asked for, none where a
+    /// flush was in flight: the row it finds proves the target only while the
+    /// count stands.
+    settled_changes: Option<u64>,
+    /// The counter value drawn when the read was asked for, which orders it
+    /// against each later change of the row.
+    requested: ProcessCounterValue,
 }
 
-impl<'e> Acquisition<'e> {
+impl<'e> TargetReadRequest<'e> {
     pub(crate) fn entity(&self) -> EntityMetadata<'e> {
         self.prepared.entity
     }
@@ -487,10 +495,10 @@ impl UnitOfWork {
         self.by_object.is_empty()
     }
 
-    /// The count of completed changes while no flush is in flight: the only
-    /// state an acquisition proves, since a change in flight may run on
-    /// either side of the acquisition's read.
-    fn settled(&self) -> Option<u64> {
+    /// The count of completed changes while no flush is in flight, the only
+    /// time an acquisition proves a stored state: a change in flight may run
+    /// on either side of the acquisition's read.
+    fn settled_changes(&self) -> Option<u64> {
         self.flush_in_flight.is_none().then_some(self.changes)
     }
 
@@ -708,7 +716,7 @@ impl UnitOfWork {
                 assigns_unique_key: false,
                 temporal,
             },
-            proved_at: None,
+            proved_at_changes: None,
         }))
     }
 
@@ -838,24 +846,30 @@ impl UnitOfWork {
         }))
     }
 
-    /// Joins a prepared write to what the buffer holds for its object, or
-    /// refuses it, leaving the buffer as it was. A write that must
-    /// participate in its object's stored state joins only once a pending
-    /// write of that state stands in, or an acquisition proved it with no
-    /// change in flight when its read was asked for and none taken since.
-    pub(crate) fn buffer<'e>(&mut self, prepared: Prepared<'e>) -> Result<Buffered<'e>, Error> {
+    /// Coalesces a prepared write with what the buffer holds for its object,
+    /// or refuses it, leaving the buffer as it was. A write that must
+    /// participate in its object's stored state is buffered only once a
+    /// pending write of that state stands in, or an acquisition proved it
+    /// with no change in flight when its read was asked for and none taken
+    /// since; until then the buffer is left as it was and the read is asked
+    /// for.
+    pub(crate) fn buffer<'e>(
+        &mut self,
+        prepared: Prepared<'e>,
+    ) -> Result<BufferOutcome<'e>, Error> {
         let family = FamilyKey::of(&prepared.write.key, prepared.entity);
-        let join = self.join(prepared.entity, &family, &prepared.write)?;
-        let proved = prepared.proved_at.is_some() && prepared.proved_at == self.settled();
+        let coalescing = self.coalescing(prepared.entity, &family, &prepared.write)?;
+        let proved = prepared.proved_at_changes.is_some()
+            && prepared.proved_at_changes == self.settled_changes();
         if prepared.participates && !proved && !self.stands_in(&family, &prepared.write) {
-            return Ok(Buffered::Unproven(Box::new(Acquisition {
+            return Ok(BufferOutcome::NeedsTargetRow(Box::new(TargetReadRequest {
                 prepared,
-                at: self.settled(),
-                asked: Stamp::now(),
+                settled_changes: self.settled_changes(),
+                requested: ProcessCounterValue::next(),
             })));
         }
-        self.apply(family, prepared.write, join);
-        Ok(Buffered::Joined)
+        self.apply(family, prepared.write, coalescing);
+        Ok(BufferOutcome::Buffered)
     }
 
     /// Whether a pending write of the stored state `write` starts from
@@ -878,7 +892,7 @@ impl UnitOfWork {
             })
     }
 
-    /// The write `acquisition` asked for, offered again once the read of its
+    /// The write `request` is for, offered again once the read of its
     /// stored row found `stored`, the one row standing where its caller
     /// addresses it: a temporal target's current milestone holding its
     /// window's start, which the write retains as its starting row.
@@ -888,15 +902,15 @@ impl UnitOfWork {
     /// `write-precondition-failed` of kind [`ErrorKind::Precondition`] where
     /// no row stands at the revision the caller states.
     pub(crate) fn proved(
-        acquisition: Acquisition<'_>,
+        request: TargetReadRequest<'_>,
         stored: Option<StoredRow>,
     ) -> Result<Prepared<'_>, Error> {
-        let valid_from = acquisition.valid_from();
-        let Acquisition {
+        let valid_from = request.valid_from();
+        let TargetReadRequest {
             mut prepared,
-            at,
-            asked,
-        } = acquisition;
+            settled_changes,
+            requested,
+        } = request;
         let (entity, key) = (prepared.entity, &prepared.write.key);
         match prepared.write.authority {
             WriteAuthority::TxStartConditioned(stated) => {
@@ -915,7 +929,7 @@ impl UnitOfWork {
                 change.retained.push(Retained {
                     milestone,
                     completed,
-                    read: asked,
+                    read: requested,
                 });
             }
             authority => {
@@ -942,7 +956,7 @@ impl UnitOfWork {
             }
         }
         Ok(Prepared {
-            proved_at: at,
+            proved_at_changes: settled_changes,
             ..prepared
         })
     }
@@ -1060,30 +1074,31 @@ impl UnitOfWork {
         self.standing.get(key).map(|standing| standing.authority)
     }
 
-    /// How `write` joins what the buffer holds for its object, or its
+    /// How `write` coalesces with what the buffer holds for its object, or its
     /// refusal. A versioned object's write claims the state it starts from,
-    /// and an insertion's pending opening is claimed by its key alone. A
-    /// write its caller conditioned claims its object whole: it is refused
-    /// for an object this attempt inserted, and beside a pending write of
-    /// another state, as a write of another state is beside it. A write a
-    /// read authorized is refused beside a pending insertion of its family's
-    /// key, except on a Bitemporal object, whose read changes the stored
-    /// coverage beside the opening.
+    /// and an insertion's pending opening is claimed by its key alone. A write
+    /// its caller conditioned claims its object whole: it is refused for an
+    /// object this attempt inserted, and beside a pending write of another
+    /// state, as a write of another state is beside it. A write a read
+    /// authorized is refused beside a pending insertion of its family's key,
+    /// except on a Bitemporal object, whose read changes the stored coverage
+    /// beside the opening.
     ///
     /// A write is judged against every pending write of its object, and
-    /// joins only the object's latest: where a write of the object stands
-    /// after the one it would join, it opens a write of its own. A repeated
-    /// destruction adds nothing at its first's place, and a destruction its
-    /// insertion authorized of a Non-Temporal or Transaction-Time-only
-    /// object still cancels the pending insertion, unless a write buffered
-    /// since follows it: the deletion then joins the object's latest write
-    /// as a write of the row the insertion opens.
-    fn join(
+    /// combines only with the object's latest: where a write of the object
+    /// stands after the one it would combine with, it opens a write of its
+    /// own. A repeated destruction adds nothing at its first's place, and a
+    /// destruction its insertion authorized of a Non-Temporal or
+    /// Transaction-Time-only object still cancels the pending insertion,
+    /// unless a write buffered since follows it: the deletion then combines
+    /// with the object's latest write as a write of the row the insertion
+    /// opens.
+    fn coalescing(
         &mut self,
         entity: EntityMetadata<'_>,
         family: &FamilyKey,
         write: &PendingWrite,
-    ) -> Result<Join, Error> {
+    ) -> Result<WriteCoalescing, Error> {
         let already_claimed = || already_claimed(entity, &write.key);
         if write.authority.is_conditioned() && self.opened.contains(&write.key) {
             return Err(refusal(
@@ -1114,7 +1129,7 @@ impl UnitOfWork {
         });
         if let Some(temporal) = &write.temporal {
             let opening = opening.map(|position| (position, self.live(position)));
-            return self.join_temporal(entity, family, write, temporal, opening);
+            return self.temporal_coalescing(entity, family, write, temporal, opening);
         }
         let cancels = write.kind == WriteKind::Delete
             && opening.is_some_and(|position| !self.insertion_followed(position));
@@ -1133,10 +1148,17 @@ impl UnitOfWork {
         if rival {
             return Err(already_claimed());
         }
+        let combined = |pending, combination| WriteCoalescing::Combine {
+            pending,
+            combination,
+            arriving_change: None,
+        };
         match (opening, write.kind) {
-            (Some(index), WriteKind::Delete) if cancels => return Ok(Join::CancelOpening(index)),
+            (Some(index), WriteKind::Delete) if cancels => {
+                return Ok(WriteCoalescing::CancelOpening(index));
+            }
             (Some(index), WriteKind::Update) if Some(index) == latest => {
-                return Ok(Join::Overlay(index));
+                return Ok(combined(index, WriteCombination::Overlay));
             }
             _ => {}
         }
@@ -1151,29 +1173,33 @@ impl UnitOfWork {
             held.map(|(index, pending)| (index, pending.kind)),
             write.kind,
         ) {
-            (None, _) => Ok(Join::Open(None)),
-            (Some((index, WriteKind::Delete)), WriteKind::Delete) => Ok(Join::Repeat(index)),
+            (None, _) => Ok(WriteCoalescing::Open(None)),
+            (Some((index, WriteKind::Delete)), WriteKind::Delete) => {
+                Ok(WriteCoalescing::Repeat(index))
+            }
             (Some((_, WriteKind::Delete)), _) | (Some(_), WriteKind::Insert) => {
                 Err(already_claimed())
             }
-            (Some((index, _)), _) if Some(index) != latest => Ok(Join::Open(None)),
-            (Some((index, _)), WriteKind::Update) => Ok(Join::Overlay(index)),
-            (Some((index, _)), WriteKind::Delete) => Ok(Join::Supersede(index)),
+            (Some((index, _)), _) if Some(index) != latest => Ok(WriteCoalescing::Open(None)),
+            (Some((index, _)), WriteKind::Update) => Ok(combined(index, WriteCombination::Overlay)),
+            (Some((index, _)), WriteKind::Delete) => {
+                Ok(combined(index, WriteCombination::Supersede))
+            }
         }
     }
 
-    /// How `write`, of a temporal object, joins what the buffer holds for
-    /// it, its `opening` the pending insertion that authorized it where one
-    /// is pending: as [`Self::join`] says, its change judged against every
-    /// other pending write of its object and the opening.
-    fn join_temporal(
+    /// How `write`, of a temporal object, coalesces with what the buffer holds
+    /// for it, its `opening` the pending insertion that authorized it where
+    /// one is pending: as [`Self::coalescing`] says, its change judged against
+    /// every other pending write of its object and the opening.
+    fn temporal_coalescing(
         &self,
         entity: EntityMetadata<'_>,
         family: &FamilyKey,
         write: &PendingWrite,
         temporal: &TemporalChange,
         opening: Option<(usize, &PendingWrite)>,
-    ) -> Result<Join, Error> {
+    ) -> Result<WriteCoalescing, Error> {
         let latest = self
             .writes_of(family)
             .next_back()
@@ -1230,9 +1256,13 @@ impl UnitOfWork {
                         .is_none_or(|reach| reach.end() <= window.end())
                 });
             return Ok(if cancels {
-                Join::CancelOpening(index)
+                WriteCoalescing::CancelOpening(index)
             } else {
-                Join::Compose(index, composed, arriving)
+                WriteCoalescing::Combine {
+                    pending: index,
+                    combination: WriteCombination::Compose(composed),
+                    arriving_change: Some(arriving),
+                }
             });
         }
         Ok(match object.next_back() {
@@ -1241,9 +1271,13 @@ impl UnitOfWork {
             {
                 let held = pending.temporal.as_ref();
                 let held = held.unwrap_or_else(|| unreachable!("a temporal write composes"));
-                Join::Compose(index, held.then(&arriving), arriving)
+                WriteCoalescing::Combine {
+                    pending: index,
+                    combination: WriteCombination::Compose(held.then(&arriving)),
+                    arriving_change: Some(arriving),
+                }
             }
-            _ => Join::Open(Some(arriving)),
+            _ => WriteCoalescing::Open(Some(arriving)),
         })
     }
 
@@ -1264,7 +1298,7 @@ impl UnitOfWork {
                 .any(|(_, pending)| pending.kind == WriteKind::Insert)
     }
 
-    /// Buffers `write` as `join` says, at the place [`Self::placement`]
+    /// Buffers `write` as `coalescing` says, at the place [`Self::placement`]
     /// decides where it combines with a pending write. A write that folds
     /// into a pending one passes on its caller's condition, so a gated
     /// shortfall of the folded write is that caller's failed precondition.
@@ -1272,13 +1306,17 @@ impl UnitOfWork {
     /// not fold into that insertion's insert keeps a statement of its own.
     /// The insertion of the object stops standing once the writes buffered
     /// for it remove everything it opened.
-    fn apply(&mut self, family: FamilyKey, write: PendingWrite, join: Join) {
+    fn apply(&mut self, family: FamilyKey, write: PendingWrite, coalescing: WriteCoalescing) {
         let key = write.key.clone();
         let edits_opening = matches!(
-            join,
-            Join::Compose(index, ..) if self.live(index).kind == WriteKind::Insert
+            coalescing,
+            WriteCoalescing::Combine {
+                pending,
+                combination: WriteCombination::Compose(_),
+                ..
+            } if self.live(pending).kind == WriteKind::Insert
         );
-        let lapses = matches!(join, Join::CancelOpening(_))
+        let lapses = matches!(coalescing, WriteCoalescing::CancelOpening(_))
             || self
                 .standing
                 .get_mut(&key)
@@ -1291,8 +1329,8 @@ impl UnitOfWork {
             temporal: change.or(write.temporal),
             ..write
         };
-        match join {
-            Join::Open(change) => {
+        match coalescing {
+            WriteCoalescing::Open(change) => {
                 let assigns_nothing = write.kind == WriteKind::Update
                     && write.temporal.is_none()
                     && write.authority.version().is_none()
@@ -1301,23 +1339,19 @@ impl UnitOfWork {
                     self.push(family, apart(write, change));
                 }
             }
-            Join::CancelOpening(index) => self.cancel_opening(&family, index),
-            Join::Repeat(index) => {
+            WriteCoalescing::CancelOpening(index) => self.cancel_opening(&family, index),
+            WriteCoalescing::Repeat(index) => {
                 if write.authority.is_conditioned() {
                     self.live_mut(index).authority = write.authority;
                 }
             }
-            Join::Overlay(index) => {
-                let own = apart(write, None);
-                self.combine_at(family, index, own, Combination::Overlay);
-            }
-            Join::Supersede(index) => {
-                let own = apart(write, None);
-                self.combine_at(family, index, own, Combination::Supersede);
-            }
-            Join::Compose(index, composed, arriving) => {
-                let own = apart(write, Some(arriving));
-                self.combine_at(family, index, own, Combination::Compose(composed));
+            WriteCoalescing::Combine {
+                pending,
+                combination,
+                arriving_change,
+            } => {
+                let arriving = apart(write, arriving_change);
+                self.combine_at(family, pending, arriving, combination);
             }
         }
         if lapses {
@@ -1333,15 +1367,15 @@ impl UnitOfWork {
         family: FamilyKey,
         position: usize,
         arriving: PendingWrite,
-        combination: Combination,
+        combination: WriteCombination,
     ) {
         match self.placement(position, &arriving) {
-            Place::Both => self.push(family, arriving),
-            Place::First => {
+            WritePlacement::Both => self.push(family, arriving),
+            WritePlacement::First => {
                 combine(self.live_mut(position), arriving, combination);
                 self.rewritten(position);
             }
-            Place::Second => {
+            WritePlacement::Second => {
                 let mut pending = self.take(&family, position);
                 combine(&mut pending, arriving, combination);
                 self.push(family, pending);

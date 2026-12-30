@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::object_key::ModelObjectKey;
 use crate::planned_step::{MilestoneTarget, ObjectStateKey, PlannedStep, WriteEffects};
-use crate::provenance::Stamp;
+use crate::provenance::ProcessCounterValue;
 use crate::row::EntityRow;
 use crate::temporal_read::{TemporalInterval, TemporalIntervals};
 use crate::value::Timestamp;
@@ -19,13 +19,13 @@ use crate::version::Version;
 #[derive(Debug, Default)]
 pub(super) struct WriteOwnership {
     advanced: Advances,
-    destroyed: HashMap<ModelObjectKey, Stamp>,
+    destroyed: HashMap<ModelObjectKey, ProcessCounterValue>,
     opened: HashMap<MilestoneTarget, TemporalIntervals>,
     /// Each change of a milestone state, in completion order: when it
     /// completed and the states it left in its place, each with the Valid
     /// Time of the part of it the changed state became, none where it ended
     /// the coverage.
-    derived: HashMap<ObjectStateKey, Vec<(Stamp, Vec<Part>)>>,
+    derived: HashMap<ObjectStateKey, Vec<(ProcessCounterValue, Vec<Part>)>>,
     /// The complete row of each current milestone the attempt's writes
     /// left, held only until a later write changes it, since a source that
     /// observed what it replaced continues into it.
@@ -41,7 +41,7 @@ impl WriteOwnership {
     }
 
     /// When the deletion of the object `key` completed, where one did.
-    pub(super) fn destroyed(&self, key: &ModelObjectKey) -> Option<Stamp> {
+    pub(super) fn destroyed(&self, key: &ModelObjectKey) -> Option<ProcessCounterValue> {
         self.destroyed.get(key).copied()
     }
 
@@ -58,7 +58,7 @@ impl WriteOwnership {
     /// Whether a write of the attempt that completed after `read` changed
     /// the milestone state `state`, whatever it left in its place; a write
     /// that kept it unchanged did not.
-    pub(super) fn changed_since(&self, state: &ObjectStateKey, read: Stamp) -> bool {
+    pub(super) fn changed_since(&self, state: &ObjectStateKey, read: ProcessCounterValue) -> bool {
         self.derived
             .get(state)
             .is_some_and(|changes| changes.iter().any(|(changed, _)| read < *changed))
@@ -74,7 +74,7 @@ impl WriteOwnership {
     pub(super) fn continued(
         &self,
         state: &ObjectStateKey,
-        read: Stamp,
+        read: ProcessCounterValue,
     ) -> Option<Vec<(&EntityRow, Option<TemporalInterval>)>> {
         let (changed, left) = self
             .derived
@@ -105,7 +105,7 @@ impl WriteOwnership {
     /// removed one's address, and each milestone change with the rows it
     /// left.
     pub(super) fn complete<'e>(&mut self, published: impl IntoIterator<Item = &'e WriteEffects>) {
-        let completed = Stamp::now();
+        let completed = ProcessCounterValue::next();
         for effects in published {
             self.advanced.record(effects.advances());
             for key in effects.destructions() {
@@ -166,7 +166,7 @@ pub(super) fn narrowed<R>(
 #[derive(Debug)]
 pub(super) struct FlushContinuation {
     /// When the flush began, which every change it made follows.
-    since: Stamp,
+    since: ProcessCounterValue,
     advanced: Advances,
     replaced: HashMap<ModelObjectKey, Vec<ObjectStateKey>>,
     opened: HashMap<ModelObjectKey, Vec<EntityRow>>,
@@ -175,7 +175,7 @@ pub(super) struct FlushContinuation {
 impl FlushContinuation {
     pub(super) fn new() -> Self {
         Self {
-            since: Stamp::now(),
+            since: ProcessCounterValue::next(),
             advanced: Advances::default(),
             replaced: HashMap::new(),
             opened: HashMap::new(),
@@ -213,7 +213,7 @@ impl FlushContinuation {
     }
 
     /// When the flush began.
-    pub(super) fn since(&self) -> Stamp {
+    pub(super) fn since(&self) -> ProcessCounterValue {
         self.since
     }
 
