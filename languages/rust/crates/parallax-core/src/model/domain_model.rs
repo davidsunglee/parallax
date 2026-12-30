@@ -13,7 +13,7 @@ use super::value_object::ValueObjectAttributeDeclaration;
 /// The resolved model, built once by resolution and never copied: a candidate
 /// owns it, and accepting the candidate moves it behind a [`DomainModel`].
 #[derive(Debug)]
-pub(crate) struct Model {
+pub(crate) struct ModelData {
     pub(crate) entities: Vec<EntityData>,
     pub(crate) by_identity: HashMap<EntityIdentity, EntityId>,
     /// One shape per value object declaration: per Rust type for a derive,
@@ -38,7 +38,7 @@ pub(crate) struct EntityData {
     pub(crate) authored_attributes: usize,
     pub(crate) declared_as_of_axes: Vec<AsOfAxisData>,
     pub(crate) declared_relationships: Vec<RelationshipData>,
-    pub(crate) declared_value_objects: Vec<OccurrenceData>,
+    pub(crate) declared_value_objects: Vec<ValueObjectData>,
     pub(crate) declared_inheritance: Option<Inheritance<EntityId>>,
     pub(crate) misplaced: Vec<MisplacedFamilyFact>,
     /// The derived primary-key index, if any, then the authored indices,
@@ -86,7 +86,7 @@ pub(crate) struct AsOfAxisData {
 pub(crate) struct RelationshipData {
     pub(crate) name: Name,
     pub(crate) form: RelationshipForm,
-    pub(crate) order_by: Vec<OrderData>,
+    pub(crate) order_by: Vec<RelationshipOrderData>,
 }
 
 #[derive(Debug)]
@@ -121,7 +121,7 @@ pub(crate) enum JoinSource {
 /// An ordering term, whose attribute is addressed at the entity the
 /// relationship reaches.
 #[derive(Debug)]
-pub(crate) struct OrderData {
+pub(crate) struct RelationshipOrderData {
     pub(crate) attribute: AttributeId,
     pub(crate) direction: SortDirection,
     pub(crate) nulls: NullPlacement,
@@ -133,14 +133,14 @@ pub(crate) struct OrderData {
 #[derive(Debug, Default)]
 pub(crate) struct ShapeData {
     pub(crate) attributes: Vec<ValueObjectAttributeDeclaration>,
-    pub(crate) nested: Vec<NestedData>,
+    pub(crate) nested: Vec<NestedValueObjectData>,
     pub(crate) attribute_by_name: HashMap<Name, usize>,
     pub(crate) nested_by_name: HashMap<Name, usize>,
 }
 
 /// A value object an entity holds, in its own structured column.
 #[derive(Debug)]
-pub(crate) struct OccurrenceData {
+pub(crate) struct ValueObjectData {
     pub(crate) name: Name,
     pub(crate) column: Name,
     pub(crate) multiplicity: Multiplicity,
@@ -150,7 +150,7 @@ pub(crate) struct OccurrenceData {
 
 /// A value object another one holds, inside its ancestor's column.
 #[derive(Debug)]
-pub(crate) struct NestedData {
+pub(crate) struct NestedValueObjectData {
     pub(crate) name: Name,
     pub(crate) multiplicity: Multiplicity,
     pub(crate) nullable: bool,
@@ -195,7 +195,7 @@ pub(crate) struct RelationshipId {
 
 /// A resolved model that formation has not judged yet.
 #[derive(Debug)]
-pub(crate) struct CandidateDomainModel(Model);
+pub(crate) struct CandidateDomainModel(ModelData);
 
 /// A model formation accepted: the only value later stages read.
 #[derive(Debug, Clone)]
@@ -205,11 +205,11 @@ pub struct DomainModel(Arc<Accepted>);
 /// accepted.
 #[derive(Debug)]
 struct Accepted {
-    model: Model,
+    model: ModelData,
     facets: Facets,
 }
 
-impl Model {
+impl ModelData {
     pub(crate) fn entity(&self, id: EntityId) -> &EntityData {
         &self.entities[id.0]
     }
@@ -222,7 +222,7 @@ impl Model {
         &self.entity(id.entity).declared_relationships[id.position]
     }
 
-    pub(crate) fn value_object(&self, id: ValueObjectId) -> &OccurrenceData {
+    pub(crate) fn value_object(&self, id: ValueObjectId) -> &ValueObjectData {
         &self.entity(id.entity).declared_value_objects[id.position]
     }
 
@@ -241,11 +241,11 @@ impl EntityData {
 }
 
 impl CandidateDomainModel {
-    pub(crate) fn new(model: Model) -> Self {
+    pub(crate) fn new(model: ModelData) -> Self {
         Self(model)
     }
 
-    pub(crate) fn model(&self) -> &Model {
+    pub(crate) fn model(&self) -> &ModelData {
         &self.0
     }
 
@@ -258,7 +258,7 @@ impl CandidateDomainModel {
 }
 
 impl DomainModel {
-    pub(crate) fn model(&self) -> &Model {
+    pub(crate) fn model(&self) -> &ModelData {
         &self.0.model
     }
 

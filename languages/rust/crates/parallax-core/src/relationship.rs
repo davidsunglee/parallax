@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
-    AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityId, EntityIdentity,
-    EntityMetadata, FieldPosition, Issue, JoinMetadata, ModelElement, Multiplicity,
+    AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, CandidateEntity, EntityId,
+    EntityIdentity, EntityMetadata, FieldPosition, Issue, JoinMetadata, ModelElement, Multiplicity,
     RelationshipCardinality, RelationshipId, RelationshipKind, RelationshipMetadata, issue_codes,
 };
 
@@ -415,7 +415,7 @@ fn navigation(relationship: Relationship<'_>) -> RelationshipNavigation {
             )
         }
     };
-    let position = |entity: EntityMetadata<'_, Candidate>, attribute: AttributeMetadata<'_>| {
+    let position = |entity: CandidateEntity<'_>, attribute: AttributeMetadata<'_>| {
         let field = entity.field_named(attribute.name());
         field.unwrap_or_else(|| unreachable!())
     };

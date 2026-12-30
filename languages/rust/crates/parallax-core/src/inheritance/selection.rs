@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityId, EntityIdentity, EntityMetadata, Spelled};
+use crate::model::{EntityId, EntityIdentity, EntityLookup, EntityMetadata};
 
 /// A Subtype Selection as a query states it: the entities its alternatives
 /// spell, bare or canonical, in any order, which its equality ignores.
@@ -114,18 +114,14 @@ pub(crate) fn resolve<'m>(
         .alternatives
         .iter()
         .enumerate()
-        .find_map(|(at, spelling)| {
-            selection.alternatives[..at]
-                .contains(spelling)
-                .then_some(spelling)
-        })
+        .find_map(|(at, name)| selection.alternatives[..at].contains(name).then_some(name))
     {
         return Err(duplicate(repeated));
     }
     let alternatives = selection
         .alternatives
         .iter()
-        .map(|spelling| spelled(position, spelling))
+        .map(|name| alternative_named(position, name))
         .collect::<Result<Vec<_>, _>>()?;
     if let Some(repeated) = alternatives
         .iter()
@@ -232,22 +228,25 @@ fn duplicate(entity: &str) -> Error {
     )
 }
 
-/// The entity `spelling` names, which a Subtype Selection's alternative
-/// must name alone.
-fn spelled<'m>(position: EntityMetadata<'m>, spelling: &str) -> Result<EntityMetadata<'m>, Error> {
-    match position.spelled(spelling) {
-        Spelled::One(entity) => Ok(entity),
-        Spelled::Ambiguous => Err(Error::new(
+/// The entity `name` names, which a Subtype Selection's alternative must
+/// name alone.
+fn alternative_named<'m>(
+    position: EntityMetadata<'m>,
+    name: &str,
+) -> Result<EntityMetadata<'m>, Error> {
+    match position.lookup_entity(name) {
+        EntityLookup::Found(entity) => Ok(entity),
+        EntityLookup::Ambiguous => Err(Error::new(
             ErrorKind::Usage,
             "reference-ambiguous-entity-name",
             format!(
-                "the Subtype Selection spells {spelling}, which entities of several namespaces share"
+                "the Subtype Selection spells {name}, which entities of several namespaces share"
             ),
         )),
-        Spelled::Unknown => Err(Error::new(
+        EntityLookup::Unknown => Err(Error::new(
             ErrorKind::Usage,
             "entity-not-in-model",
-            format!("the model holds no entity {spelling}, which a Subtype Selection names"),
+            format!("the model holds no entity {name}, which a Subtype Selection names"),
         )),
     }
 }

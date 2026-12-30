@@ -5,28 +5,30 @@ use std::any::TypeId;
 use std::collections::HashMap;
 
 use super::{ResolutionIssue, collisions};
-use crate::model::domain_model::{EntityData, NestedData, OccurrenceData, ShapeData, ShapeId};
+use crate::model::domain_model::{
+    EntityData, NestedValueObjectData, ShapeData, ShapeId, ValueObjectData,
+};
 use crate::model::identity::Name;
 use crate::model::issue::ModelElement;
 use crate::model::value_object::{
     ValueObjectDeclaration, ValueObjectOccurrence, ValueObjectSource,
 };
 
-/// The shapes of every entity's occurrences, and each entity's occurrences
-/// naming their shapes. A derived type is declared the first time an
+/// The shapes of every entity's occurrences, and the value objects each entity
+/// holds, naming their shapes. A derived type is declared the first time an
 /// occurrence names it, so a type that contains itself ends as a shape that
 /// names itself. A descriptor's shapes form a tree as deep as its document,
 /// and a worklist builds them without recursion either way.
 pub(super) fn interned(
     occurrences: Vec<Vec<ValueObjectOccurrence>>,
-) -> (Vec<ShapeData>, Vec<Vec<OccurrenceData>>) {
+) -> (Vec<ShapeData>, Vec<Vec<ValueObjectData>>) {
     let mut shapes = Shapes::default();
-    let occurrences = occurrences
+    let value_objects = occurrences
         .into_iter()
         .map(|occurrences| {
             occurrences
                 .into_iter()
-                .map(|occurrence| OccurrenceData {
+                .map(|occurrence| ValueObjectData {
                     shape: shapes.intern(occurrence.source),
                     name: occurrence.name,
                     column: occurrence.column,
@@ -36,7 +38,7 @@ pub(super) fn interned(
                 .collect()
         })
         .collect();
-    (shapes.built(), occurrences)
+    (shapes.built(), value_objects)
 }
 
 #[derive(Default)]
@@ -72,10 +74,10 @@ impl Shapes {
 
     fn built(mut self) -> Vec<ShapeData> {
         while let Some((id, declaration)) = self.pending.pop() {
-            let nested: Vec<NestedData> = declaration
+            let nested: Vec<NestedValueObjectData> = declaration
                 .nested
                 .into_iter()
-                .map(|nested| NestedData {
+                .map(|nested| NestedValueObjectData {
                     shape: self.intern(nested.source),
                     name: nested.name,
                     multiplicity: nested.multiplicity,
@@ -84,7 +86,11 @@ impl Shapes {
                 .collect();
             self.declared[id.0] = ShapeData {
                 attribute_by_name: by_name(declaration.attributes.iter().map(|a| &a.name)),
-                nested_by_name: by_name(nested.iter().map(|nested: &NestedData| &nested.name)),
+                nested_by_name: by_name(
+                    nested
+                        .iter()
+                        .map(|nested: &NestedValueObjectData| &nested.name),
+                ),
                 attributes: declaration.attributes,
                 nested,
             };
@@ -118,9 +124,9 @@ pub(super) fn collisions_in(entity: &EntityData, shapes: &[ShapeData]) -> Vec<Re
     let mut pending: Vec<Pending> = entity
         .declared_value_objects
         .iter()
-        .map(|occurrence| Pending {
-            path: vec![occurrence.name.clone()],
-            shape: occurrence.shape,
+        .map(|value_object| Pending {
+            path: vec![value_object.name.clone()],
+            shape: value_object.shape,
             enclosing: Vec::new(),
         })
         .collect();

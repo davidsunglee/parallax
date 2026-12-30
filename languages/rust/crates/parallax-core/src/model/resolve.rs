@@ -8,8 +8,8 @@ use super::declaration::{
 };
 use super::domain_model::{
     AsOfAxisData, AttributeId, CandidateDomainModel, EntityData, EntityId, IndexData, JoinData,
-    JoinSource, Model, OccurrenceData, OrderData, RelationshipData, RelationshipForm,
-    RelationshipId, ShapeData, ValueObjectId,
+    JoinSource, ModelData, RelationshipData, RelationshipForm, RelationshipId,
+    RelationshipOrderData, ShapeData, ValueObjectData, ValueObjectId,
 };
 use super::family::{EntityReference, Inheritance};
 use super::identity::{EntityIdentity, Name};
@@ -71,13 +71,13 @@ pub(crate) fn resolve(
                 (entities, issues, missing, relationships, occurrences)
             },
         );
-    let (shapes, occurrences) = value_objects::interned(occurrences);
+    let (shapes, value_objects) = value_objects::interned(occurrences);
     let entities: Vec<EntityData> = entities
         .into_iter()
-        .zip(occurrences)
+        .zip(value_objects)
         .enumerate()
-        .map(|(position, (entity, occurrences))| {
-            with_value_objects(entity, EntityId(position), occurrences)
+        .map(|(position, (entity, value_objects))| {
+            with_value_objects(entity, EntityId(position), value_objects)
         })
         .collect();
     let shape_issues: Vec<ResolutionIssue> = entities
@@ -276,23 +276,23 @@ fn relationship_positions(
     )
 }
 
-/// The entity with its value object occurrences, each naming its shape.
+/// The entity with the value objects it holds, each naming its shape.
 fn with_value_objects(
     entity: EntityData,
     id: EntityId,
-    occurrences: Vec<OccurrenceData>,
+    value_objects: Vec<ValueObjectData>,
 ) -> EntityData {
-    let (value_objects, value_object_by_name) = positions(
-        &occurrences,
-        |occurrence| &occurrence.name,
+    let (value_object_ids, value_object_by_name) = positions(
+        &value_objects,
+        |value_object| &value_object.name,
         |position| ValueObjectId {
             entity: id,
             position,
         },
     );
     EntityData {
-        declared_value_objects: occurrences,
-        value_objects,
+        declared_value_objects: value_objects,
+        value_objects: value_object_ids,
         value_object_by_name,
         ..entity
     }
@@ -743,7 +743,7 @@ impl MissingComponent {
     /// it names no attribute the entity has. The entity's populated
     /// membership answers an inherited name; only a name it lacks walks
     /// every declaration of each ancestor.
-    fn issue(&self, model: &Model) -> ResolutionIssue {
+    fn issue(&self, model: &ModelData) -> ResolutionIssue {
         let entity = model.entity(self.entity);
         let is_inherited = entity.attribute_by_name.contains_key(&self.component)
             || inherited(model, self.entity, &self.component).is_some();
@@ -781,7 +781,7 @@ impl MissingComponent {
 /// depend on which of two declarations of one identity resolution kept. An
 /// entity whose parent links meet a cycle inherits nothing, as population
 /// left it only its own fields and its own root.
-fn inherited(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
+fn inherited(model: &ModelData, entity: EntityId, name: &str) -> Option<AttributeId> {
     let data = model.entity(entity);
     if data.parent().is_some() && data.root == entity {
         return None;
@@ -805,7 +805,7 @@ fn inherited(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId>
     None
 }
 
-fn declared_attribute(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
+fn declared_attribute(model: &ModelData, entity: EntityId, name: &str) -> Option<AttributeId> {
     model
         .entity(entity)
         .declared_attributes
@@ -817,7 +817,7 @@ fn declared_attribute(model: &Model, entity: EntityId, name: &str) -> Option<Att
 /// The entity a resolved reference names and every later entity of its
 /// identity: a reference resolves to the first, and entities are in identity
 /// order.
-fn bearers(model: &Model, first: EntityId) -> impl Iterator<Item = EntityId> + '_ {
+fn bearers(model: &ModelData, first: EntityId) -> impl Iterator<Item = EntityId> + '_ {
     let identity = &model.entity(first).identity;
     (first.0..model.entities.len())
         .take_while(move |&position| &model.entities[position].identity == identity)
@@ -826,7 +826,7 @@ fn bearers(model: &Model, first: EntityId) -> impl Iterator<Item = EntityId> + '
 
 /// The attribute the entity has under the name, its own or inherited, asked
 /// of every declaration bearing its identity.
-fn applicable_attribute(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
+fn applicable_attribute(model: &ModelData, entity: EntityId, name: &str) -> Option<AttributeId> {
     bearers(model, entity).find_map(|bearer| {
         model
             .entity(bearer)
@@ -841,7 +841,7 @@ fn applicable_attribute(model: &Model, entity: EntityId, name: &str) -> Option<A
 /// issue of every reference that does not resolve. A relationship with such
 /// an issue is left out, and resolution refuses the model.
 fn resolved_relationships(
-    model: &Model,
+    model: &ModelData,
     declared: &[Vec<RelationshipDeclaration>],
 ) -> (Vec<Vec<RelationshipData>>, Vec<ResolutionIssue>) {
     declared
@@ -889,7 +889,7 @@ fn gather<T>(
 /// every entity's declared relationships, and the relationship's owner and
 /// element.
 struct References<'r> {
-    model: &'r Model,
+    model: &'r ModelData,
     declared: &'r [Vec<RelationshipDeclaration>],
     owner: EntityId,
     element: ModelElement,
@@ -940,7 +940,7 @@ impl References<'_> {
                 .peer(reached, relationship, &mut misses)
                 .map(|reverse_of| RelationshipForm::Reverse { reverse_of }),
         };
-        let order_by: Vec<Option<OrderData>> = relationship
+        let order_by: Vec<Option<RelationshipOrderData>> = relationship
             .order_by
             .iter()
             .map(|term| misses.order(self, reached, term))
@@ -1014,9 +1014,9 @@ impl Misses {
         references: &References<'_>,
         entity: EntityId,
         term: &OrderDeclaration,
-    ) -> Option<OrderData> {
+    ) -> Option<RelationshipOrderData> {
         self.attribute(references, entity, &term.attribute)
-            .map(|attribute| OrderData {
+            .map(|attribute| RelationshipOrderData {
                 attribute,
                 direction: term.direction,
                 nulls: term.nulls,
@@ -1033,7 +1033,7 @@ fn populated(
     entities: Vec<EntityData>,
     by_identity: HashMap<EntityIdentity, EntityId>,
     shapes: Vec<ShapeData>,
-) -> Model {
+) -> ModelData {
     let subtypes: Vec<(EntityId, EntityId)> = rooted_ancestry_order(&entities)
         .into_iter()
         .filter_map(|id| entities[id.0].parent().map(|parent| (id, parent)))
@@ -1043,7 +1043,7 @@ fn populated(
         let membership = Membership::inherited(&entities[parent.0], &entities[id.0]);
         membership.apply(&mut entities[id.0]);
     }
-    Model {
+    ModelData {
         entities,
         by_identity,
         shapes,
