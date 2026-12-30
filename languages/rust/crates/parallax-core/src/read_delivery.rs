@@ -134,9 +134,9 @@ fn captured_type((entity, field): (EntityMetadata<'_>, FieldPosition)) -> Option
         .then(|| extracted_type(entity.field(field).neutral_type()))
 }
 
-/// The rows one fetch returned that the read delivers as a concrete's,
-/// read by field: the statement's result set, and each such row's index in
-/// it and concrete; none where the fetch ran no statement, as one at a back
+/// The rows one fetch returned that the read resolved to a concrete, read
+/// by field: the statement's result set, and each such row's index in it
+/// and concrete; none where the fetch ran no statement, as one at a back
 /// reference never does and one whose parent entries hold no key to look up
 /// does not. A row its family tag classifies is no row of the fetch: it is
 /// decoded, grouped and followed nowhere.
@@ -144,12 +144,12 @@ struct FetchedRows(Option<FetchedResultSet>);
 
 struct FetchedResultSet {
     returned: ReturnedResultSet,
-    delivered: DeliveredRowIndices,
+    resolved: ResolvedRowIndices,
 }
 
-/// Which rows of a result set the read delivers objects of, in fetched
+/// Which rows of a result set the read resolved to a concrete, in fetched
 /// order: none a page leaves out, and none its family tag classifies.
-enum DeliveredRowIndices {
+enum ResolvedRowIndices {
     /// Its leading rows, each of the template's one concrete.
     Leading(usize),
     /// Each row's index in the result set and its concrete's index among
@@ -158,26 +158,26 @@ enum DeliveredRowIndices {
 }
 
 impl FetchedRows {
-    /// The first `delivered` rows of `returned`, each filed under the
+    /// The first `examined` rows of `returned`, each filed under the
     /// concrete its variant cell names, and each whose tag names no concrete
     /// the read selects or cannot be read. No row past them is classified,
     /// decoded, published or followed below.
     fn of(
         model: &DomainModel,
         returned: ReturnedResultSet,
-        delivered: usize,
+        examined: usize,
     ) -> (Self, Vec<UnresolvedFamilyRow>) {
         let ReturnedResultSet {
             template,
             result_set,
         } = &returned;
-        let delivered = delivered.min(returned.len());
-        let (delivered, classified) = match template.variant_cell() {
-            None => (DeliveredRowIndices::Leading(delivered), Vec::new()),
+        let examined = examined.min(returned.len());
+        let (resolved, classified) = match template.variant_cell() {
+            None => (ResolvedRowIndices::Leading(examined), Vec::new()),
             Some(cell) => {
-                let mut listed = Vec::with_capacity(delivered);
+                let mut listed = Vec::with_capacity(examined);
                 let mut classified = Vec::new();
-                for row in 0..delivered {
+                for row in 0..examined {
                     let tag = result_set.row(row).value(cell, NeutralType::String).ok();
                     match tag
                         .as_ref()
@@ -190,13 +190,10 @@ impl FetchedRows {
                         }),
                     }
                 }
-                (DeliveredRowIndices::Listed(listed.into()), classified)
+                (ResolvedRowIndices::Listed(listed.into()), classified)
             }
         };
-        let fetched = FetchedResultSet {
-            returned,
-            delivered,
-        };
+        let fetched = FetchedResultSet { returned, resolved };
         (Self(Some(fetched)), classified)
     }
 
@@ -229,13 +226,13 @@ impl FetchedRows {
         self.0.as_ref().unwrap_or_else(|| unreachable!())
     }
 
-    /// How many rows the read delivers as a concrete's.
+    /// How many rows the read resolved to a concrete.
     fn len(&self) -> usize {
         self.0
             .as_ref()
-            .map_or(0, |fetched| match &fetched.delivered {
-                DeliveredRowIndices::Leading(delivered) => *delivered,
-                DeliveredRowIndices::Listed(rows) => rows.len(),
+            .map_or(0, |fetched| match &fetched.resolved {
+                ResolvedRowIndices::Leading(count) => *count,
+                ResolvedRowIndices::Listed(rows) => rows.len(),
             })
     }
 
@@ -245,7 +242,7 @@ impl FetchedRows {
     fn single_concrete(&self, position_entity: EntityMetadata<'_>) -> Option<EntityId> {
         match &self.0 {
             None => (!position_entity.is_abstract()).then(|| position_entity.id()),
-            Some(fetched) => matches!(fetched.delivered, DeliveredRowIndices::Leading(_))
+            Some(fetched) => matches!(fetched.resolved, ResolvedRowIndices::Leading(_))
                 .then(|| fetched.returned.template.concretes()[0].entity),
         }
     }
@@ -253,13 +250,10 @@ impl FetchedRows {
     /// The index in the result set of the row at `row`, and its concrete
     /// with each of its fields' cells.
     fn located(&self, row: usize) -> (usize, &MappedConcrete) {
-        let FetchedResultSet {
-            returned,
-            delivered,
-        } = self.result_set();
-        let (fetched, concrete) = match delivered {
-            DeliveredRowIndices::Leading(_) => (row, 0),
-            DeliveredRowIndices::Listed(rows) => (rows[row].0 as usize, rows[row].1 as usize),
+        let FetchedResultSet { returned, resolved } = self.result_set();
+        let (fetched, concrete) = match resolved {
+            ResolvedRowIndices::Leading(_) => (row, 0),
+            ResolvedRowIndices::Listed(rows) => (rows[row].0 as usize, rows[row].1 as usize),
         };
         (fetched, &returned.template.concretes()[concrete])
     }
@@ -996,8 +990,8 @@ impl FetchedGraphBuilder<'_> {
                     (FetchedRows(None), Vec::new())
                 } else {
                     let returned = result_sets.next().unwrap_or_else(|| unreachable!());
-                    let delivered = returned.len();
-                    FetchedRows::of(self.model, returned, delivered)
+                    let examined = returned.len();
+                    FetchedRows::of(self.model, returned, examined)
                 };
                 self.invalidate(
                     parent,
