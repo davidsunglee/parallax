@@ -894,17 +894,18 @@ sort_key_tuples! {
     (first, second, third, fourth, fifth, sixth),
 }
 
-/// The scope a relationship's or a list quantifier's closure binds, reaching
-/// the entity or element `T`. Its lifetime is fresh for each closure, so the
-/// closure's predicate differs in type from that of every enclosing scope,
-/// even one reaching `T` too.
+/// The scope a relationship's, a subtype test's or a list quantifier's
+/// closure binds, reaching the entity or element `T`. Its lifetime is fresh
+/// for each closure, so the closure's predicate differs in type from that of
+/// every enclosing scope, even one reaching `T` too.
 pub struct BoundScope<'s, T>(PhantomData<(Invariant<'s>, fn() -> T)>);
 
 /// A type invariant in `'s`, so no other lifetime stands in for it.
 type Invariant<'s> = fn(&'s ()) -> &'s ();
 
-/// The tokens a relationship's closure receives: the target's fields,
-/// building predicates of the closure's own scope.
+/// The tokens a relationship's or a subtype test's closure receives: the
+/// fields of the entity `T`, the relationship's target or the subtype tested
+/// for, building predicates of the closure's own scope.
 pub struct RelationshipScope<'s, T: Entity> {
     fields: T::Fields<BoundScope<'s, T>>,
 }

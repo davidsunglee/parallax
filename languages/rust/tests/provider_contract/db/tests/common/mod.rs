@@ -143,9 +143,9 @@ pub fn sampled(
     assert!(serving.next().is_none(), "each pool has one source");
     match sample {
         PoolSample::Available {
-            measurements,
+            measurements: metrics,
             readiness,
-        } => Some((measurements, readiness)),
+        } => Some((metrics, readiness)),
         PoolSample::Detached => None,
         PoolSample::Unavailable(error) => panic!("the pool can be read: {error}"),
     }

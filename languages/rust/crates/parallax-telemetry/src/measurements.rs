@@ -339,11 +339,15 @@ impl Measurements {
 
     /// Sets each gauge of the pool `source` reads, where it can be read.
     fn set_gauges(&self, source: &dyn PoolMetricsSource) {
-        if let PoolSample::Available { measurements, .. } = source.sample() {
+        if let PoolSample::Available {
+            measurements: metrics,
+            ..
+        } = source.sample()
+        {
             self.describe();
             let pool = self.pool(PoolKey::of(source));
             for (key, gauge) in pool.gauges.iter().zip(POOL_GAUGES) {
-                let connections = (gauge.reads)(&measurements);
+                let connections = (gauge.reads)(&metrics);
                 gauge_of(key).set(u32::try_from(connections).unwrap_or(u32::MAX));
             }
         }

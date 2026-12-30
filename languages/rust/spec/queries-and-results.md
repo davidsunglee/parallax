@@ -38,7 +38,7 @@ core's names:
 | `Field<S, T, R = TopLevelField>` | The token of one field of type `T`. `NestedField` marks a field a value object or a list element holds | A path to a field |
 | `ElementScope<'s, L>` | What a list quantifier's closure receives: the element's fields, or a scalar element's own token | A bound scope |
 | `ToOne<S, T>`, `ToMany<S, T>` | What a relationship method returns, by its cardinality | Relationship |
-| `RelationshipScope<'s, T>` | What a relationship's closure receives: `T`'s fields, building predicates of the scope `BoundScope<'s, T>` that closure binds | A bound scope |
+| `RelationshipScope<'s, T>` | What a relationship's closure, and that of `is_a_where`, receives: `T`'s fields, building predicates of the scope `BoundScope<'s, T>` that closure binds | A bound scope |
 | `Predicate<T>` | What a `filter` or quantifier closure returns | Predicate |
 | `IncludePath<T>` | What an `include` closure returns | Include Path |
 | `SortKey<T>` | What an `order_by` closure returns | Sort Key |
