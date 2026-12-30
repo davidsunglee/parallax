@@ -428,9 +428,10 @@ pub(super) enum WriteCoalescing {
     /// [`TemporalChange::editing`] bounds where the write edits a
     /// still-pending opening.
     Open(Option<TemporalChange>),
-    /// It deletes an object whose insertion is still pending, which no
-    /// write buffered since follows, or destroys all of the coverage that
-    /// insertion opens, which cancels that insertion.
+    /// It cancels the pending insertion of its object: it deletes the object,
+    /// and no write buffered since follows the insertion for a reason other
+    /// than writing that object, or it destroys all of the coverage the
+    /// insertion opens.
     CancelOpening(usize),
     /// It deletes an object whose deletion is already pending.
     Repeat(usize),
