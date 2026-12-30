@@ -24,7 +24,7 @@ use parallax_core::{
 };
 
 use crate::edited::Edited;
-use crate::entity::{Accessed, Entity, Tokens};
+use crate::entity::{Entity, Tokens, Traversal};
 use crate::family::AbstractEntity;
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal, Versioned};
 use crate::read::{FieldReader, FieldWriter};
@@ -1120,7 +1120,7 @@ impl<T: Entity> Node<T> {
     ///
     /// [`Unloaded`] when the read did not include the view at the node's
     /// path, and for a path naming more than one relationship.
-    pub fn view<P: Accessed>(
+    pub fn view<P: Traversal>(
         &self,
         path: impl FnOnce(&T::Paths<T>) -> P,
     ) -> Result<P::Loaded, Unloaded> {

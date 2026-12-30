@@ -786,7 +786,7 @@ fn accessor(relationship: &RelationshipInput, token: &TokenStream) -> (TokenStre
     );
     let returned = quote! {
         ::core::result::Result<
-            <#token as ::parallax::__private::Accessed>::Loaded,
+            <#token as ::parallax::__private::Traversal>::Loaded,
             ::parallax::Unloaded,
         >
     };
@@ -797,7 +797,7 @@ fn accessor(relationship: &RelationshipInput, token: &TokenStream) -> (TokenStre
         },
         quote! {
             fn #method(&self) -> #returned {
-                <#token as ::parallax::__private::Accessed>::load(self, #name)
+                <#token as ::parallax::__private::Traversal>::load(self, #name)
             }
         },
     )

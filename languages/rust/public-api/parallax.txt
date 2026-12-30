@@ -892,7 +892,7 @@ pub fn parallax::Node<T>::tx_start(&self) -> parallax_core::value::scalar::times
 pub fn parallax::Node<T>::valid_end(&self) -> parallax_core::temporal_read::TemporalBound where <T as parallax::Entity>::FrameworkOwned: Bitemporal
 pub fn parallax::Node<T>::valid_start(&self) -> parallax_core::value::scalar::timestamp::Timestamp where <T as parallax::Entity>::FrameworkOwned: Bitemporal
 pub fn parallax::Node<T>::version(&self) -> parallax_core::version::Version where <T as parallax::Entity>::FrameworkOwned: Versioned
-pub fn parallax::Node<T>::view<P: Accessed>(&self, impl core::ops::function::FnOnce(&<T as parallax::Entity>::Paths) -> P) -> core::result::Result<<P as >::Loaded, parallax::Unloaded>
+pub fn parallax::Node<T>::view<P: Traversal>(&self, impl core::ops::function::FnOnce(&<T as parallax::Entity>::Paths) -> P) -> core::result::Result<<P as >::Loaded, parallax::Unloaded>
 impl<R: parallax::Representation> core::clone::Clone for parallax::Node<R>
 pub fn parallax::Node<R>::clone(&self) -> Self
 impl<R: parallax::Representation> core::fmt::Debug for parallax::Node<R>

@@ -1294,18 +1294,18 @@ fn order_accessors() -> proc_macro2::TokenStream {
         #[doc = "The relationship accessors of a [`Node`](::parallax::Node) of [`Order`]. Each answers for what the node's read included at the path that reached the node, and returns `Err(Unloaded)` for a relationship it did not include there."]
         pub trait OrderRelationships {
             #[doc = "What the `customer` relationship reaches, of `Customer`.\n\n# Errors\n\n[`Unloaded`](::parallax::Unloaded) when the node's read did not include the relationship at the path that reached the node."]
-            fn r#customer(&self) -> ::core::result::Result< <#customer as ::parallax::__private::Accessed>::Loaded, ::parallax::Unloaded,>;
+            fn r#customer(&self) -> ::core::result::Result< <#customer as ::parallax::__private::Traversal>::Loaded, ::parallax::Unloaded,>;
             #[doc = "What the `order_lines` relationship reaches, of `Line`.\n\n# Errors\n\n[`Unloaded`](::parallax::Unloaded) when the node's read did not include the relationship at the path that reached the node."]
-            fn order_lines(&self) -> ::core::result::Result< <#lines as ::parallax::__private::Accessed>::Loaded, ::parallax::Unloaded,>;
+            fn order_lines(&self) -> ::core::result::Result< <#lines as ::parallax::__private::Traversal>::Loaded, ::parallax::Unloaded,>;
         }
 
         #[automatically_derived]
         impl OrderRelationships for ::parallax::Node<Order> {
-            fn r#customer(&self) -> ::core::result::Result< <#customer as ::parallax::__private::Accessed>::Loaded, ::parallax::Unloaded,> {
-                <#customer as ::parallax::__private::Accessed>::load(self, "buyer")
+            fn r#customer(&self) -> ::core::result::Result< <#customer as ::parallax::__private::Traversal>::Loaded, ::parallax::Unloaded,> {
+                <#customer as ::parallax::__private::Traversal>::load(self, "buyer")
             }
-            fn order_lines(&self) -> ::core::result::Result< <#lines as ::parallax::__private::Accessed>::Loaded, ::parallax::Unloaded,> {
-                <#lines as ::parallax::__private::Accessed>::load(self, "orderLines")
+            fn order_lines(&self) -> ::core::result::Result< <#lines as ::parallax::__private::Traversal>::Loaded, ::parallax::Unloaded,> {
+                <#lines as ::parallax::__private::Traversal>::load(self, "orderLines")
             }
         }
 
@@ -1446,7 +1446,7 @@ fn self_in_a_target_names_the_entity_in_every_generated_item() {
         for generated in [
             quote!(type Type = #target;),
             quote!(-> ::parallax::ToOne<S, #target>),
-            quote!(<::parallax::ToOne<Desk, #target> as ::parallax::__private::Accessed>::load),
+            quote!(<::parallax::ToOne<Desk, #target> as ::parallax::__private::Traversal>::load),
         ] {
             let generated = generated.to_string();
             assert!(output.contains(&generated), "{generated}\n{output}");
