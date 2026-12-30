@@ -16,7 +16,7 @@ use crate::temporal_read::TemporalEdge;
 use crate::value::Value;
 
 use super::rows::cell_refusal;
-use super::{FetchRows, IndexList, ObjectLocation, ObjectLocations, ordinal, read_index};
+use super::{FetchedRows, IndexList, ObjectLocation, ObjectLocations, ordinal, read_index};
 
 /// Where a fetched row is before it is decoded: the fetch that returned
 /// it, and its index among that fetch's rows.
@@ -34,8 +34,8 @@ pub(super) struct ConcreteRows {
 }
 
 enum RowLocations {
-    /// Every row the fetch at this index returned, in fetched order: the
-    /// rows of a concrete one fetch alone reads.
+    /// Every row of the fetch at this index, in fetched order: the rows of
+    /// a concrete one fetch alone reads.
     WholeFetch(u32),
     /// One location of each logical row, or of each unequal observation of
     /// one, in the order the fetches returned them.
@@ -43,9 +43,9 @@ enum RowLocations {
 }
 
 impl ConcreteRows {
-    pub(super) fn len(&self, fetch_rows: &[FetchRows]) -> usize {
+    pub(super) fn len(&self, fetched_rows: &[FetchedRows]) -> usize {
         match &self.rows {
-            RowLocations::WholeFetch(fetch) => fetch_rows[*fetch as usize].len(),
+            RowLocations::WholeFetch(fetch) => fetched_rows[*fetch as usize].len(),
             RowLocations::Deduplicated(rows) => rows.len(),
         }
     }
@@ -71,7 +71,7 @@ pub(super) struct FetchedRowConflict {
 
 /// What identifies a logical row within its family: its key, and for a
 /// milestone its Edge, so that two milestones of one object never collapse.
-type LogicalRow = (ModelObjectKey, Option<TemporalEdge>);
+type LogicalRowKey = (ModelObjectKey, Option<TemporalEdge>);
 
 /// Each concrete entity's rows, in the order the read first reached it,
 /// where each fetch's rows are as objects, and the logical rows observed
@@ -86,13 +86,13 @@ pub(super) struct GroupedRows {
 
 /// One concrete's rows while they are grouped: every row of one fetch, or
 /// the rows listed.
-struct PendingArena {
+struct PendingConcreteRows {
     entity: EntityId,
     whole_fetch: Option<u32>,
     listed: Vec<RowLocation>,
 }
 
-/// The rows `fetch_rows` holds, a fetch each of `plan`'s, grouped by
+/// The rows `fetched_rows` holds, a fetch each of `plan`'s, grouped by
 /// concrete entity. A family one fetch reads, every row of one concrete,
 /// groups as that fetch's rows; the rows of any other family are filed
 /// under each row's own concrete. Where several fetches read a family, its
@@ -104,13 +104,13 @@ struct PendingArena {
 pub(super) fn group_by_concrete(
     model: &DomainModel,
     plan: &ReadPlan,
-    fetch_rows: &[FetchRows],
+    fetched_rows: &[FetchedRows],
 ) -> Result<GroupedRows, Error> {
     let tree = plan.includes();
     let position_entity = |fetch: u32| tree.entity(plan.fetch(fetch).tree_position);
     let mut families: Vec<(EntityId, Vec<u32>)> = Vec::new();
     for fetch in
-        (0..read_index(fetch_rows.len())).filter(|&fetch| plan.fetch(fetch).request.is_some())
+        (0..read_index(fetched_rows.len())).filter(|&fetch| plan.fetch(fetch).request.is_some())
     {
         let family = model
             .entity_by_id(position_entity(fetch))
@@ -122,21 +122,21 @@ pub(super) fn group_by_concrete(
         }
     }
     let mut fetch_locations: Vec<Option<ObjectLocations>> =
-        fetch_rows.iter().map(|_| None).collect();
-    let mut arenas: Vec<PendingArena> = Vec::new();
+        fetched_rows.iter().map(|_| None).collect();
+    let mut pending: Vec<PendingConcreteRows> = Vec::new();
     let mut conflicts = Vec::new();
     for (family, fetches) in families {
         let single = |fetch: u32| {
-            fetch_rows[fetch as usize].single_concrete(model.entity_by_id(position_entity(fetch)))
+            fetched_rows[fetch as usize].single_concrete(model.entity_by_id(position_entity(fetch)))
         };
         if let [fetch] = fetches[..]
             && let Some(entity) = single(fetch)
         {
             fetch_locations[fetch as usize] = Some(ObjectLocations::SingleConcrete {
-                arena: read_index(arenas.len()),
-                objects: IndexList::First(read_index(fetch_rows[fetch as usize].len())),
+                arena: read_index(pending.len()),
+                objects: IndexList::First(read_index(fetched_rows[fetch as usize].len())),
             });
-            arenas.push(PendingArena {
+            pending.push(PendingConcreteRows {
                 entity,
                 whole_fetch: Some(fetch),
                 listed: Vec::new(),
@@ -145,10 +145,10 @@ pub(super) fn group_by_concrete(
         }
         let root = model.entity_by_id(family);
         let keyed_rows = fetches.len() > 1;
-        let mut keyed: HashMap<LogicalRow, Vec<ObjectLocation>> = HashMap::new();
+        let mut keyed: HashMap<LogicalRowKey, Vec<ObjectLocation>> = HashMap::new();
         for fetch in fetches {
-            let rows = &fetch_rows[fetch as usize];
-            let declared = single(fetch).map(|concrete| arena_of(&mut arenas, concrete));
+            let rows = &fetched_rows[fetch as usize];
+            let declared = single(fetch).map(|concrete| arena_of(&mut pending, concrete));
             let mut locations = Vec::with_capacity(rows.len());
             for row in 0..rows.len() {
                 let fetched = RowLocation {
@@ -159,7 +159,7 @@ pub(super) fn group_by_concrete(
                     .then(|| compared_key(model, root, rows, row))
                     .flatten()
                     .map(|key| keyed.entry(key).or_default());
-                locations.push(filed(model, fetch_rows, &mut arenas, observed, fetched)?);
+                locations.push(filed(model, fetched_rows, &mut pending, observed, fetched)?);
             }
             fetch_locations[fetch as usize] = Some(ObjectLocations::of(locations, declared));
         }
@@ -171,12 +171,12 @@ pub(super) fn group_by_concrete(
         );
     }
     conflicts.sort_by_key(|conflict| ordinal(conflict.objects[0]));
-    let concrete_rows = arenas
+    let concrete_rows = pending
         .into_iter()
-        .map(|arena| ConcreteRows {
-            entity: arena.entity,
-            rows: arena.whole_fetch.map_or_else(
-                || RowLocations::Deduplicated(arena.listed.into()),
+        .map(|group| ConcreteRows {
+            entity: group.entity,
+            rows: group.whole_fetch.map_or_else(
+                || RowLocations::Deduplicated(group.listed.into()),
                 RowLocations::WholeFetch,
             ),
         })
@@ -197,9 +197,9 @@ pub(super) fn group_by_concrete(
 fn compared_key(
     model: &DomainModel,
     root: EntityMetadata<'_>,
-    rows: &FetchRows,
+    rows: &FetchedRows,
     row: usize,
-) -> Option<LogicalRow> {
+) -> Option<LogicalRowKey> {
     let fetched = rows.fetched_row(model, row);
     let key = ModelObjectKey::read(root, |field| fetched.stored(field)).ok()?;
     let edge = fetched.intervals().ok()?.map(|intervals| intervals.edge());
@@ -212,20 +212,20 @@ fn compared_key(
 /// else a new object of its concrete, which joins `observed`.
 fn filed(
     model: &DomainModel,
-    fetch_rows: &[FetchRows],
-    arenas: &mut Vec<PendingArena>,
+    fetched_rows: &[FetchedRows],
+    pending: &mut Vec<PendingConcreteRows>,
     observed: Option<&mut Vec<ObjectLocation>>,
     fetched: RowLocation,
 ) -> Result<ObjectLocation, Error> {
-    let concrete = fetch_rows[fetched.fetch as usize].concrete(fetched.row as usize);
-    let arena = arena_of(arenas, concrete.entity);
+    let concrete = fetched_rows[fetched.fetch as usize].concrete(fetched.row as usize);
+    let arena = arena_of(pending, concrete.entity);
     let held = observed.as_deref().map_or(Ok(None), |observed| {
-        equal(model, fetch_rows, (arenas, observed), (arena, fetched))
+        equal(model, fetched_rows, (pending, observed), (arena, fetched))
     })?;
     if let Some(held) = held {
         return Ok(held);
     }
-    let listed = &mut arenas[arena as usize].listed;
+    let listed = &mut pending[arena as usize].listed;
     listed.push(fetched);
     let location = ObjectLocation {
         arena,
@@ -237,19 +237,19 @@ fn filed(
     Ok(location)
 }
 
-/// The arena of `concrete` among `arenas` that lists its rows, added where
-/// the read has listed none yet.
-fn arena_of(arenas: &mut Vec<PendingArena>, concrete: EntityId) -> u32 {
-    let found = arenas
+/// The index of the arena decoded from the rows `pending` lists for
+/// `concrete`, which are added where the read has listed none yet.
+fn arena_of(pending: &mut Vec<PendingConcreteRows>, concrete: EntityId) -> u32 {
+    let found = pending
         .iter()
-        .position(|arena| arena.entity == concrete && arena.whole_fetch.is_none());
+        .position(|group| group.entity == concrete && group.whole_fetch.is_none());
     read_index(found.unwrap_or_else(|| {
-        arenas.push(PendingArena {
+        pending.push(PendingConcreteRows {
             entity: concrete,
             whole_fetch: None,
             listed: Vec::new(),
         });
-        arenas.len() - 1
+        pending.len() - 1
     }))
 }
 
@@ -258,13 +258,13 @@ fn arena_of(arenas: &mut Vec<PendingArena>, concrete: EntityId) -> u32 {
 /// values the row at `fetched` holds.
 fn equal(
     model: &DomainModel,
-    fetch_rows: &[FetchRows],
-    (arenas, observed): (&[PendingArena], &[ObjectLocation]),
+    fetched_rows: &[FetchedRows],
+    (pending, observed): (&[PendingConcreteRows], &[ObjectLocation]),
     (arena, fetched): (u32, RowLocation),
 ) -> Result<Option<ObjectLocation>, Error> {
     for &location in observed.iter().filter(|location| location.arena == arena) {
-        let held = arenas[arena as usize].listed[location.object as usize];
-        if differing(model, fetch_rows, held, fetched)?.is_empty() {
+        let held = pending[arena as usize].listed[location.object as usize];
+        if differing(model, fetched_rows, held, fetched)?.is_empty() {
             return Ok(Some(location));
         }
     }
@@ -276,11 +276,11 @@ fn equal(
 /// differ, in field order.
 pub(super) fn differing<'m>(
     model: &'m DomainModel,
-    fetch_rows: &[FetchRows],
+    fetched_rows: &[FetchedRows],
     left: RowLocation,
     right: RowLocation,
 ) -> Result<Vec<&'m str>, Error> {
-    let rows = |location: RowLocation| &fetch_rows[location.fetch as usize];
+    let rows = |location: RowLocation| &fetched_rows[location.fetch as usize];
     let concrete = |location: RowLocation| rows(location).concrete(location.row as usize).entity;
     let entity = model.entity_by_id(concrete(left));
     let unlike = (concrete(left) != concrete(right)).then_some(WIRE_TYPE_KEY);

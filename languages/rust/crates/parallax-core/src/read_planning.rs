@@ -88,13 +88,14 @@ pub(crate) struct Continuation {
 }
 
 /// The window a page's root statement reads: `rows` roots after the first
-/// `offset`, or for a stream page after its seek, of which it keeps at most
-/// `kept`. A lookahead root past `kept` says another root follows the page.
+/// `offset`, or for a stream page after its seek, of which it delivers at
+/// most `size`. A lookahead root past `size` says another root follows the
+/// page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PageRequest {
+struct PageWindow {
     rows: u64,
     offset: u64,
-    kept: u64,
+    size: u64,
 }
 
 /// What a read asks the database for one tree position, which each fetch
@@ -273,7 +274,7 @@ impl ReadPlan {
     /// by the primary key ascending and, for a milestone set, each As-Of
     /// Axis start ascending, Valid Time first, each unless a Sort Key
     /// already orders by it. The query's cap bounds the page's window, and
-    /// only the roots the page keeps reach any tree position below the
+    /// only the roots the page delivers reach any tree position below the
     /// root.
     ///
     /// # Errors
@@ -575,21 +576,22 @@ impl ReadPlan {
     /// position, and a page starting at or past the query's cap, read
     /// nothing.
     pub(crate) fn reads_roots(&self) -> bool {
-        !self.dormant && self.page_request().is_none_or(|request| request.rows > 0)
+        !self.dormant && self.page_window().is_none_or(|window| window.rows > 0)
     }
 
     /// How many of the `fetched` roots the root statement returned the read
-    /// keeps: all but a page's lookahead root.
-    pub(crate) fn kept(&self, fetched: usize) -> usize {
-        self.page_request().map_or(fetched, |request| {
-            usize::try_from(request.kept).map_or(fetched, |kept| fetched.min(kept))
+    /// delivers: all but a page's lookahead root, and fewer where a stream
+    /// ends at one before it.
+    pub(crate) fn delivered(&self, fetched: usize) -> usize {
+        self.page_window().map_or(fetched, |window| {
+            usize::try_from(window.size).map_or(fetched, |size| fetched.min(size))
         })
     }
 
     /// A page's window: its size and a lookahead root, or, where the cap
     /// leaves no more than a page after the roots before it, exactly that
     /// remainder.
-    fn page_request(&self) -> Option<PageRequest> {
+    fn page_window(&self) -> Option<PageWindow> {
         let (size, preceding, offset) = match &self.delivered_roots {
             DeliveredRoots::Page { size, offset } => (*size, *offset, *offset),
             DeliveredRoots::Stream { size, after } => {
@@ -602,11 +604,7 @@ impl ReadPlan {
             Some(remainder) if remainder <= size => remainder,
             _ => size.saturating_add(1),
         };
-        Some(PageRequest {
-            rows,
-            offset,
-            kept: size,
-        })
+        Some(PageWindow { rows, offset, size })
     }
 
     /// The predicate's operands, one for each placeholder its text writes,
@@ -627,13 +625,13 @@ impl ReadPlan {
     /// How many roots the root statement reads: the cap, or a page's
     /// window.
     pub(crate) fn root_rows(&self) -> u64 {
-        self.page_request()
-            .map_or(self.limit.unwrap_or(u64::MAX), |request| request.rows)
+        self.page_window()
+            .map_or(self.limit.unwrap_or(u64::MAX), |window| window.rows)
     }
 
     /// How many roots an offset page's root statement passes over.
     pub(crate) fn root_offset(&self) -> u64 {
-        self.page_request().map_or(0, |request| request.offset)
+        self.page_window().map_or(0, |window| window.offset)
     }
 }
 

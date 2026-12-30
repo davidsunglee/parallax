@@ -40,9 +40,9 @@ impl<'f> FetchedConcreteRows<'f> {
     pub fn rows(&self) -> impl Iterator<Item = FetchedRow<'f>> + use<'f> {
         let graph = self.graph;
         let concrete_rows = self.concrete_rows;
-        (0..concrete_rows.len(&graph.fetch_rows)).map(move |object| {
+        (0..concrete_rows.len(&graph.fetched_rows)).map(move |object| {
             let RowLocation { fetch, row } = concrete_rows.at(read_index(object));
-            graph.fetch_rows[fetch as usize].fetched_row(&graph.model, row as usize)
+            graph.fetched_rows[fetch as usize].fetched_row(&graph.model, row as usize)
         })
     }
 }
