@@ -13,7 +13,8 @@ use parallax_core::{
     AccessMode, Assignments, AuthoredPayload, Bind, Concurrency, DatabaseBinding, Dialect,
     EntityIdentity, Error, Location, ModelSelection, ObjectQuery, Predicate, ReadPlan, ReadPolicy,
     ReadPurpose, RetryPolicy, Route, Runtime, ServingModel, StatedKey, StatedRevision, Statement,
-    TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
+    TransactionEnd, TransactionOptions, TxnAttempt, Value, Version, WireInputs, WriteEvidence,
+    WriteIntent,
 };
 use scripted_port::{
     ACCOUNT, Answer, Bare, PortCall, ScriptedPort, ScriptedRows, WALLET, both, model, run,
@@ -94,7 +95,7 @@ fn transacting(port: &ScriptedPort, body: &impl AsyncFn(Txn<'_>)) -> Result<(), 
         Vec::new(),
     );
     let runtime = Arc::new(run(opening).unwrap());
-    let options = TxnOptions::default()
+    let options = TransactionOptions::default()
         .with_retry_policy(RetryPolicy::new(0))
         .with_concurrency_preference(Concurrency::Optimistic);
     run_woken(runtime.using_database_login().run_txn::<Bare, _, _>(

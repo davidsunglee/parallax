@@ -17,7 +17,7 @@ use account::Account;
 use animal::{Dog, Pet};
 use contact::{Address, Contact, Geo, Phone, Point};
 use parallax::prelude::*;
-use parallax::{Node, Numeric, Timestamp, TxnContext, Version};
+use parallax::{Node, Numeric, Timestamp, TransactionContext, Version};
 use position::Position;
 use shipment::Shipment;
 
@@ -79,7 +79,7 @@ fn undeclared(dog: &Node<Dog>, pet: Pet, owner: String, balance: Numeric) {
     let _ = Dog { pet, bark_volume: None, _type: "parallax.compatibility.Dog" };
 }
 
-async fn abstractly(tx: &TxnContext, pet: Pet) {
+async fn abstractly(tx: &TransactionContext, pet: Pet) {
     let _ = tx.insert(pet).await;
 }
 

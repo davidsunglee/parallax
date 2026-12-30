@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use parallax::{
     AttributeMetadata, DomainModel, EntityMetadata, InvalidRoot, Node, ObjectKey, Query,
-    ReadOnlyTxnContext, Readable, ScopedDatabase, StoredDataIssue, TemporalCoordinate, TemporalPin,
-    Timestamp, TxnContext, WireObject,
+    ReadOnlyTransactionContext, Readable, ScopedDatabase, StoredDataIssue, TemporalCoordinate,
+    TemporalPin, Timestamp, TransactionContext, WireObject,
 };
 use parallax_core::{AccessMode, WIRE_TYPE_KEY};
 use parallax_yaml_json::{Integer, JsonValue, Mapping, to_value};
@@ -384,8 +384,8 @@ pub(crate) enum Delivery {
 #[derive(Clone, Copy)]
 pub(crate) enum Reader<'r> {
     Scope(&'r ScopedDatabase),
-    Writable(&'r TxnContext),
-    ReadOnly(&'r ReadOnlyTxnContext),
+    Writable(&'r TransactionContext),
+    ReadOnly(&'r ReadOnlyTransactionContext),
 }
 
 /// The roots a read delivered, each an `N` or an invalid root in its place,

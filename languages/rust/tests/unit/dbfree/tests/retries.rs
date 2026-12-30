@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, Category, DatabaseBinding, Dialect, Error,
-    ErrorKind, FailedAcquisition, IsolationLevel, Location, ModelEdition, ModelSelection,
+    AccessMode, AcquisitionError, AcquisitionReason, DatabaseBinding, DatabaseErrorKind, Dialect,
+    Error, ErrorKind, FailedAcquisition, IsolationLevel, Location, ModelEdition, ModelSelection,
     ObjectQuery, PortError, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route,
-    Runtime, ServingModel, StandaloneRead, TransactionEnd, TransactionError, TxnAttempt,
-    TxnOptions,
+    Runtime, ServingModel, StandaloneRead, TransactionEnd, TransactionError, TransactionOptions,
+    TxnAttempt,
 };
 use scripted_port::{Answer, Bare, PortCall, ScriptedPort, WALLET, model, run, sqlstate};
 
@@ -59,8 +59,8 @@ fn runtime(port: &ScriptedPort) -> Arc<Runtime<()>> {
     Arc::new(run(opening).unwrap())
 }
 
-fn retrying(max_retries: u32) -> TxnOptions {
-    TxnOptions::default().with_retry_policy(RetryPolicy::new(max_retries))
+fn retrying(max_retries: u32) -> TransactionOptions {
+    TransactionOptions::default().with_retry_policy(RetryPolicy::new(max_retries))
 }
 
 /// Runs a transaction whose closure returns `Ok` under the root's default
@@ -68,7 +68,7 @@ fn retrying(max_retries: u32) -> TxnOptions {
 fn committing(
     runtime: &Arc<Runtime<()>>,
     access: AccessMode,
-    options: &TxnOptions,
+    options: &TransactionOptions,
 ) -> (usize, Result<(), Error>) {
     let policy = runtime.declared_routes().default_read_policy();
     committing_under(policy, runtime, access, options)
@@ -79,7 +79,7 @@ fn committing_under(
     policy: ReadPolicy,
     runtime: &Arc<Runtime<()>>,
     access: AccessMode,
-    options: &TxnOptions,
+    options: &TransactionOptions,
 ) -> (usize, Result<(), Error>) {
     let runs = AtomicUsize::new(0);
     let outcome = run(runtime.using_database_login().run_txn::<Bare, _, _>(
@@ -112,10 +112,10 @@ fn failed_on(error: &Error) -> Option<Route> {
         .map(|failed| failed.selection.route)
 }
 
-fn deadlock_category(error: &Error) -> bool {
+fn is_deadlock(error: &Error) -> bool {
     error
         .as_database_error()
-        .is_some_and(|database| database.category() == Some(Category::Deadlock))
+        .is_some_and(|database| database.kind() == Some(DatabaseErrorKind::Deadlock))
 }
 
 #[test]
@@ -146,8 +146,8 @@ fn deriving_the_login_s_scope_acquires_nothing_and_shows_who_it_runs_as() {
 
 #[test]
 fn disabling_deadlock_replay_returns_the_commit_failure_without_a_wait() {
-    let options =
-        TxnOptions::default().with_retry_policy(RetryPolicy::new(3).with_retry_deadlocks(false));
+    let options = TransactionOptions::default()
+        .with_retry_policy(RetryPolicy::new(3).with_retry_deadlocks(false));
     for code in ["40P01", "40001"] {
         let port = ScriptedPort::answering(failing_at_commit(code));
         let (runs, outcome) = committing(&runtime(&port), AccessMode::ReadWrite, &options);
@@ -202,7 +202,7 @@ fn a_spent_bound_returns_the_last_commit_failure_after_as_many_waits_as_reruns()
     let runtime = runtime(&port);
     let (runs, outcome) = committing(&runtime, AccessMode::ReadOnly, &retrying(1));
     let failure = outcome.unwrap_err();
-    assert!(deadlock_category(&failure));
+    assert!(is_deadlock(&failure));
     assert!(
         failure
             .to_string()
@@ -236,7 +236,7 @@ fn a_failed_acquisition_or_begin_ends_the_invocation_without_running_the_closure
     let port = ScriptedPort::answering([Answer::Proceed, sqlstate("40001")]);
     let (runs, outcome) = committing(&runtime(&port), AccessMode::ReadWrite, &retrying(3));
     let failure = outcome.unwrap_err();
-    assert!(deadlock_category(&failure));
+    assert!(is_deadlock(&failure));
     assert_eq!(failed_on(&failure), Some(Route::Writer));
     assert_eq!(edition(&failure), Some("scripted"));
     assert_eq!(
@@ -388,7 +388,7 @@ fn a_deadlock_whose_rollback_fails_ends_the_invocation() {
             read(attempt, &plan).await
         },
     ));
-    assert!(deadlock_category(&outcome.unwrap_err()));
+    assert!(is_deadlock(&outcome.unwrap_err()));
     assert_eq!(runs.into_inner(), 1);
     let calls = port.calls();
     assert!(

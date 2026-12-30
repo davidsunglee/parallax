@@ -731,7 +731,7 @@ async fn a_replacement_through_a_pending_insertion_opens_past_its_window() {
 /// and terminates it through May, which removes all the insertion opened
 /// while the termination still reaches the stored coverage past its window.
 async fn insert_and_remove_past_its_window(
-    tx: &parallax::TxnContext,
+    tx: &parallax::TransactionContext,
     id: i64,
 ) -> Result<(), parallax::Error> {
     let inserted = tx
@@ -755,7 +755,7 @@ async fn insert_and_remove_past_its_window(
 
 /// Inserts span `id` afresh over January to April.
 async fn reinsert(
-    tx: &parallax::TxnContext,
+    tx: &parallax::TransactionContext,
     id: i64,
 ) -> Result<parallax::Inserted<Span>, parallax::Error> {
     tx.insert(Span {

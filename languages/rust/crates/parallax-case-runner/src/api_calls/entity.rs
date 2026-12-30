@@ -8,7 +8,7 @@ use parallax::__private::{FrameworkOwned, KeyFieldType, Sequenced};
 use parallax::Readable as _;
 use parallax::{
     ConcreteEntity, Edit, Entity, EntityMetadata, InsertPayload, Inserted, Node, NodeList,
-    Replacement, Timestamp, TxnContext, TypedQuery, Unloaded,
+    Replacement, Timestamp, TransactionContext, TypedQuery, Unloaded,
 };
 use parallax_core::{AuthoredPayload, FieldValue};
 use parallax_yaml_json::{JsonValue, to_value};
@@ -227,7 +227,7 @@ where
 
     fn current<'a>(
         &'a self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         keyed: &'a Keyed,
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>> {
@@ -246,7 +246,7 @@ where
 
     fn insert<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         write: &Write,
     ) -> Result<Pending<'a, Inserted<T>>, Unassembled> {
         let row = (self.construct)(&write.row)?;
@@ -256,7 +256,7 @@ where
 
     fn target<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         write: &Write,
     ) -> Result<Pending<'a, ()>, Unassembled> {
         let verb = match write.mutation {
@@ -274,7 +274,7 @@ where
 
     fn amend<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         edit: Edit<T>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
@@ -284,7 +284,7 @@ where
 
     fn replace<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         edit: Edit<T>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
@@ -295,7 +295,7 @@ where
 
     fn delete<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         source: &Source<T>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
         T::FrameworkOwned::delete(tx, source)
@@ -303,7 +303,7 @@ where
 
     fn terminate<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         source: &Source<T>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled> {

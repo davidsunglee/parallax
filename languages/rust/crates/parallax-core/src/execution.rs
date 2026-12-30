@@ -431,13 +431,13 @@ impl TransactionError for Error {
 /// The transaction options a root or a scope carries: the record a
 /// transaction resolves once and every attempt of it observes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TxnOptions {
+pub struct TransactionOptions {
     isolation: IsolationLevel,
     concurrency_preference: Concurrency,
     retry_policy: RetryPolicy,
 }
 
-impl Default for TxnOptions {
+impl Default for TransactionOptions {
     /// Core's built-in record.
     fn default() -> Self {
         Self {
@@ -448,7 +448,7 @@ impl Default for TxnOptions {
     }
 }
 
-impl TxnOptions {
+impl TransactionOptions {
     #[must_use]
     pub fn isolation(&self) -> IsolationLevel {
         self.isolation

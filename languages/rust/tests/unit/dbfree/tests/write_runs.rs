@@ -11,7 +11,8 @@ use parallax_core::{
     Dialect, EntityRow, Error, ErrorKind, Location, ModelSelection, NeutralType, ObjectQuery,
     OrderedWriteResult, Origin, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route,
     Runtime, ServingModel, Source, StatedKey, StatedRevision, Statement, StatementOutcome,
-    TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
+    TransactionEnd, TransactionOptions, TxnAttempt, Value, Version, WireInputs, WriteEvidence,
+    WriteIntent,
 };
 use scripted_port::{
     ACCOUNT, Answer, Bare, PortCall, ScriptedPort, ScriptedRows, WALLET, database_failure, model,
@@ -50,7 +51,7 @@ fn flushing(port: &ScriptedPort, writes: &[Write]) -> Result<(), Error> {
         Vec::new(),
     );
     let runtime = Arc::new(run(opening).unwrap());
-    let options = TxnOptions::default()
+    let options = TransactionOptions::default()
         .with_retry_policy(RetryPolicy::new(0))
         .with_concurrency_preference(Concurrency::Optimistic);
     run(runtime.using_database_login().run_txn::<Bare, _, _>(

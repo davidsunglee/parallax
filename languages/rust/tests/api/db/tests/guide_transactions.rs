@@ -140,11 +140,15 @@ async fn a_closure_s_own_error_rolls_its_transaction_back() {
 async fn a_function_joins_the_transaction_whose_context_it_takes() {
     // example: transactions-join
     use parallax::prelude::*;
-    use parallax::{ScopedDatabase, TxnContext};
+    use parallax::{ScopedDatabase, TransactionContext};
 
     use crate::shop::{Order, OrderLine};
 
-    async fn set_status(tx: &TxnContext, id: i64, status: &str) -> Result<(), parallax::Error> {
+    async fn set_status(
+        tx: &TransactionContext,
+        id: i64,
+        status: &str,
+    ) -> Result<(), parallax::Error> {
         let order = tx.find(Order::filter(|o| o.id.eq(id))).one().await?;
         tx.amend(order.edit(|o| o.status.set(status))).await
     }

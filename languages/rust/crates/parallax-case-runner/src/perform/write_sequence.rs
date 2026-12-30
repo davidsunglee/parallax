@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use parallax::{
     AttributeMetadata, DomainModel, EntityMetadata, InheritanceMetadata, TemporalCoordinate,
-    TemporalDimension, Timestamp, TxnContext, Value, Version, WireObject,
+    TemporalDimension, Timestamp, TransactionContext, Value, Version, WireObject,
 };
 use parallax_yaml_json::{JsonValue, Mapping};
 
@@ -394,7 +394,7 @@ pub(crate) fn written<'c>(
 /// handed to `refused`.
 pub(crate) async fn submit_all(
     set_up: &SetUpCase<'_>,
-    (tx, entities): (&TxnContext, &Rc<Writers>),
+    (tx, entities): (&TransactionContext, &Rc<Writers>),
     step: usize,
     writes: &[Write],
     mut refused: impl FnMut(String, &'static str),
@@ -407,7 +407,7 @@ pub(crate) async fn submit_all(
 /// `evidence` holds, catching each declared refusal as
 /// [`submit_all`] does.
 pub(crate) async fn submit_each(
-    tx: &TxnContext,
+    tx: &TransactionContext,
     step: usize,
     writes: &[Write],
     evidence: &mut Evidence,
@@ -441,7 +441,7 @@ impl Write {
 /// one read per Entity and instant.
 pub(crate) async fn resolving_reads(
     set_up: &SetUpCase<'_>,
-    (tx, entities): (&TxnContext, &Rc<Writers>),
+    (tx, entities): (&TransactionContext, &Rc<Writers>),
     step: usize,
     writes: &[Write],
 ) -> Result<Evidence, Failure> {
@@ -723,7 +723,7 @@ fn reach(entity: EntityMetadata<'_>, object: &Rc<dyn Object>, reached: &mut Vec<
 /// a target write with its caller's revision, and any other against what
 /// `evidence` holds, which then holds the object an insert answers.
 pub(crate) async fn submit(
-    tx: &TxnContext,
+    tx: &TransactionContext,
     write: &Write,
     pointer: String,
     evidence: &mut Evidence,

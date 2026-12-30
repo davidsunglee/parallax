@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use parallax::{NeutralType, Value};
 use parallax_core::{
-    AccessMode, Bind, Category, DatabaseAdapter, DatabaseError, DatabasePort, IsolationLevel,
-    PortConnection, PortError, ReadPolicy, ResourceReportSink, ResultSet, Statement,
-    TransactionEnd, TxnMode,
+    AccessMode, Bind, DatabaseAdapter, DatabaseError, DatabaseErrorKind, DatabasePort,
+    IsolationLevel, PortConnection, PortError, ReadPolicy, ResourceReportSink, ResultSet,
+    Statement, TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{Parameter, TestDatabase};
 use parallax_postgres::PostgresAdapter;
@@ -201,7 +201,10 @@ impl Outcome {
             (
                 "error",
                 object([
-                    ("errorClass", text(raised.category().map(Category::name))),
+                    (
+                        "errorClass",
+                        text(raised.kind().map(DatabaseErrorKind::name)),
+                    ),
                     ("nativeCode", text(raised.native_code())),
                 ]),
             )
@@ -431,7 +434,7 @@ pub(crate) async fn trigger(case: &Case, database: &TestDatabase) -> Result<Obse
             "trigger statement {index} failed before the final statement: {raised}"
         )));
     }
-    let (Some(category), Some(native)) = (raised.category(), raised.native_code()) else {
+    let (Some(kind), Some(native)) = (raised.kind(), raised.native_code()) else {
         return Err(Failure::Case(format!(
             "the trigger raised an unclassified failure: {raised}"
         )));
@@ -439,7 +442,7 @@ pub(crate) async fn trigger(case: &Case, database: &TestDatabase) -> Result<Obse
     Ok(Observations::new(
         trigger_emissions(&statements),
         [
-            ("errorClass", string(category.name())),
+            ("errorClass", string(kind.name())),
             ("nativeCode", string(native)),
             ("databaseCalls", count(outcome.presented())),
         ],

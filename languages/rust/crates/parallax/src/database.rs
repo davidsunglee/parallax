@@ -13,8 +13,8 @@ use parallax_core::{
     AccessMode, Clock, Concurrency, ContextSource, DatabaseAdapter, DatabaseAuthorization,
     DatabaseBinding, DeclaredRoutes, DomainModel, EntityIdentity, EntityMetadata, Error, ErrorKind,
     IsolationLevel, LifecycleProvider, ModelEdition, ModelSelection, ReadPolicy, RetryPolicy,
-    Runtime, ScopedRuntime, StandaloneRead, TaskId, Timestamp, TransactionError, TxnAttempt,
-    TxnOptions, entity_named,
+    Runtime, ScopedRuntime, StandaloneRead, TaskId, Timestamp, TransactionError,
+    TransactionOptions, TxnAttempt, entity_named,
 };
 
 use crate::Pending;
@@ -97,12 +97,12 @@ impl DatabaseModel for DomainModel {
 #[derive(Clone)]
 struct Configured<R> {
     runtime: R,
-    options: TxnOptions,
+    options: TransactionOptions,
     read_policy: ReadPolicy,
 }
 
 impl<R: Clone> Configured<R> {
-    fn with(&self, change: impl FnOnce(TxnOptions) -> TxnOptions) -> Self {
+    fn with(&self, change: impl FnOnce(TransactionOptions) -> TransactionOptions) -> Self {
         Self {
             runtime: self.runtime.clone(),
             options: change(self.options.clone()),
@@ -336,7 +336,7 @@ impl<A: DatabaseAdapter + 'static, M: DatabaseModel + Send + 'static> IntoFuture
             Ok(Database(Configured {
                 read_policy: runtime.declared_routes().default_read_policy(),
                 runtime: Arc::new(runtime),
-                options: TxnOptions::default(),
+                options: TransactionOptions::default(),
             }))
         })
     }
@@ -381,18 +381,18 @@ impl ReadSource for ScopedDatabase {
 
 /// One attempt of a writable transaction, which the closure `transact` runs
 /// is handed.
-pub struct TxnContext(TxnAttempt<StructIndex>);
+pub struct TransactionContext(TxnAttempt<StructIndex>);
 
 /// One attempt of a read-only transaction, which the closure `read_only`
 /// runs is handed. It has no write verb.
-pub struct ReadOnlyTxnContext(TxnAttempt<StructIndex>);
+pub struct ReadOnlyTransactionContext(TxnAttempt<StructIndex>);
 
 /// The options a read-only transaction resolved, which hold no concurrency
 /// preference.
 #[derive(Debug, Clone, Copy)]
-pub struct ReadOnlyTxnOptions<'t>(&'t TxnOptions);
+pub struct ReadOnlyTransactionOptions<'t>(&'t TransactionOptions);
 
-impl ReadOnlyTxnOptions<'_> {
+impl ReadOnlyTransactionOptions<'_> {
     #[must_use]
     pub fn isolation(&self) -> IsolationLevel {
         self.0.isolation()
@@ -411,7 +411,7 @@ trait Context: Sync {
     fn attempt(&self) -> &TxnAttempt<StructIndex>;
 }
 
-impl Context for TxnContext {
+impl Context for TransactionContext {
     const ACCESS: AccessMode = AccessMode::ReadWrite;
 
     fn attempt(&self) -> &TxnAttempt<StructIndex> {
@@ -419,7 +419,7 @@ impl Context for TxnContext {
     }
 }
 
-impl Context for ReadOnlyTxnContext {
+impl Context for ReadOnlyTransactionContext {
     const ACCESS: AccessMode = AccessMode::ReadOnly;
 
     fn attempt(&self) -> &TxnAttempt<StructIndex> {
@@ -431,35 +431,35 @@ impl Context for ReadOnlyTxnContext {
 /// context itself would be public.
 struct Lent<C>(PhantomData<C>);
 
-impl ContextSource<StructIndex> for Lent<TxnContext> {
-    type Context = TxnContext;
+impl ContextSource<StructIndex> for Lent<TransactionContext> {
+    type Context = TransactionContext;
 
-    fn context_for(attempt: TxnAttempt<StructIndex>) -> TxnContext {
-        TxnContext(attempt)
+    fn context_for(attempt: TxnAttempt<StructIndex>) -> TransactionContext {
+        TransactionContext(attempt)
     }
 
-    fn attempt_of(context: TxnContext) -> TxnAttempt<StructIndex> {
+    fn attempt_of(context: TransactionContext) -> TxnAttempt<StructIndex> {
         context.0
     }
 }
 
-impl ContextSource<StructIndex> for Lent<ReadOnlyTxnContext> {
-    type Context = ReadOnlyTxnContext;
+impl ContextSource<StructIndex> for Lent<ReadOnlyTransactionContext> {
+    type Context = ReadOnlyTransactionContext;
 
-    fn context_for(attempt: TxnAttempt<StructIndex>) -> ReadOnlyTxnContext {
-        ReadOnlyTxnContext(attempt)
+    fn context_for(attempt: TxnAttempt<StructIndex>) -> ReadOnlyTransactionContext {
+        ReadOnlyTransactionContext(attempt)
     }
 
-    fn attempt_of(context: ReadOnlyTxnContext) -> TxnAttempt<StructIndex> {
+    fn attempt_of(context: ReadOnlyTransactionContext) -> TxnAttempt<StructIndex> {
         context.0
     }
 }
 
-impl TxnContext {
+impl TransactionContext {
     /// The options this transaction resolved, which each of its attempts
     /// observes.
     #[must_use]
-    pub fn options(&self) -> &TxnOptions {
+    pub fn options(&self) -> &TransactionOptions {
         self.0.options()
     }
 
@@ -487,16 +487,16 @@ impl TxnContext {
     }
 }
 
-impl ReadOnlyTxnContext {
+impl ReadOnlyTransactionContext {
     /// The options this transaction resolved, which each of its attempts
     /// observes.
     #[must_use]
-    pub fn options(&self) -> ReadOnlyTxnOptions<'_> {
-        ReadOnlyTxnOptions(self.0.options())
+    pub fn options(&self) -> ReadOnlyTransactionOptions<'_> {
+        ReadOnlyTransactionOptions(self.0.options())
     }
 
     /// The edition of the model selection this attempt adopted, as
-    /// [`TxnContext::edition`] reports it.
+    /// [`TransactionContext::edition`] reports it.
     #[must_use]
     pub fn edition(&self) -> &ModelEdition {
         self.0.edition()
@@ -644,7 +644,7 @@ impl ScopedDatabase {
     /// task already runs a transaction.
     pub async fn transact<E, T>(
         &self,
-        work: impl AsyncFn(&TxnContext) -> Result<T, E>,
+        work: impl AsyncFn(&TransactionContext) -> Result<T, E>,
     ) -> Result<T, E>
     where
         E: TransactionError,
@@ -663,7 +663,7 @@ impl ScopedDatabase {
     /// isolation level the reader begins no transaction at.
     pub async fn read_only<E, T>(
         &self,
-        work: impl AsyncFn(&ReadOnlyTxnContext) -> Result<T, E>,
+        work: impl AsyncFn(&ReadOnlyTransactionContext) -> Result<T, E>,
     ) -> Result<T, E>
     where
         E: TransactionError,

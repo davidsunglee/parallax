@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::{Inserted, Node, Timestamp, TxnContext};
+use parallax::{Inserted, Node, Timestamp, TransactionContext};
 
 #[derive(Entity)]
 #[parallax(table = "wallet")]
@@ -26,7 +26,7 @@ pub struct Price {
 }
 
 async fn write(
-    tx: &TxnContext,
+    tx: &TransactionContext,
     read: &Node<Price>,
     inserted: &Inserted<Price>,
     balance: &Node<Balance>,

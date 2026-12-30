@@ -18,7 +18,7 @@ use parallax::prelude::*;
 use parallax::{
     BoxError, Database, Error, ErrorKind, ExecutionEvent, LifecycleHandler, LifecycleProvider,
     Node, ReleaseDisposition, RootExecution, RootExecutionKind, ScopedDatabase, SnapshotStream,
-    TxnContext, Wire,
+    TransactionContext, Wire,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use tokio::sync::Notify;
@@ -271,7 +271,7 @@ async fn resuming<T: Send + 'static>(
 
 /// What each kind of operation of `tx` fails with. Those that are invalid
 /// besides show what is judged first.
-async fn refusals(tx: &TxnContext, stored: &Node<Wallet>) -> [Error; 6] {
+async fn refusals(tx: &TransactionContext, stored: &Node<Wallet>) -> [Error; 6] {
     [
         tx.find(Wire::query("Nothing")).await.unwrap_err(),
         tx.page(Wallet::all(), 0).await.unwrap_err(),

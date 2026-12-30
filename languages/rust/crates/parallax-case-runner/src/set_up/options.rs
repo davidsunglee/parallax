@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use parallax::{
     AdaptiveBackoff, Concurrency, Database, DomainModel, IsolationLevel, RetryPolicy,
-    ScopedDatabase, TxnOptions,
+    ScopedDatabase, TransactionOptions,
 };
 use parallax_core::{AccessMode, ResolvedBinding, ResolvedTable};
 use parallax_fixture_db::{QUOTED_ROLE, TENANT_ROLE, TestDatabase};
@@ -26,7 +26,7 @@ pub(crate) struct Options {
     actor: Actor,
     root: Vec<Setting>,
     requested: Option<Request>,
-    resolved: TxnOptions,
+    resolved: TransactionOptions,
 }
 
 /// Whom work runs for.
@@ -132,7 +132,7 @@ impl Setting {
         }
     }
 
-    fn record(self, options: TxnOptions) -> TxnOptions {
+    fn record(self, options: TransactionOptions) -> TransactionOptions {
         match self {
             Self::Isolation(isolation) => options.with_isolation(isolation),
             Self::Concurrency(preference) => options.with_concurrency_preference(preference),
@@ -178,7 +178,7 @@ impl Options {
         let resolved = root
             .iter()
             .chain(requests)
-            .fold(TxnOptions::default(), |options, setting| {
+            .fold(TransactionOptions::default(), |options, setting| {
                 setting.record(options)
             });
         Ok(Self {
@@ -224,7 +224,7 @@ impl Options {
 
     /// The record a transaction of this case resolves: the built-ins, under
     /// the root's options, under what `when.uow` requests.
-    pub(crate) fn resolved(&self) -> &TxnOptions {
+    pub(crate) fn resolved(&self) -> &TransactionOptions {
         &self.resolved
     }
 }

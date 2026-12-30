@@ -8,8 +8,8 @@ use common::{
     released, statement,
 };
 use parallax_core::{
-    AccessMode, Category, CleanupCode, IsolationLevel, NeutralType, PortConnection, PortError,
-    ResultSet, Statement, TransactionEnd, TxnMode, Value,
+    AccessMode, CleanupCode, DatabaseErrorKind, IsolationLevel, NeutralType, PortConnection,
+    PortError, ResultSet, Statement, TransactionEnd, TxnMode, Value,
 };
 use parallax_fixture_db::{TcpRelay, TestDatabase};
 use tokio::time::timeout;
@@ -188,13 +188,13 @@ async fn a_unique_violation_carries_its_index_and_table() {
         .map(|table| (table.schema().to_owned(), table.name().to_owned()));
     assert_eq!(
         (
-            error.category(),
+            error.kind(),
             error.native_code(),
             error.violated_index(),
             table
         ),
         (
-            Some(Category::UniqueViolation),
+            Some(DatabaseErrorKind::UniqueViolation),
             Some("23505"),
             Some("item_sku_key"),
             Some(("public".to_owned(), "item".to_owned()))

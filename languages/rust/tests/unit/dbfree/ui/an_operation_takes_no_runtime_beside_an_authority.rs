@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, Error, ReadPolicy, Runtime, ScopedRuntime, StandaloneRead, TxnOptions,
+    AccessMode, Error, ReadPolicy, Runtime, ScopedRuntime, StandaloneRead, TransactionOptions,
 };
 
 fn read(runtime: &Arc<Runtime<()>>, other: &ScopedRuntime<()>) -> Result<(), Error> {
@@ -9,7 +9,7 @@ fn read(runtime: &Arc<Runtime<()>>, other: &ScopedRuntime<()>) -> Result<(), Err
 }
 
 async fn transact(runtime: &Arc<Runtime<()>>, other: &ScopedRuntime<()>) -> Result<(), Error> {
-    let options = TxnOptions::default();
+    let options = TransactionOptions::default();
     let policy = ReadPolicy::WriterOnly;
     runtime
         .run_txn(

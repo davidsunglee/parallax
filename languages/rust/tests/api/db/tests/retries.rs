@@ -73,7 +73,7 @@ async fn write_concurrently(database: &TestDatabase) {
 /// Adds one to the account `tx` reads, first moving it on concurrently when
 /// `interfere` holds, and answers the balance it wrote.
 async fn add_one(
-    tx: &parallax::TxnContext,
+    tx: &parallax::TransactionContext,
     database: &TestDatabase,
     interfere: bool,
 ) -> Result<i64, parallax::Error> {

@@ -5,7 +5,7 @@ use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, Instant};
 
-use crate::db_error::Category;
+use crate::db_error::DatabaseErrorKind;
 use crate::error::{Error, ErrorKind};
 use crate::unit_work::{OPTIMISTIC_LOCK_CONFLICT, TEMPORAL_CONFLICT};
 
@@ -201,7 +201,7 @@ impl RetryPolicy {
             || (self.retry_deadlocks
                 && failure
                     .as_database_error()
-                    .is_some_and(|database| database.category() == Some(Category::Deadlock)))
+                    .is_some_and(|database| database.kind() == Some(DatabaseErrorKind::Deadlock)))
     }
 }
 

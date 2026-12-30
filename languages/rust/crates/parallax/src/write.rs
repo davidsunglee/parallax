@@ -16,7 +16,7 @@ use parallax_core::{
 };
 
 use crate::Pending;
-use crate::database::{EntityReference, TxnContext};
+use crate::database::{EntityReference, TransactionContext};
 use crate::edited::Edited;
 use crate::entity::Entity;
 use crate::family::ConcreteEntity;
@@ -374,7 +374,7 @@ impl<R: Representation> WriteLicense<R> {
     /// Valid-Time `window` the request states.
     async fn write(
         self,
-        context: &TxnContext,
+        context: &TransactionContext,
         window: Window,
         intent: WriteIntent<'_>,
     ) -> Result<(), Error> {
@@ -670,7 +670,7 @@ pub enum ValidFromStated {}
 /// its Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
 pub struct Insert<'t, P, S = ValidFromStated> {
-    context: &'t TxnContext,
+    context: &'t TransactionContext,
     payload: P,
     /// The Valid-Time start and end the request states.
     window: Window,
@@ -734,7 +734,7 @@ impl Insert<'_, WireObjectInput, ValidFromStated> {
 /// its Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
 pub struct Amend<'t, R: Representation, S = ValidFromStated> {
-    context: &'t TxnContext,
+    context: &'t TransactionContext,
     edit: Edit<R, S>,
     window: Window,
 }
@@ -744,7 +744,7 @@ pub struct Amend<'t, R: Representation, S = ValidFromStated> {
 /// its Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
 pub struct Replace<'t, R: Representation, S = ValidFromStated> {
-    context: &'t TxnContext,
+    context: &'t TransactionContext,
     replacement: Replacement<R, S>,
     window: Window,
 }
@@ -752,7 +752,7 @@ pub struct Replace<'t, R: Representation, S = ValidFromStated> {
 /// A deletion not yet admitted, which awaiting admits.
 #[must_use = "a write runs only when it is awaited"]
 pub struct Delete<'t, R: Representation> {
-    context: &'t TxnContext,
+    context: &'t TransactionContext,
     license: WriteLicense<R>,
 }
 
@@ -761,7 +761,7 @@ pub struct Delete<'t, R: Representation> {
 /// its Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
 pub struct Terminate<'t, R: Representation, S = ValidFromStated> {
-    context: &'t TxnContext,
+    context: &'t TransactionContext,
     license: WriteLicense<R>,
     window: Window,
     state: PhantomData<fn() -> S>,
@@ -896,11 +896,11 @@ impl<T: Entity> TemporalRepresentation for T where T::FrameworkOwned: Temporal {
 /// A key of `T`'s key sequence not yet allocated, which awaiting allocates.
 #[must_use = "a key is allocated only when it is awaited"]
 pub struct NextKey<'t, T> {
-    context: &'t TxnContext,
+    context: &'t TransactionContext,
     entity: PhantomData<fn() -> T>,
 }
 
-impl TxnContext {
+impl TransactionContext {
     /// Inserts `payload`, a struct or a [`WireObjectInput`], answering the inserted
     /// object. A bitemporal entity's struct is inserted once its Valid-Time
     /// start is given.
@@ -1040,7 +1040,10 @@ where
     }
 }
 
-async fn allocated(context: &TxnContext, reference: EntityReference) -> Result<Value, Error> {
+async fn allocated(
+    context: &TransactionContext,
+    reference: EntityReference,
+) -> Result<Value, Error> {
     let attempt = context.attempt();
     let entity = reference.resolve(attempt.adopted_selection().selection())?;
     attempt.next_key(entity).await
@@ -1113,7 +1116,7 @@ impl<'t, R: Representation> IntoFuture for Terminate<'t, R> {
 /// lifecycle callback of the same Database before `write` is polled, and its
 /// failure reporting the attempt's edition.
 fn stamped<'t, T>(
-    context: &'t TxnContext,
+    context: &'t TransactionContext,
     write: impl Future<Output = Result<T, Error>> + Send + 't,
 ) -> Pending<'t, T> {
     Box::pin(async move {

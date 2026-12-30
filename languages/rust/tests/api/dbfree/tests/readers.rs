@@ -3,8 +3,8 @@ use std::future::Future;
 use futures_core::{FusedStream, Stream};
 use parallax::prelude::*;
 use parallax::{
-    EntityRow, Error, FieldValue, Node, NodeIter, NodeList, ReadOnlyTxnContext, Readable,
-    ScopedDatabase, Snapshot, SnapshotPage, SnapshotStream, TxnContext, Value, Wire,
+    EntityRow, Error, FieldValue, Node, NodeIter, NodeList, ReadOnlyTransactionContext, Readable,
+    ScopedDatabase, Snapshot, SnapshotPage, SnapshotStream, TransactionContext, Value, Wire,
 };
 
 /// No `Debug`: a node prints without it.
@@ -98,8 +98,8 @@ fn spawnable(db: &ScopedDatabase) -> impl Future<Output = Result<String, Error>>
 #[test]
 fn every_reader_shares_one_read_path_and_its_futures_are_send() {
     readable::<ScopedDatabase>();
-    readable::<TxnContext>();
-    readable::<ReadOnlyTxnContext>();
+    readable::<TransactionContext>();
+    readable::<ReadOnlyTransactionContext>();
     share::<ScopedDatabase>();
     share::<parallax::Database>();
     share::<Node<Wallet>>();

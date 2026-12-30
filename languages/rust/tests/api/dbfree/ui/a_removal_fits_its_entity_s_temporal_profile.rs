@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::{Node, TxnContext};
+use parallax::{Node, TransactionContext};
 
 #[derive(Entity)]
 #[parallax(table = "wallet")]
@@ -15,7 +15,7 @@ pub struct Balance {
     pub id: i64,
 }
 
-async fn remove(tx: &TxnContext, wallet: &Node<Wallet>, balance: &Node<Balance>) {
+async fn remove(tx: &TransactionContext, wallet: &Node<Wallet>, balance: &Node<Balance>) {
     let _ = tx.delete(balance).await;
     let _ = tx.terminate(wallet).await;
     let _ = tx.delete(wallet).await;

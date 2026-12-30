@@ -13,8 +13,8 @@ use std::task::{Context, Poll, Waker};
 
 use observed_reads::{answering, held, orders, read, read_orders, runtime};
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, AttemptPhase, Category, CellError, CleanupCode,
-    DatabaseCallKind, Error, ErrorKind, FlushTrigger, NeutralType, PortError, ReadPolicy,
+    AcquisitionError, AcquisitionReason, AttemptPhase, CellError, CleanupCode, DatabaseCallKind,
+    DatabaseErrorKind, Error, ErrorKind, FlushTrigger, NeutralType, PortError, ReadPolicy,
     ReadPurpose, ReleaseDisposition, ReleaseOutcome, RootExecution, RootExecutionKind, Runtime,
     StandaloneRead,
 };
@@ -142,7 +142,7 @@ fn a_failed_call_fails_the_read_that_names_it_and_its_connection_is_released() {
     let (call, read) = (&events[4], &events[7]);
     assert_eq!(
         call.text(EventField::Category),
-        Some(Category::Deadlock.name())
+        Some(DatabaseErrorKind::Deadlock.name())
     );
     assert_eq!(call.text(EventField::NativeCode), Some("40P01"));
     assert_eq!(call.text(EventField::Type), Some("parallax::Error"));

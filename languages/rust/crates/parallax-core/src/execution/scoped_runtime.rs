@@ -1,7 +1,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::{OperationRouting, Runtime, TransactionError, TxnAttempt, TxnOptions, txn_attempt};
+use super::{
+    OperationRouting, Runtime, TransactionError, TransactionOptions, TxnAttempt, txn_attempt,
+};
 use crate::auto_retry::{Attempted, run_with_retry};
 use crate::execution_authority::ExecutionAuthority;
 use crate::execution_lifecycle::InvocationActivity;
@@ -95,7 +97,7 @@ impl<X> ScopedRuntime<X> {
         &self,
         access: AccessMode,
         read_policy: ReadPolicy,
-        options: &TxnOptions,
+        options: &TransactionOptions,
         body: impl AsyncFn(&C::Context) -> Result<T, E>,
     ) -> Result<T, E> {
         let runtime = &self.runtime;
@@ -132,7 +134,7 @@ impl<X> ScopedRuntime<X> {
         invocation: &InvocationActivity,
         routing: &OperationRouting,
         access: AccessMode,
-        options: &TxnOptions,
+        options: &TransactionOptions,
         body: &impl AsyncFn(&C::Context) -> Result<T, E>,
     ) -> Attempted<T, E> {
         let adopted = self.runtime.adopt();

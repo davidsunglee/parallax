@@ -1,7 +1,7 @@
-use parallax::{ScopedDatabase, TxnContext};
+use parallax::{ScopedDatabase, TransactionContext};
 
 async fn escape(db: &ScopedDatabase) {
-    let mut kept: Option<&TxnContext> = None;
+    let mut kept: Option<&TransactionContext> = None;
     let _ = db
         .transact(async |tx| {
             kept = Some(tx);

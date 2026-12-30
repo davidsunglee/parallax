@@ -8,7 +8,7 @@ use common::{TestDatabase, Wallet, ada, binding, database, eventually, model};
 use parallax::prelude::*;
 use parallax::{
     BoxError, Connect, Database, ErrorKind, LifecycleHandler, LifecycleProvider, PoolMetricsSource,
-    PoolObservation, PoolSample, RootExecution, TxnContext, TypedModel,
+    PoolObservation, PoolSample, RootExecution, TransactionContext, TypedModel,
 };
 use parallax_postgres::PostgresAdapter;
 
@@ -186,7 +186,7 @@ async fn a_transaction_in_flight_keeps_the_pools_of_a_root_nothing_else_holds() 
     let scope = request.await.unwrap().using_database_login();
     taken(&log);
 
-    let insert = async |tx: &TxnContext| {
+    let insert = async |tx: &TransactionContext| {
         assert_eq!(taken(&log), [""; 0]);
         tx.insert(Wallet { id: 3, ..ada() }).await
     };

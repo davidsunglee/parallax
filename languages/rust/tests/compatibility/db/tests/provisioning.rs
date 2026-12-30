@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use parallax_conformance::Adapter;
 use parallax_core::{
-    Bind, Category, DatabaseAdapter, DatabaseError, DomainModel, EntityIdentity, PortConnection,
-    PortError, ReadPolicy, ResourceReportSink, Statement, TemporalConstraintNames,
+    Bind, DatabaseAdapter, DatabaseError, DatabaseErrorKind, DomainModel, EntityIdentity,
+    PortConnection, PortError, ReadPolicy, ResourceReportSink, Statement, TemporalConstraintNames,
     TemporalDimension, resolve,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner, provisioning_statements};
@@ -436,7 +436,7 @@ async fn a_shared_document_column_admits_only_an_object() {
             (
                 Some("pxc_doc_evolution_bundle_1d9a82b1ce1a8f7d241b364a680a040d"),
                 Some(("px", "evolution_bundle")),
-                Some(Category::ConstraintViolation),
+                Some(DatabaseErrorKind::ConstraintViolation),
                 Some("23514")
             ),
             "{refused}"
@@ -576,12 +576,12 @@ async fn insert(
         })
 }
 
-/// A violated constraint's name and table, and the failure's category and
+/// A violated constraint's name and table, and the failure's kind and
 /// native code.
 type Violation<'e> = (
     Option<&'e str>,
     Option<(&'e str, &'e str)>,
-    Option<Category>,
+    Option<DatabaseErrorKind>,
     Option<&'e str>,
 );
 
@@ -591,7 +591,7 @@ fn violation(refusal: &DatabaseError) -> Violation<'_> {
         refusal
             .constraint_table()
             .map(|table| (table.schema(), table.name())),
-        refusal.category(),
+        refusal.kind(),
         refusal.native_code(),
     )
 }
@@ -646,19 +646,19 @@ async fn bitemporal_history_admits_meeting_and_disjoint_rows_and_refuses_overlap
             (
                 Some(named.exclusion()),
                 table,
-                Some(Category::ConstraintViolation),
+                Some(DatabaseErrorKind::ConstraintViolation),
                 Some("23P01")
             ),
             (
                 named.interval_check(TemporalDimension::ValidTime),
                 table,
-                Some(Category::ConstraintViolation),
+                Some(DatabaseErrorKind::ConstraintViolation),
                 Some("23514")
             ),
             (
                 named.interval_check(TemporalDimension::TransactionTime),
                 table,
-                Some(Category::ConstraintViolation),
+                Some(DatabaseErrorKind::ConstraintViolation),
                 Some("23514")
             ),
         ]
@@ -697,13 +697,13 @@ async fn transaction_time_history_admits_meeting_rows_and_refuses_overlaps_and_e
             (
                 Some(named.exclusion()),
                 table,
-                Some(Category::ConstraintViolation),
+                Some(DatabaseErrorKind::ConstraintViolation),
                 Some("23P01")
             ),
             (
                 named.interval_check(TemporalDimension::TransactionTime),
                 table,
-                Some(Category::ConstraintViolation),
+                Some(DatabaseErrorKind::ConstraintViolation),
                 Some("23514")
             ),
         ]
@@ -751,7 +751,7 @@ async fn a_shared_table_protects_an_object_whatever_its_concrete_and_concrete_ta
         (
             Some(shared.exclusion()),
             Some(("px", "instrument")),
-            Some(Category::ConstraintViolation),
+            Some(DatabaseErrorKind::ConstraintViolation),
             Some("23P01")
         )
     );
@@ -776,7 +776,7 @@ async fn a_shared_table_protects_an_object_whatever_its_concrete_and_concrete_ta
             (
                 Some(named.exclusion()),
                 Some(("px", table)),
-                Some(Category::ConstraintViolation),
+                Some(DatabaseErrorKind::ConstraintViolation),
                 Some("23P01")
             )
         );
@@ -891,7 +891,7 @@ async fn each_table_of_a_family_carries_the_indices_of_every_entity_it_stores_co
             (
                 index,
                 Some(("px", table)),
-                Some(Category::UniqueViolation),
+                Some(DatabaseErrorKind::UniqueViolation),
                 Some("23505")
             )
         );

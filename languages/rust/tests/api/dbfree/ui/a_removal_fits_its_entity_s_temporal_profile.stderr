@@ -14,15 +14,15 @@ help: the trait `parallax::__private::NontemporalRepresentation` is implemented 
    | impl NontemporalRepresentation for Wire {}
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: required for `Balance` to implement `parallax::__private::NontemporalRepresentation`
-note: required by a bound in `parallax::write::<impl TxnContext>::delete`
+note: required by a bound in `parallax::write::<impl TransactionContext>::delete`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl TxnContext {
+   | impl TransactionContext {
 ...
    |     pub fn delete<L: IntoWriteLicense>(&self, license: L) -> Delete<'_, L::Target>
    |     where
    |         L::Target: NontemporalRepresentation,
-   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::delete`
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TransactionContext>::delete`
 
 error[E0277]: this method reads, selects, states or ends a milestone, and the entity is not temporal
   --> ui/a_removal_fits_its_entity_s_temporal_profile.rs:20:26
@@ -40,12 +40,12 @@ help: the trait `parallax::__private::TemporalRepresentation` is implemented for
    | impl TemporalRepresentation for Wire {}
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: required for `Wallet` to implement `parallax::__private::TemporalRepresentation`
-note: required by a bound in `parallax::write::<impl TxnContext>::terminate`
+note: required by a bound in `parallax::write::<impl TransactionContext>::terminate`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl TxnContext {
+   | impl TransactionContext {
 ...
    |     pub fn terminate<L: IntoWriteLicense>(&self, license: L) -> Terminate<'_, L::Target, L::Start>
    |     where
    |         L::Target: TemporalRepresentation,
-   |                    ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::terminate`
+   |                    ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TransactionContext>::terminate`

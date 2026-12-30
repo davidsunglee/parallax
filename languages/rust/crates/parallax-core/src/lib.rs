@@ -57,7 +57,7 @@ pub use database_binding::{
 pub use error::{Error, ErrorKind, PublicationConflict, TemporalConflict, WriteEffect};
 pub use execution::{
     AdoptedSelection, Clock, ContextSource, ModelSelection, Runtime, ScopedRuntime, ServingModel,
-    StandaloneRead, StreamRead, TransactionError, TxnAttempt, TxnOptions,
+    StandaloneRead, StreamRead, TransactionError, TransactionOptions, TxnAttempt,
 };
 pub use execution_authority::{ExecutionActor, ExecutionAuthority};
 pub use execution_lifecycle::{
@@ -100,7 +100,7 @@ pub use unit_work::{
 };
 
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};
-pub use db_error::{Category, DatabaseError, NativeFailure, PhysicalTable};
+pub use db_error::{DatabaseError, DatabaseErrorKind, NativeFailure, PhysicalTable};
 pub use dialect::{Dialect, NativeErrorCode};
 pub use document_codec::{DocumentValue, FieldValue, StoredValuePathStep};
 pub use formation::ModelIssues;

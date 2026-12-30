@@ -92,7 +92,7 @@ impl fmt::Display for AuthorizationError {
 impl Error for AuthorizationError {}
 
 /// Why an acquisition produced no usable connection. None of these is a
-/// database error category: no modeled statement ran.
+/// database error kind: no modeled statement ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcquisitionReason {
     /// The budget was spent with no failure on record.

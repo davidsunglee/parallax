@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use parallax::{AttributeMetadata, EntityMetadata, TxnContext};
+use parallax::{AttributeMetadata, EntityMetadata, TransactionContext};
 use parallax_yaml_json::JsonValue;
 
 use super::Failure;
@@ -216,7 +216,7 @@ pub(crate) async fn amend(
     };
     let arranged = Cell::new(start);
     let refused = scope
-        .transact(async |tx: &TxnContext| -> Result<_, Failure> {
+        .transact(async |tx: &TransactionContext| -> Result<_, Failure> {
             let object = match &outside {
                 Some(object) => Rc::clone(object),
                 None => reading()?.read(Reader::Writable(tx)).await?,

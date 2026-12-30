@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use observed_reads::{amend, answering, read_orders, runtime, transact};
-use parallax_core::{AccessMode, TxnOptions};
+use parallax_core::{AccessMode, TransactionOptions};
 use parallax_telemetry::{LIFECYCLE_TARGET, RESOURCES_TARGET, Telemetry};
 use scripted_port::{Answer, ScriptedPort, run, sqlstate, suspect};
 
@@ -65,7 +65,7 @@ fn a_logger_is_told_of_a_failed_rollback_and_of_a_problem_in_a_release() {
         sqlstate("08006"),
     ]);
     let writing = runtime(&port, vec![Box::new(telemetry())]);
-    let options = TxnOptions::default();
+    let options = TransactionOptions::default();
     let attempts = transact(&writing, AccessMode::ReadWrite, &options, async |attempt| {
         amend(attempt, 1, "owner").await
     });

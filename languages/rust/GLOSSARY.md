@@ -29,7 +29,8 @@ word and a core word could be taken for each other.
 | `TemporalCoordinate` | Where a `TemporalPin` stood on one dimension, `Latest` or `At(instant)`: inspected, never a selection argument | [Queries and results](spec/queries-and-results.md#temporal-selection) |
 | Database / Scoped Database | `Database` and `ScopedDatabase`, Rust's facades over a Database Root and an authority-selected Execution Scope ([m-execution](../../core/spec/m-execution.md)) | [Execution](spec/execution.md#identity-and-options) |
 | `Clock` | Core's Clock Strategy, which a root's attempts read their Transaction Instant from; `Timestamp::now` unless the builder supplies another | [Execution](spec/execution.md#connecting) |
-| `tx` | By convention the transaction context a closure receives. In `tx_time` and `tx_start` it abbreviates Transaction Time | [Execution](spec/execution.md#transactions) |
+| `tx` | By convention the transaction context a closure receives, a `TransactionContext` or a `ReadOnlyTransactionContext`. In `tx_time` and `tx_start` it abbreviates Transaction Time | [Execution](spec/execution.md#transactions) |
+| `DatabaseErrorKind` | Core's database error category, which `DatabaseError::kind` returns. The lifecycle's `category` key and the telemetry attribute `parallax.database_category` keep core's word. `ErrorKind` classifies every Parallax error, and its `Database` is one kind of them | [Neutral categories](../../core/spec/m-db-error.md#neutral-categories) |
 | Edit / draft | An edit is the write input `node.edit(..)` derives, and its closure assigns fields of a generated draft such as `OrderDraft`. Core's keyless draft is a value with no key yet, which a Rust struct never is: its key is always a field | [Execution](spec/execution.md#edit) |
 | Stated target | Core's [Target Write](../../GLOSSARY.md), addressed by `if_version` or `if_tx_start` | [Execution](spec/execution.md#stated-targets) |
 
