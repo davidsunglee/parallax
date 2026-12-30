@@ -1,13 +1,13 @@
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
-use crate::database_binding::{Binding, Location, resolve};
+use crate::database_binding::{DatabaseBinding, Location, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
 use crate::model::{
-    AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, IndexDeclaration, Inheritance, InheritanceStrategy, PrimaryKeyGeneration,
-    RelationshipDeclaration, Temporality,
+    AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, EntityReference,
+    IndexDeclaration, Inheritance, InheritanceStrategy, PrimaryKeyGeneration,
+    RelationshipCardinality, RelationshipDeclaration, Temporality,
 };
 use crate::model::{NullPlacement, SortDirection};
 use crate::object_key::ModelObjectKey;
@@ -89,7 +89,7 @@ fn rendered_as(
     plan: &ReadPlan,
     shape: &StatementShape,
 ) -> (String, Vec<Bind>) {
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),
@@ -575,12 +575,18 @@ fn cover() -> DomainModel {
             .relationships([
                 defining(
                     "coverages",
-                    Cardinality::OneToMany,
+                    RelationshipCardinality::OneToMany,
                     "id",
                     COVERAGE,
                     "policyId",
                 ),
-                defining("agent", Cardinality::OneToOne, "id", AGENT, "policyId"),
+                defining(
+                    "agent",
+                    RelationshipCardinality::OneToOne,
+                    "id",
+                    AGENT,
+                    "policyId",
+                ),
             ]),
         EntityDeclaration::new(COVERAGE)
             .table(Some("coverage"))
@@ -597,7 +603,13 @@ fn cover() -> DomainModel {
                     EntityReference::Exact(POLICY),
                     "coverages",
                 ),
-                defining("agent", Cardinality::ManyToOne, "agentId", AGENT, "id"),
+                defining(
+                    "agent",
+                    RelationshipCardinality::ManyToOne,
+                    "agentId",
+                    AGENT,
+                    "id",
+                ),
             ]),
         EntityDeclaration::new(AGENT)
             .table(Some("agent"))
@@ -606,7 +618,7 @@ fn cover() -> DomainModel {
             .indices([IndexDeclaration::new("agent_policy", ["policyId"], true)])
             .relationships([defining(
                 "policy",
-                Cardinality::ManyToOne,
+                RelationshipCardinality::ManyToOne,
                 "policyId",
                 POLICY,
                 "id",
@@ -616,7 +628,7 @@ fn cover() -> DomainModel {
             .attributes([key(), number("agentId")])
             .relationships([defining(
                 "agent",
-                Cardinality::ManyToOne,
+                RelationshipCardinality::ManyToOne,
                 "agentId",
                 AGENT,
                 "id",
@@ -694,7 +706,7 @@ fn families() -> DomainModel {
             .relationships([
                 RelationshipDeclaration::defining(
                     "rates",
-                    Cardinality::OneToMany,
+                    RelationshipCardinality::OneToMany,
                     "id",
                     EntityReference::Exact(RATE),
                     "sheetId",
@@ -702,7 +714,7 @@ fn families() -> DomainModel {
                 ),
                 RelationshipDeclaration::defining(
                     "bond",
-                    Cardinality::OneToOne,
+                    RelationshipCardinality::OneToOne,
                     "id",
                     EntityReference::Exact(BOND),
                     "sheetId",
@@ -710,7 +722,7 @@ fn families() -> DomainModel {
                 ),
                 RelationshipDeclaration::defining(
                     "deposit",
-                    Cardinality::OneToOne,
+                    RelationshipCardinality::OneToOne,
                     "id",
                     EntityReference::Exact(DEPOSIT_RATE),
                     "ownerId",

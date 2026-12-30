@@ -13,7 +13,7 @@ use super::domain_model::{
 };
 use super::family::{EntityReference, Inheritance};
 use super::identity::{EntityIdentity, Name};
-use super::issue::{Issue, ModelLocation, issue_codes};
+use super::issue::{Issue, ModelElement, issue_codes};
 use super::relationship::{DeclaredForm, OrderDeclaration, RelationshipDeclaration};
 use super::temporal::{TemporalDimension, Temporality};
 use super::value_object::ValueObjectOccurrence;
@@ -114,7 +114,7 @@ fn duplicate_identities(
         .map(|declaration| {
             Issue::new(
                 ResolutionCode::DuplicateEntityIdentity,
-                ModelLocation::Entity(declaration.identity.clone()),
+                ModelElement::Entity(declaration.identity.clone()),
                 Vec::new(),
                 format!(
                     "two declarations resolve to the entity {}",
@@ -359,19 +359,19 @@ fn resolved_inheritance(
     inheritance: Option<Inheritance<EntityReference>>,
     by_identity: &HashMap<EntityIdentity, EntityId>,
 ) -> (Option<Inheritance<EntityId>>, Option<ResolutionIssue>) {
-    let location = ModelLocation::Entity(owner.clone());
+    let element = ModelElement::Entity(owner.clone());
     let (parent, refusal) = inheritance
         .as_ref()
         .and_then(Inheritance::parent)
         .map_or((None, None), |parent| {
-            referenced_entity(owner, parent, &location, by_identity)
+            referenced_entity(owner, parent, &element, by_identity)
         });
     let resolved =
         inheritance.and_then(|inheritance| inheritance.try_map_parent(|_| parent.ok_or(())).ok());
     (resolved, refusal)
 }
 
-/// The entity a reference that `owner` declares at `location` names, and the
+/// The entity a reference that `owner` declares at `element` names, and the
 /// issue that refuses the reference, if any. A reference that names no
 /// declaration resolves to nothing. One from a namespaced entity to an
 /// ownerless one resolves, but no descriptor can spell it: a bare name is
@@ -379,15 +379,15 @@ fn resolved_inheritance(
 fn referenced_entity(
     owner: &EntityIdentity,
     reference: &EntityReference,
-    location: &ModelLocation,
+    element: &ModelElement,
     by_identity: &HashMap<EntityIdentity, EntityId>,
 ) -> (Option<EntityId>, Option<ResolutionIssue>) {
     let target = reference.resolve(owner);
     let refusal = |code, message: String| {
         Some(Issue::new(
             code,
-            location.clone(),
-            vec![ModelLocation::Entity(target.clone())],
+            element.clone(),
+            vec![ModelElement::Entity(target.clone())],
             message,
         ))
     };
@@ -494,7 +494,7 @@ fn invalid_identity(identity: &EntityIdentity) -> Option<ResolutionIssue> {
     (!identity.is_canonical()).then(|| {
         Issue::new(
             ResolutionCode::InvalidEntityIdentity,
-            ModelLocation::Entity(identity.clone()),
+            ModelElement::Entity(identity.clone()),
             Vec::new(),
             format!("{identity} breaks the entity identity grammar"),
         )
@@ -506,47 +506,47 @@ impl Local<'_> {
         &self.attributes[id.position].name
     }
 
-    fn attribute_location(&self, name: &Name) -> ModelLocation {
-        ModelLocation::Attribute(self.identity.clone(), name.clone())
+    fn attribute_element(&self, name: &Name) -> ModelElement {
+        ModelElement::Attribute(self.identity.clone(), name.clone())
     }
 
-    fn relationship_location(&self, name: &Name) -> ModelLocation {
-        ModelLocation::Relationship(self.identity.clone(), name.clone())
+    fn relationship_element(&self, name: &Name) -> ModelElement {
+        ModelElement::Relationship(self.identity.clone(), name.clone())
     }
 
-    fn value_object_location(&self, name: &Name) -> ModelLocation {
-        ModelLocation::ValueObject(self.identity.clone(), vec![name.clone()])
+    fn value_object_element(&self, name: &Name) -> ModelElement {
+        ModelElement::ValueObject(self.identity.clone(), vec![name.clone()])
     }
 
-    /// Every field the declaration holds, with its location: attributes,
+    /// Every field the declaration holds, with its element: attributes,
     /// the endpoints its temporality derives among them, then relationships,
     /// then value object occurrences, which share one namespace.
-    fn fields(&self) -> impl Iterator<Item = (&Name, ModelLocation)> {
+    fn fields(&self) -> impl Iterator<Item = (&Name, ModelElement)> {
         self.fields_from(self.attributes)
     }
 
     /// The fields the declaration authored: its fields less the endpoints.
-    fn authored_fields(&self) -> impl Iterator<Item = (&Name, ModelLocation)> {
+    fn authored_fields(&self) -> impl Iterator<Item = (&Name, ModelElement)> {
         self.fields_from(&self.attributes[..self.authored])
     }
 
     fn fields_from<'s>(
         &'s self,
         attributes: &'s [AttributeDeclaration],
-    ) -> impl Iterator<Item = (&'s Name, ModelLocation)> {
+    ) -> impl Iterator<Item = (&'s Name, ModelElement)> {
         attributes
             .iter()
-            .map(|attribute| (&attribute.name, self.attribute_location(&attribute.name)))
+            .map(|attribute| (&attribute.name, self.attribute_element(&attribute.name)))
             .chain(self.relationships.iter().map(|relationship| {
                 (
                     &relationship.name,
-                    self.relationship_location(&relationship.name),
+                    self.relationship_element(&relationship.name),
                 )
             }))
             .chain(self.value_objects.iter().map(|occurrence| {
                 (
                     &occurrence.name,
-                    self.value_object_location(&occurrence.name),
+                    self.value_object_element(&occurrence.name),
                 )
             }))
     }
@@ -569,17 +569,17 @@ fn field_collisions<'d>(local: &'d Local<'d>) -> impl Iterator<Item = Resolution
 /// An issue for each of the fields, which share one namespace, whose name
 /// an earlier one bears, related to the first field of that name.
 fn collisions<'n>(
-    fields: impl Iterator<Item = (&'n Name, ModelLocation)>,
+    fields: impl Iterator<Item = (&'n Name, ModelElement)>,
 ) -> impl Iterator<Item = ResolutionIssue> {
-    let mut first: HashMap<&Name, ModelLocation> = HashMap::new();
-    fields.filter_map(move |(name, location)| match first.get(name) {
+    let mut first: HashMap<&Name, ModelElement> = HashMap::new();
+    fields.filter_map(move |(name, element)| match first.get(name) {
         None => {
-            first.insert(name, location);
+            first.insert(name, element);
             None
         }
         Some(declared) => Some(Issue::new(
             ResolutionCode::LocalMemberCollision,
-            location,
+            element,
             vec![declared.clone()],
             format!("the field name {name} is already declared"),
         )),
@@ -591,16 +591,16 @@ fn collisions<'n>(
 fn reserved_fields<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionIssue> + 'd {
     local
         .authored_fields()
-        .filter_map(|(name, location)| {
-            TemporalDimension::reserving(name).map(|dimension| (name, location, dimension))
+        .filter_map(|(name, element)| {
+            TemporalDimension::reserving(name).map(|dimension| (name, element, dimension))
         })
-        .map(|(name, location, dimension)| {
+        .map(|(name, element, dimension)| {
             let related = local
                 .declares(dimension)
-                .then(|| ModelLocation::AsOfAxis(local.identity.clone(), dimension));
+                .then(|| ModelElement::AsOfAxis(local.identity.clone(), dimension));
             Issue::new(
                 ResolutionCode::TemporalMemberReserved,
-                location,
+                element,
                 related.into_iter().collect(),
                 format!("the field name {name} is reserved for a temporal endpoint"),
             )
@@ -608,20 +608,20 @@ fn reserved_fields<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionI
 }
 
 fn key_issue(local: &Local<'_>, keys: &[AttributeId]) -> Option<ResolutionIssue> {
-    let location = ModelLocation::Entity(local.identity.clone());
+    let element = ModelElement::Entity(local.identity.clone());
     match keys.len() {
         0 => Some(Issue::new(
             ResolutionCode::PrimaryKeyMissing,
-            location,
+            element,
             Vec::new(),
             "the entity declares no primary-key attribute".to_owned(),
         )),
         1 => None,
         count => Some(Issue::new(
             ResolutionCode::PrimaryKeyMultiple,
-            location,
+            element,
             keys.iter()
-                .map(|&key| local.attribute_location(local.name(key)))
+                .map(|&key| local.attribute_element(local.name(key)))
                 .collect(),
             format!("{count} primary-key attributes are declared; exactly one is allowed"),
         )),
@@ -639,7 +639,7 @@ fn duplicate_index_names<'d>(
         .map(move |index| {
             Issue::new(
                 ResolutionCode::IndexIdentityDuplicate,
-                ModelLocation::Index(identity.clone(), index.name.clone()),
+                ModelElement::Index(identity.clone(), index.name.clone()),
                 Vec::new(),
                 format!("two indices of this entity bear the name {}", index.name),
             )
@@ -652,25 +652,25 @@ fn repeated_key_components<'d>(
     local: &'d Local<'d>,
     index: &'d IndexData,
 ) -> impl Iterator<Item = ResolutionIssue> + 'd {
-    let location = ModelLocation::Index(local.identity.clone(), index.name.clone());
+    let element = ModelElement::Index(local.identity.clone(), index.name.clone());
     let mut seen = HashSet::new();
     index
         .attributes
         .iter()
         .map(|&component| local.name(component))
         .filter(move |name| !seen.insert(*name))
-        .map(move |name| repeated_component(local, location.clone(), name))
+        .map(move |name| repeated_component(local, element.clone(), name))
 }
 
 fn repeated_component(
     local: &Local<'_>,
-    location: ModelLocation,
+    element: ModelElement,
     component: &Name,
 ) -> ResolutionIssue {
     Issue::new(
         ResolutionCode::IndexAttributeDuplicate,
-        location,
-        vec![local.attribute_location(component)],
+        element,
+        vec![local.attribute_element(component)],
         format!("the attribute {component} occurs more than once in the index"),
     )
 }
@@ -689,7 +689,7 @@ fn authored_index(
         Refused(ResolutionIssue),
         Missing(MissingComponent),
     }
-    let location = ModelLocation::Index(local.identity.clone(), index.name.clone());
+    let element = ModelElement::Index(local.identity.clone(), index.name.clone());
     let mut seen = HashSet::new();
     let components: Vec<Component> = index
         .attributes
@@ -697,13 +697,13 @@ fn authored_index(
         .map(|component| match attribute_by_name.get(component) {
             _ if !seen.insert(component) => Component::Refused(repeated_component(
                 local,
-                location.clone(),
+                element.clone(),
                 component,
             )),
             Some(&id) if local.is_endpoint(id) => Component::Refused(Issue::new(
                 ResolutionCode::IndexTemporalAttribute,
-                location.clone(),
-                vec![local.attribute_location(component)],
+                element.clone(),
+                vec![local.attribute_element(component)],
                 format!(
                     "the index component {component} is an As-Of Axis endpoint, which no authored index names"
                 ),
@@ -766,8 +766,8 @@ impl MissingComponent {
         };
         Issue::new(
             code,
-            ModelLocation::Index(entity.identity.clone(), self.index.clone()),
-            vec![ModelLocation::Attribute(
+            ModelElement::Index(entity.identity.clone(), self.index.clone()),
+            vec![ModelElement::Attribute(
                 entity.identity.clone(),
                 self.component.clone(),
             )],
@@ -855,7 +855,7 @@ fn resolved_relationships(
                         model,
                         declared,
                         owner: EntityId(position),
-                        location: ModelLocation::Relationship(
+                        element: ModelElement::Relationship(
                             model.entities[position].identity.clone(),
                             relationship.name.clone(),
                         ),
@@ -887,12 +887,12 @@ fn gather<T>(
 
 /// What resolving one relationship's references reads: the populated model,
 /// every entity's declared relationships, and the relationship's owner and
-/// location.
+/// element.
 struct References<'r> {
     model: &'r Model,
     declared: &'r [Vec<RelationshipDeclaration>],
     owner: EntityId,
-    location: ModelLocation,
+    element: ModelElement,
 }
 
 impl References<'_> {
@@ -908,7 +908,7 @@ impl References<'_> {
         let (reached, reference) = referenced_entity(
             &owner.identity,
             named,
-            &self.location,
+            &self.element,
             &self.model.by_identity,
         );
         let Some(reached) = reached else {
@@ -972,8 +972,8 @@ impl References<'_> {
             let peer = &self.model.entity(peer).identity;
             misses.issues.push(Issue::new(
                 ResolutionCode::UnresolvedRelationshipReference,
-                self.location.clone(),
-                vec![ModelLocation::Relationship(peer.clone(), name.clone())],
+                self.element.clone(),
+                vec![ModelElement::Relationship(peer.clone(), name.clone())],
                 format!("the entity {peer} declares no relationship {name}"),
             ));
         }
@@ -1001,8 +1001,8 @@ impl Misses {
             let entity = &references.model.entity(entity).identity;
             self.issues.push(Issue::new(
                 ResolutionCode::UnresolvedAttributeReference,
-                references.location.clone(),
-                vec![ModelLocation::Attribute(entity.clone(), name.clone())],
+                references.element.clone(),
+                vec![ModelElement::Attribute(entity.clone(), name.clone())],
                 format!("the entity {entity} has no attribute {name}"),
             ));
         }

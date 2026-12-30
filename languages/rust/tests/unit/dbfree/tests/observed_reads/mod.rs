@@ -6,13 +6,13 @@
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, Assignments, AttributeDeclaration, AuthoredPayload, Binding, Cardinality, Dialect,
+    AccessMode, Assignments, AttributeDeclaration, AuthoredPayload, DatabaseBinding, Dialect,
     DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, IncludePath,
     KeySequence, LifecycleProvider, Location, ModelSelection, NeutralType, ObjectQuery, Path,
-    Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipDeclaration,
-    Runtime, ServingModel, StandaloneRead, StatedKey, StatedRevision, StreamAfterPage, StreamRead,
-    Timestamp, TransactionError, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence,
-    WriteIntent, form_model,
+    Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipCardinality,
+    RelationshipDeclaration, Runtime, ServingModel, StandaloneRead, StatedKey, StatedRevision,
+    StreamAfterPage, StreamRead, Timestamp, TransactionError, TxnAttempt, TxnOptions, Value,
+    Version, WireInputs, WriteEvidence, WriteIntent, form_model,
 };
 
 use crate::scripted_port::{Answer, Bare, ScriptedPort, ScriptedRows, run};
@@ -34,7 +34,7 @@ fn model() -> DomainModel {
     let held = |name, entity, key| {
         RelationshipDeclaration::defining(
             name,
-            Cardinality::OneToMany,
+            RelationshipCardinality::OneToMany,
             "id",
             EntityReference::Exact(entity),
             key,
@@ -95,7 +95,7 @@ pub fn serving(
     port: &ScriptedPort,
     providers: Vec<Box<dyn LifecycleProvider>>,
 ) -> Arc<Runtime<()>> {
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),

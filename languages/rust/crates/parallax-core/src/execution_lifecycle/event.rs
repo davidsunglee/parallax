@@ -9,7 +9,7 @@ use crate::port::{
     AccessMode, AcquisitionReason, IsolationLevel, ReadPolicy, ReleaseOutcome, RouteSelection,
     Statement,
 };
-use crate::provenance::Edition;
+use crate::provenance::ModelEdition;
 
 /// A transition of one activity of a root execution: it started, or it
 /// finished. What it refers to is lent for the call that delivers it.
@@ -156,7 +156,7 @@ pub struct ReadStarted<'a> {
     pub(super) envelope: Envelope,
     pub(super) target: &'a EntityIdentity,
     pub(super) purpose: ReadPurpose,
-    pub(super) edition: Option<&'a Edition>,
+    pub(super) edition: Option<&'a ModelEdition>,
 }
 
 impl<'a> ReadStarted<'a> {
@@ -172,7 +172,7 @@ impl<'a> ReadStarted<'a> {
 
     /// The edition of the model a Read that is a root adopted.
     #[must_use]
-    pub fn edition(&self) -> Option<&'a Edition> {
+    pub fn edition(&self) -> Option<&'a ModelEdition> {
         self.edition
     }
 }
@@ -419,14 +419,14 @@ pub enum TransactionInvocationOutcome<'a> {
 #[derive(Debug)]
 pub struct TransactionAttemptStarted<'a> {
     pub(super) envelope: Envelope,
-    pub(super) edition: &'a Edition,
+    pub(super) edition: &'a ModelEdition,
 }
 
 impl<'a> TransactionAttemptStarted<'a> {
     /// The edition of the model the attempt adopted, which a later attempt may
     /// not share.
     #[must_use]
-    pub fn edition(&self) -> &'a Edition {
+    pub fn edition(&self) -> &'a ModelEdition {
         self.edition
     }
 }
@@ -520,7 +520,7 @@ pub struct StreamStarted<'a> {
     pub(super) target: &'a EntityIdentity,
     pub(super) purpose: ReadPurpose,
     pub(super) batch_size: u64,
-    pub(super) edition: Option<&'a Edition>,
+    pub(super) edition: Option<&'a ModelEdition>,
 }
 
 impl<'a> StreamStarted<'a> {
@@ -544,7 +544,7 @@ impl<'a> StreamStarted<'a> {
     /// The edition of the model a stream that is a root adopted for all its
     /// pages.
     #[must_use]
-    pub fn edition(&self) -> Option<&'a Edition> {
+    pub fn edition(&self) -> Option<&'a ModelEdition> {
         self.edition
     }
 }

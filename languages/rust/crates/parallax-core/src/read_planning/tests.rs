@@ -7,10 +7,10 @@ use crate::value::{NeutralType, Value};
 use crate::wire::ScalarInput;
 use crate::wire::{Literal, LiteralNumber};
 use crate::{
-    AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, Multiplicity, NullPlacement, PrimaryKeyGeneration, RelationshipDeclaration,
-    SortDirection, SubtypeSelection, ValueObjectAttributeDeclaration, ValueObjectDeclaration,
-    ValueObjectOccurrence, ValueObjectSource, form_model,
+    AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, EntityReference,
+    Multiplicity, NullPlacement, PrimaryKeyGeneration, RelationshipCardinality,
+    RelationshipDeclaration, SortDirection, SubtypeSelection, ValueObjectAttributeDeclaration,
+    ValueObjectDeclaration, ValueObjectOccurrence, ValueObjectSource, form_model,
 };
 
 const SALES: EntityIdentity = EntityIdentity::new(Some("sales"), "Wallet");
@@ -394,7 +394,7 @@ fn orders() -> DomainModel {
             .relationships([
                 RelationshipDeclaration::defining(
                     "items",
-                    Cardinality::OneToMany,
+                    RelationshipCardinality::OneToMany,
                     "id",
                     EntityReference::Exact(ITEM),
                     "orderId",
@@ -402,7 +402,7 @@ fn orders() -> DomainModel {
                 ),
                 RelationshipDeclaration::defining(
                     "notes",
-                    Cardinality::OneToMany,
+                    RelationshipCardinality::OneToMany,
                     "id",
                     EntityReference::Exact(ITEM),
                     "orderId",

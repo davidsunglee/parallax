@@ -336,7 +336,7 @@ entity:
         .iter()
         .map(|issue| {
             (
-                issue.location().to_string(),
+                issue.element().to_string(),
                 issue.code(),
                 issue.related().iter().map(ToString::to_string).collect(),
             )
@@ -388,7 +388,7 @@ entity:
     .unwrap_err();
     let found: Vec<(String, &str)> = model_issues(&refused)
         .iter()
-        .map(|issue| (issue.location().to_string(), issue.code()))
+        .map(|issue| (issue.element().to_string(), issue.code()))
         .collect();
     assert_eq!(
         found,

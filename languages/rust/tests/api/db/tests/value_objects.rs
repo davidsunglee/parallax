@@ -7,8 +7,8 @@ mod common;
 use common::{AppError, adapter, failure, log_writes, logged_writes};
 use parallax::prelude::*;
 use parallax::{
-    Database, ErrorKind, Numeric, PathStep, RejectedValue, ScopedDatabase, StoredDataIssue,
-    TypedQuery, Value, Wire, WireField,
+    Database, ErrorKind, Numeric, RejectedValue, ScopedDatabase, StoredDataIssue,
+    StoredValuePathStep, TypedQuery, Value, Wire, WireField,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::PostgresBinding;
@@ -561,7 +561,7 @@ async fn a_checked_read_reports_each_invalid_position_of_a_stored_document() {
     let checked = db.find(Customer::all()).checked().await.unwrap();
     assert_eq!(*checked.get(0).unwrap().unwrap(), ada());
     let invalid = checked.get(1).unwrap().unwrap_err();
-    let field = |name: &str| PathStep::Field(name.into());
+    let field = |name: &str| StoredValuePathStep::Field(name.into());
     let found: Vec<_> = invalid
         .issues()
         .iter()
@@ -573,7 +573,7 @@ async fn a_checked_read_reports_each_invalid_position_of_a_stored_document() {
             (
                 "stored-data-leaf-undecodable",
                 "tags",
-                vec![field("tags"), PathStep::Index(1)]
+                vec![field("tags"), StoredValuePathStep::Index(1)]
             ),
             (
                 "stored-data-leaf-undecodable",
@@ -586,7 +586,7 @@ async fn a_checked_read_reports_each_invalid_position_of_a_stored_document() {
                 vec![
                     field("billing"),
                     field("phones"),
-                    PathStep::Index(0),
+                    StoredValuePathStep::Index(0),
                     field("number")
                 ]
             ),

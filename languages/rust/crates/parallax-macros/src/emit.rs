@@ -1152,7 +1152,7 @@ fn relationship(relationship: &RelationshipInput, target: &TokenStream) -> Token
             quote_spanned! {span=>
                 ::parallax::__private::defining::<#target>(
                     #name,
-                    ::parallax::Cardinality::#cardinality,
+                    ::parallax::RelationshipCardinality::#cardinality,
                     <Self as ::parallax::Entity>::FIELDS.#source.name(),
                     #target_fields.#target_field.name(),
                     #dependent,

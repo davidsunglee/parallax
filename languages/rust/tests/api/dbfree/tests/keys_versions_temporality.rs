@@ -2,9 +2,9 @@ use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use parallax::prelude::*;
 use parallax::{
-    AttributeMetadata, BuildError, DomainModel, EntityIdentity, EntityMetadata, ModelIssues,
-    ModelLocation, Multiplicity, NeutralType, PrimaryKeyGeneration, TemporalBound,
-    TemporalDimension, Temporality,
+    AttributeMetadata, BuildError, DomainModel, EntityIdentity, EntityMetadata, ModelElement,
+    ModelIssues, Multiplicity, NeutralType, PrimaryKeyGeneration, TemporalBound, TemporalDimension,
+    Temporality,
 };
 use parallax_descriptor::{
     DescriptorError, LoadError, PathSegment, check_drift, from_json, from_yaml, to_json, to_yaml,
@@ -356,7 +356,7 @@ fn issues(issues: &ModelIssues) -> Vec<(String, &'static str, Vec<String>)> {
         .iter()
         .map(|issue| {
             (
-                issue.location().to_string(),
+                issue.element().to_string(),
                 issue.code(),
                 issue.related().iter().map(ToString::to_string).collect(),
             )
@@ -402,7 +402,7 @@ fn derived_declarations_reach_every_rule_set() {
             .entity::<Balance>()
             .build(),
     );
-    let related = |location: &str| vec![location.to_owned()];
+    let related = |element: &str| vec![element.to_owned()];
     assert_eq!(
         issues(&refused),
         [
@@ -429,7 +429,7 @@ fn an_authored_endpoint_name_is_refused_before_the_rule_sets_run() {
             .entity::<Rate>()
             .build(),
     );
-    let related = |location: &str| vec![location.to_owned()];
+    let related = |element: &str| vec![element.to_owned()];
     assert_eq!(
         issues(&refused),
         [
@@ -470,7 +470,7 @@ entities:
       - { name: id, type: int64, primaryKey: true, pkGeneration: { strategy: key-sequence, name: shared } }
 ",
     );
-    let related = |location: &str| vec![location.to_owned()];
+    let related = |element: &str| vec![element.to_owned()];
     assert_eq!(
         found,
         [
@@ -570,13 +570,13 @@ entity:
 #[test]
 fn an_as_of_axis_location_sorts_between_attributes_and_indices() {
     let entity = || EntityIdentity::new(None, "Rate");
-    let locations = [
-        ModelLocation::Attribute(entity(), "z".into()),
-        ModelLocation::AsOfAxis(entity(), TemporalDimension::ValidTime),
-        ModelLocation::AsOfAxis(entity(), TemporalDimension::TransactionTime),
-        ModelLocation::Index(entity(), "a".into()),
+    let elements = [
+        ModelElement::Attribute(entity(), "z".into()),
+        ModelElement::AsOfAxis(entity(), TemporalDimension::ValidTime),
+        ModelElement::AsOfAxis(entity(), TemporalDimension::TransactionTime),
+        ModelElement::Index(entity(), "a".into()),
     ];
-    assert!(locations.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(elements.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
 #[test]

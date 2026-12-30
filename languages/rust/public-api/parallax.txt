@@ -13,14 +13,12 @@ pub use parallax::AttemptFailure
 pub use parallax::AttemptPhase
 pub use parallax::AttributeMetadata
 pub use parallax::Bind
-pub use parallax::Binding
 pub use parallax::BindingDocument
 pub use parallax::BindingIssue
 pub use parallax::BindingPhase
 pub use parallax::BindingRefusal
 pub use parallax::BoxError
 pub use parallax::BreakingChange
-pub use parallax::Cardinality
 pub use parallax::Category
 pub use parallax::CleanupCode
 pub use parallax::CleanupIssue
@@ -34,6 +32,7 @@ pub use parallax::ColumnType
 pub use parallax::Concurrency
 pub use parallax::ConversionError
 pub use parallax::CredentialSource
+pub use parallax::DatabaseBinding
 pub use parallax::DatabaseCallFinished
 pub use parallax::DatabaseCallKind
 pub use parallax::DatabaseCallOutcome
@@ -41,11 +40,10 @@ pub use parallax::DatabaseCallStarted
 pub use parallax::DatabaseError
 pub use parallax::DatabaseFailureDiagnostic
 pub use parallax::Date
-pub use parallax::Document
 pub use parallax::DocumentShape
+pub use parallax::DocumentValue
 pub use parallax::DomainModel
 pub use parallax::DriverManaged
-pub use parallax::Edition
 pub use parallax::Entity
 pub use parallax::EntityIdentity
 pub use parallax::EntityMapping
@@ -79,9 +77,10 @@ pub use parallax::LifecycleProvider
 pub use parallax::Literal
 pub use parallax::LiteralNumber
 pub use parallax::LiteralRefusal
+pub use parallax::ModelEdition
+pub use parallax::ModelElement
 pub use parallax::ModelIssue
 pub use parallax::ModelIssues
-pub use parallax::ModelLocation
 pub use parallax::Multiplicity
 pub use parallax::NativeCell
 pub use parallax::NestedValueObjectMetadata
@@ -91,7 +90,6 @@ pub use parallax::Numeric
 pub use parallax::NumericParameters
 pub use parallax::ObjectKey
 pub use parallax::Password
-pub use parallax::PathStep
 pub use parallax::PersistenceMode
 pub use parallax::PoolMeasurements
 pub use parallax::PoolMetricsSource
@@ -106,6 +104,7 @@ pub use parallax::ReadPolicy
 pub use parallax::ReadPurpose
 pub use parallax::ReadStarted
 pub use parallax::RejectedValue
+pub use parallax::RelationshipCardinality
 pub use parallax::RelationshipKind
 pub use parallax::RelationshipMetadata
 pub use parallax::RelationshipOrderMetadata
@@ -128,6 +127,7 @@ pub use parallax::SortDirection
 pub use parallax::Statement
 pub use parallax::StorageLayout
 pub use parallax::StoredDataIssue
+pub use parallax::StoredValuePathStep
 pub use parallax::StreamBatchFinished
 pub use parallax::StreamBatchOutcome
 pub use parallax::StreamBatchStarted
@@ -175,7 +175,7 @@ impl core::clone::Clone for parallax::TypedModel
 pub fn parallax::TypedModel::clone(&self) -> Self
 impl core::fmt::Debug for parallax::TypedModel
 pub fn parallax::TypedModel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl parallax::RootModel for parallax::TypedModel
+impl parallax::DatabaseModel for parallax::TypedModel
 impl core::marker::Forget for parallax::TypedModel
 impl core::marker::Freeze for parallax::TypedModel
 impl core::marker::Move for parallax::TypedModel
@@ -425,7 +425,7 @@ impl<R> !core::panic::unwind_safe::RefUnwindSafe for parallax::CheckedIter<R>
 impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::CheckedIter<R>
 pub struct parallax::CheckedSnapshot<R: parallax::Representation>
 impl<R: parallax::Representation> parallax::CheckedSnapshot<R>
-pub fn parallax::CheckedSnapshot<R>::edition(&self) -> &parallax_core::provenance::Edition
+pub fn parallax::CheckedSnapshot<R>::edition(&self) -> &parallax_core::provenance::ModelEdition
 pub fn parallax::CheckedSnapshot<R>::first(&self) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>
 pub fn parallax::CheckedSnapshot<R>::get(&self, usize) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>
 pub fn parallax::CheckedSnapshot<R>::is_empty(&self) -> bool
@@ -450,7 +450,7 @@ impl<R> !core::panic::unwind_safe::RefUnwindSafe for parallax::CheckedSnapshot<R
 impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::CheckedSnapshot<R>
 pub struct parallax::CheckedSnapshotPage<R: parallax::Representation>
 impl<R: parallax::Representation> parallax::CheckedSnapshotPage<R>
-pub fn parallax::CheckedSnapshotPage<R>::edition(&self) -> &parallax_core::provenance::Edition
+pub fn parallax::CheckedSnapshotPage<R>::edition(&self) -> &parallax_core::provenance::ModelEdition
 pub fn parallax::CheckedSnapshotPage<R>::first(&self) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>
 pub fn parallax::CheckedSnapshotPage<R>::get(&self, usize) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>
 pub fn parallax::CheckedSnapshotPage<R>::has_next(&self) -> bool
@@ -476,7 +476,7 @@ impl<R> !core::panic::unwind_safe::RefUnwindSafe for parallax::CheckedSnapshotPa
 impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::CheckedSnapshotPage<R>
 pub struct parallax::CheckedSnapshotStream<'r, R: parallax::Representation>(_)
 impl<R: parallax::Representation> parallax::CheckedSnapshotStream<'_, R>
-pub fn parallax::CheckedSnapshotStream<'_, R>::edition(&self) -> core::option::Option<&parallax_core::provenance::Edition>
+pub fn parallax::CheckedSnapshotStream<'_, R>::edition(&self) -> core::option::Option<&parallax_core::provenance::ModelEdition>
 pub async fn parallax::CheckedSnapshotStream<'_, R>::try_next(&mut self) -> core::result::Result<core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>, parallax_core::error::Error>
 impl<R: parallax::Representation> core::fmt::Debug for parallax::CheckedSnapshotStream<'_, R>
 pub fn parallax::CheckedSnapshotStream<'_, R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -499,7 +499,7 @@ impl<A, M> parallax::Connect<A, M>
 pub fn parallax::Connect<A, M>::add_lifecycle_provider(self, impl parallax_core::execution_lifecycle::provider::LifecycleProvider) -> Self
 pub fn parallax::Connect<A, M>::clock(self, impl parallax_core::execution::Clock) -> Self
 pub fn parallax::Connect<A, M>::statement_cache_capacity(self, usize) -> Self
-impl<A: parallax_core::port::DatabaseAdapter + 'static, M: parallax::RootModel + core::marker::Send + 'static> core::future::into_future::IntoFuture for parallax::Connect<A, M>
+impl<A: parallax_core::port::DatabaseAdapter + 'static, M: parallax::DatabaseModel + core::marker::Send + 'static> core::future::into_future::IntoFuture for parallax::Connect<A, M>
 pub type parallax::Connect<A, M>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax::Database, parallax_core::error::Error>> + core::marker::Send)>>
 pub type parallax::Connect<A, M>::Output = core::result::Result<parallax::Database, parallax_core::error::Error>
 pub fn parallax::Connect<A, M>::into_future(self) -> Self::IntoFuture
@@ -514,8 +514,8 @@ impl<A, M> !core::panic::unwind_safe::RefUnwindSafe for parallax::Connect<A, M>
 impl<A, M> !core::panic::unwind_safe::UnwindSafe for parallax::Connect<A, M>
 pub struct parallax::Database(_)
 impl parallax::Database
-pub fn parallax::Database::connect<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, M, impl core::convert::Into<parallax_core::database_binding::Binding>) -> parallax::Connect<A, M>
-pub fn parallax::Database::connect_serving_model<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, &parallax::ServingModel<M>) -> parallax::Connect<A, M>
+pub fn parallax::Database::connect<A: parallax_core::port::DatabaseAdapter, M: parallax::DatabaseModel>(A, M, impl core::convert::Into<parallax_core::database_binding::DatabaseBinding>) -> parallax::Connect<A, M>
+pub fn parallax::Database::connect_serving_model<A: parallax_core::port::DatabaseAdapter, M: parallax::DatabaseModel>(A, &parallax::ServingModel<M>) -> parallax::Connect<A, M>
 pub fn parallax::Database::using_database_login(&self) -> parallax::ScopedDatabase
 pub fn parallax::Database::using_principal(&self, &str, impl core::convert::Into<parallax_core::port::DatabaseAuthorization>) -> core::result::Result<parallax::ScopedDatabase, parallax_core::error::Error>
 pub fn parallax::Database::with_concurrency_preference(&self, parallax_core::concurrency::Concurrency) -> Self
@@ -826,7 +826,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax::Latest
 impl core::panic::unwind_safe::UnwindSafe for parallax::Latest
 pub struct parallax::ModelSelection<M>
 impl<M> parallax::ModelSelection<M>
-pub fn parallax::ModelSelection<M>::edition(&self) -> &parallax_core::provenance::Edition
+pub fn parallax::ModelSelection<M>::edition(&self) -> &parallax_core::provenance::ModelEdition
 pub fn parallax::ModelSelection<M>::wire_query<Q: parallax::Query>(&self, Q) -> core::result::Result<parallax::WireQuery, parallax_core::error::Error>
 impl<M> core::clone::Clone for parallax::ModelSelection<M>
 pub fn parallax::ModelSelection<M>::clone(&self) -> Self
@@ -1013,7 +1013,7 @@ impl<E> core::panic::unwind_safe::RefUnwindSafe for parallax::Predicate<E>
 impl<E> core::panic::unwind_safe::UnwindSafe for parallax::Predicate<E>
 pub struct parallax::ReadOnlyTxnContext(_)
 impl parallax::ReadOnlyTxnContext
-pub fn parallax::ReadOnlyTxnContext::edition(&self) -> &parallax_core::provenance::Edition
+pub fn parallax::ReadOnlyTxnContext::edition(&self) -> &parallax_core::provenance::ModelEdition
 pub fn parallax::ReadOnlyTxnContext::options(&self) -> parallax::ReadOnlyTxnOptions<'_>
 impl core::marker::Forget for parallax::ReadOnlyTxnContext
 impl !core::marker::Freeze for parallax::ReadOnlyTxnContext
@@ -1162,7 +1162,7 @@ impl<M> core::panic::unwind_safe::RefUnwindSafe for parallax::ServingModel<M>
 impl<M> core::panic::unwind_safe::UnwindSafe for parallax::ServingModel<M>
 pub struct parallax::Snapshot<R: parallax::Representation>(_)
 impl<R: parallax::Representation> parallax::Snapshot<R>
-pub fn parallax::Snapshot<R>::edition(&self) -> &parallax_core::provenance::Edition
+pub fn parallax::Snapshot<R>::edition(&self) -> &parallax_core::provenance::ModelEdition
 pub fn parallax::Snapshot<R>::first(&self) -> core::option::Option<parallax::Node<R>>
 pub fn parallax::Snapshot<R>::get(&self, usize) -> core::option::Option<parallax::Node<R>>
 pub fn parallax::Snapshot<R>::is_empty(&self) -> bool
@@ -1187,7 +1187,7 @@ impl<R> !core::panic::unwind_safe::RefUnwindSafe for parallax::Snapshot<R>
 impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::Snapshot<R>
 pub struct parallax::SnapshotPage<R: parallax::Representation>
 impl<R: parallax::Representation> parallax::SnapshotPage<R>
-pub fn parallax::SnapshotPage<R>::edition(&self) -> &parallax_core::provenance::Edition
+pub fn parallax::SnapshotPage<R>::edition(&self) -> &parallax_core::provenance::ModelEdition
 pub fn parallax::SnapshotPage<R>::first(&self) -> core::option::Option<parallax::Node<R>>
 pub fn parallax::SnapshotPage<R>::get(&self, usize) -> core::option::Option<parallax::Node<R>>
 pub fn parallax::SnapshotPage<R>::has_next(&self) -> bool
@@ -1214,7 +1214,7 @@ impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::SnapshotPage<R>
 pub struct parallax::SnapshotStream<'r, R: parallax::Representation>(_)
 impl<'r, R: parallax::Representation> parallax::SnapshotStream<'r, R>
 pub fn parallax::SnapshotStream<'r, R>::checked(self) -> parallax::CheckedSnapshotStream<'r, R>
-pub fn parallax::SnapshotStream<'r, R>::edition(&self) -> core::option::Option<&parallax_core::provenance::Edition>
+pub fn parallax::SnapshotStream<'r, R>::edition(&self) -> core::option::Option<&parallax_core::provenance::ModelEdition>
 pub fn parallax::SnapshotStream<'r, R>::page_size(self, usize) -> Self
 pub async fn parallax::SnapshotStream<'r, R>::try_next(&mut self) -> core::result::Result<core::option::Option<parallax::Node<R>>, parallax_core::error::Error>
 impl<R: parallax::Representation> core::fmt::Debug for parallax::SnapshotStream<'_, R>
@@ -1347,7 +1347,7 @@ pub async fn parallax::TxnContext::next_key_of(&self, impl core::convert::Into<a
 pub fn parallax::TxnContext::replace<R: parallax::Representation, S>(&self, impl core::convert::Into<parallax::Replacement<R, S>>) -> parallax::Replace<'_, R, S>
 pub fn parallax::TxnContext::terminate<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Terminate<'_, <L as parallax::IntoWriteLicense>::Target, <L as parallax::IntoWriteLicense>::Start> where <L as parallax::IntoWriteLicense>::Target: TemporalRepresentation
 impl parallax::TxnContext
-pub fn parallax::TxnContext::edition(&self) -> &parallax_core::provenance::Edition
+pub fn parallax::TxnContext::edition(&self) -> &parallax_core::provenance::ModelEdition
 pub fn parallax::TxnContext::options(&self) -> &parallax_core::execution::TxnOptions
 impl core::marker::Forget for parallax::TxnContext
 impl !core::marker::Freeze for parallax::TxnContext
@@ -1366,7 +1366,7 @@ impl core::clone::Clone for parallax::TypedModel
 pub fn parallax::TypedModel::clone(&self) -> Self
 impl core::fmt::Debug for parallax::TypedModel
 pub fn parallax::TypedModel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl parallax::RootModel for parallax::TypedModel
+impl parallax::DatabaseModel for parallax::TypedModel
 impl core::marker::Forget for parallax::TypedModel
 impl core::marker::Freeze for parallax::TypedModel
 impl core::marker::Move for parallax::TypedModel
@@ -1607,6 +1607,9 @@ impl parallax::Assignable<core::option::Option<alloc::string::String>> for &str
 impl<S: CarriedScalar> parallax::Assignable<core::option::Option<S>> for S
 impl<T> parallax::Assignable<T> for T
 pub trait parallax::ConcreteEntity: parallax::Entity
+pub trait parallax::DatabaseModel: parallax::database::sealed::Sealed
+impl parallax::DatabaseModel for parallax::TypedModel
+impl parallax::DatabaseModel for parallax_core::model::domain_model::DomainModel
 pub trait parallax::EditSource<R: parallax::Representation>: parallax::edited::sealed::EditSource<R> + core::clone::Clone + core::ops::deref::Deref<Target = <R as parallax::Representation>::Row>
 impl<R: parallax::Representation> parallax::EditSource<R> for parallax::Inserted<R>
 impl<R: parallax::Representation> parallax::EditSource<R> for parallax::Node<R>
@@ -1731,9 +1734,6 @@ pub type parallax::Wire::Row = parallax_core::row::EntityRow
 impl<T: parallax::Entity> parallax::Representation for T
 pub type T::Draft = <T as parallax::Entity>::Draft
 pub type T::Row = T
-pub trait parallax::RootModel: parallax::database::sealed::Sealed
-impl parallax::RootModel for parallax::TypedModel
-impl parallax::RootModel for parallax_core::model::domain_model::DomainModel
 pub trait parallax::StatedTargets: parallax::ConcreteEntity
 pub fn parallax::StatedTargets::if_tx_start(Self::Key, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState> where Self::FrameworkOwned: Temporal, Self::Key: parallax::field_type::KeyFieldType
 pub fn parallax::StatedTargets::if_version(Self::Key, parallax_core::version::Version) -> parallax::StatedTarget<Self> where Self::FrameworkOwned: Versioned, Self::Key: parallax::field_type::KeyFieldType
@@ -1747,4 +1747,4 @@ impl parallax::TemporalSelection for parallax::History
 impl parallax::TemporalSelection for parallax::Latest
 pub trait parallax::ValueObject: core::marker::Sized + 'static
 pub type parallax::ValueObject::Fields<S>: Tokens
-pub fn parallax::prepare_model<M: parallax::RootModel>(M, impl core::convert::Into<parallax_core::database_binding::Binding>, &str) -> core::result::Result<parallax::ModelSelection<M>, parallax_core::error::Error>
+pub fn parallax::prepare_model<M: parallax::DatabaseModel>(M, impl core::convert::Into<parallax_core::database_binding::DatabaseBinding>, &str) -> core::result::Result<parallax::ModelSelection<M>, parallax_core::error::Error>

@@ -10,7 +10,7 @@ use super::identity::Name;
 /// How many entities stand on each side of a defining join. Direct
 /// many-to-many has no variant: an association entity models it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Cardinality {
+pub enum RelationshipCardinality {
     OneToOne,
     ManyToOne,
     OneToMany,
@@ -46,7 +46,7 @@ pub struct RelationshipDeclaration {
 #[derive(Debug, Clone)]
 pub(crate) enum DeclaredForm {
     Defining {
-        cardinality: Cardinality,
+        cardinality: RelationshipCardinality,
         source: Name,
         target: EntityReference,
         target_attribute: Name,
@@ -68,7 +68,7 @@ pub struct OrderDeclaration {
     pub(crate) nulls: NullPlacement,
 }
 
-impl Cardinality {
+impl RelationshipCardinality {
     /// How many entities stand on the declaring side.
     #[must_use]
     pub const fn source(self) -> Multiplicity {
@@ -95,7 +95,7 @@ impl RelationshipDeclaration {
     #[must_use]
     pub fn defining(
         name: impl Into<Cow<'static, str>>,
-        cardinality: Cardinality,
+        cardinality: RelationshipCardinality,
         source: impl Into<Cow<'static, str>>,
         target: EntityReference,
         target_attribute: impl Into<Cow<'static, str>>,

@@ -2,7 +2,7 @@
 //! is named, and what preparation refuses before anything is served.
 
 use parallax_core::{
-    AttributeDeclaration, Binding, Dialect, DomainModel, EntityDeclaration, EntityIdentity,
+    AttributeDeclaration, DatabaseBinding, Dialect, DomainModel, EntityDeclaration, EntityIdentity,
     ErrorKind, Location, ModelSelection, NeutralType, PrimaryKeyGeneration, ServingModel,
     form_model,
 };
@@ -17,8 +17,8 @@ fn model() -> DomainModel {
     .unwrap()
 }
 
-fn binding(default: Option<&str>) -> Binding {
-    Binding::new(
+fn binding(default: Option<&str>) -> DatabaseBinding {
+    DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         default.map(|schema| Location::new(vec![schema.to_owned()])),
@@ -43,7 +43,9 @@ fn a_selection_is_named_by_the_edition_its_publisher_chose() {
     assert_eq!(selection.edition().to_string(), "2026-12-a");
     let serving = ServingModel::new(selection);
     assert_eq!(serving.current().edition(), "2026-12-a");
-    assert!(format!("{serving:?}").contains(r#"ModelSelection { edition: Edition("2026-12-a")"#));
+    assert!(
+        format!("{serving:?}").contains(r#"ModelSelection { edition: ModelEdition("2026-12-a")"#)
+    );
 }
 
 #[test]

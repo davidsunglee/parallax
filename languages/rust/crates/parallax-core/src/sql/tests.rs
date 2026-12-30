@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
 use super::{InputSupplier, ReadInput, ReadInputs, ReadLock, StatementCache, StatementShape};
-use crate::database_binding::{Binding, Location, resolve};
+use crate::database_binding::{DatabaseBinding, Location, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
 use crate::inheritance::SubtypeSelection;
@@ -67,7 +67,7 @@ fn locked(model: &DomainModel, plan: &ReadPlan) -> (String, Vec<Bind>) {
 }
 
 fn rendered_with(model: &DomainModel, plan: &ReadPlan, lock: ReadLock) -> (String, Vec<Bind>) {
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),

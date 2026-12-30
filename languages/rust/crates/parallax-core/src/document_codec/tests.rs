@@ -1,5 +1,6 @@
 use super::{
-    Document, FieldValue, Finding, FindingKind, PathStep, Refusal, RefusalKind, Rejected, same_json,
+    DocumentValue, FieldValue, Finding, FindingKind, Refusal, RefusalKind, Rejected,
+    StoredValuePathStep, same_json,
 };
 use crate::value::Value;
 use crate::wire::LiteralRefusal;
@@ -145,8 +146,8 @@ fn text(value: &str) -> Value {
     Value::String(value.to_owned())
 }
 
-fn phone(kind: Option<&str>, number: &str) -> Document {
-    Document::new([
+fn phone(kind: Option<&str>, number: &str) -> DocumentValue {
+    DocumentValue::new([
         FieldValue::Scalar(kind.map_or(Value::Null, text)),
         FieldValue::Scalar(text(number)),
     ])
@@ -160,7 +161,7 @@ fn a_missing_key_and_a_null_decode_alike_and_an_undeclared_key_is_kept_as_text()
     let FieldValue::Document(Some(address)) = &decoded else {
         panic!("{decoded:?}")
     };
-    let declared = Document::new([
+    let declared = DocumentValue::new([
         FieldValue::Scalar(text("350 Fifth Ave")),
         FieldValue::Scalar(Value::Null),
         FieldValue::Scalar(Value::Null),
@@ -184,12 +185,12 @@ fn a_missing_key_and_a_null_decode_alike_and_an_undeclared_key_is_kept_as_text()
 #[test]
 fn encoding_writes_each_field_with_a_value_in_shape_order_and_every_collection() {
     let model = model();
-    let address = FieldValue::Document(Some(Document::new([
+    let address = FieldValue::Document(Some(DocumentValue::new([
         FieldValue::Scalar(text("a \"quoted\"\n street")),
         FieldValue::Scalar(Value::Null),
         FieldValue::Scalar(Value::Numeric(Numeric::from_i128(700, 2))),
         FieldValue::Scalar(Value::Null),
-        FieldValue::Document(Some(Document::new([
+        FieldValue::Document(Some(DocumentValue::new([
             FieldValue::Scalar(Value::Float64(51.5)),
             FieldValue::Scalar(Value::Float64(-0.1)),
         ]))),
@@ -230,7 +231,7 @@ fn a_column_with_no_document_holds_no_value_or_an_empty_collection() {
     );
 }
 
-fn at(kind: FindingKind, path: &[PathStep], rejected: Rejected) -> Finding {
+fn at(kind: FindingKind, path: &[StoredValuePathStep], rejected: Rejected) -> Finding {
     Finding {
         kind,
         path: path.into(),
@@ -238,8 +239,8 @@ fn at(kind: FindingKind, path: &[PathStep], rejected: Rejected) -> Finding {
     }
 }
 
-fn field(name: &str) -> PathStep {
-    PathStep::Field(name.into())
+fn field(name: &str) -> StoredValuePathStep {
+    StoredValuePathStep::Field(name.into())
 }
 
 fn json(text: &str) -> Rejected {
@@ -272,12 +273,20 @@ fn every_position_that_contradicts_the_shape_is_one_finding_at_its_path_in_shape
             ),
             at(
                 FindingKind::RequiredMemberAbsent,
-                &[field("phones"), PathStep::Index(0), field("number")],
+                &[
+                    field("phones"),
+                    StoredValuePathStep::Index(0),
+                    field("number")
+                ],
                 Rejected::Missing
             ),
             at(
                 FindingKind::RequiredMemberNull,
-                &[field("phones"), PathStep::Index(1), field("number")],
+                &[
+                    field("phones"),
+                    StoredValuePathStep::Index(1),
+                    field("number")
+                ],
                 Rejected::Null
             ),
         ])
@@ -318,12 +327,12 @@ fn a_scalar_collection_reports_every_failing_element_and_publishes_none() {
         Err(vec![
             at(
                 FindingKind::LeafUndecodable,
-                &[PathStep::Index(1)],
+                &[StoredValuePathStep::Index(1)],
                 json("\"2\"")
             ),
             at(
                 FindingKind::LeafUndecodable,
-                &[PathStep::Index(2)],
+                &[StoredValuePathStep::Index(2)],
                 Rejected::Null
             ),
         ])
@@ -354,7 +363,7 @@ fn escaped_text_and_undeclared_keys_survive_a_round_trip() {
     );
 }
 
-fn refused(path: &[PathStep], kind: RefusalKind) -> Refusal {
+fn refused(path: &[StoredValuePathStep], kind: RefusalKind) -> Refusal {
     Refusal {
         path: path.into(),
         kind,
@@ -388,7 +397,7 @@ fn wire_input_is_judged_against_the_shape_names_before_values() {
                 ("phones", vec![address(vec![("number", "1".into())])].into()),
             ])
         ),
-        Ok(FieldValue::Document(Some(Document::new([
+        Ok(FieldValue::Document(Some(DocumentValue::new([
             FieldValue::Scalar(text("s")),
             FieldValue::Scalar(Value::Null),
             FieldValue::Scalar(Value::Null),
@@ -429,7 +438,7 @@ fn wire_input_is_judged_against_the_shape_names_before_values() {
             vec![WireFieldInput::from(1), Value::Null.into()].into()
         ),
         Err(refused(
-            &[PathStep::Index(1)],
+            &[StoredValuePathStep::Index(1)],
             RefusalKind::RequiredAttributeMissing
         ))
     );
@@ -459,12 +468,12 @@ fn wire_input_is_judged_against_the_shape_names_before_values() {
 fn a_typed_value_is_admitted_leaf_by_leaf() {
     let model = model();
     let tags = |float: f64| {
-        FieldValue::Document(Some(Document::new([
+        FieldValue::Document(Some(DocumentValue::new([
             FieldValue::Scalar(text("s")),
             FieldValue::Scalar(Value::Null),
             FieldValue::Scalar(Value::Numeric(Numeric::from_i128(7, 0))),
             FieldValue::Scalar(Value::Null),
-            FieldValue::Document(Some(Document::new([
+            FieldValue::Document(Some(DocumentValue::new([
                 FieldValue::Scalar(Value::Float64(float)),
                 FieldValue::Scalar(Value::Float64(0.0)),
             ]))),
@@ -509,7 +518,7 @@ fn a_leaf_spelled_otherwise_than_its_type_or_its_canonical_form_is_undecodable()
     let element = |rejected: &str| {
         vec![at(
             FindingKind::LeafUndecodable,
-            &[PathStep::Index(0)],
+            &[StoredValuePathStep::Index(0)],
             json(rejected),
         )]
     };

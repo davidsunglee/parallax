@@ -16,11 +16,11 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use parallax_core::{
-    AuthoredPayload, DomainModel, Edition, EntityId, EntityIdentity, EntityMetadata, EntityRow,
-    Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree, ModelSelection,
-    ObjectLocation, Origin, ReadPurpose, RootId, RootOutcomes, TemporalBound, TemporalInterval,
-    TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries, TxnAttempt,
-    Version, WireInputs,
+    AuthoredPayload, DomainModel, EntityId, EntityIdentity, EntityMetadata, EntityRow, Error,
+    ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree, ModelEdition,
+    ModelSelection, ObjectLocation, Origin, ReadPurpose, RootId, RootOutcomes, TemporalBound,
+    TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries,
+    TxnAttempt, Version, WireInputs,
 };
 
 use crate::edited::Edited;
@@ -307,7 +307,7 @@ impl SnapshotGraph {
         self.selection.model()
     }
 
-    fn edition(&self) -> &Edition {
+    fn edition(&self) -> &ModelEdition {
         self.selection.edition()
     }
 
@@ -478,7 +478,7 @@ impl<R: Representation> Snapshot<R> {
 
     /// The edition of the model the read was served under.
     #[must_use]
-    pub fn edition(&self) -> &Edition {
+    pub fn edition(&self) -> &ModelEdition {
         self.0.span.snapshot.edition()
     }
 
@@ -565,7 +565,7 @@ impl<R: Representation> SnapshotPage<R> {
 
     /// The edition of the model the page was served under.
     #[must_use]
-    pub fn edition(&self) -> &Edition {
+    pub fn edition(&self) -> &ModelEdition {
         self.roots.edition()
     }
 

@@ -8,7 +8,7 @@ mod common;
 use common::adapter;
 use parallax::prelude::*;
 use parallax::{
-    Database, DomainModel, Edition, ScopedDatabase, ServingModel, Snapshot, Wire, WireInputs,
+    Database, DomainModel, ModelEdition, ScopedDatabase, ServingModel, Snapshot, Wire, WireInputs,
     WireObjectInput, WireQuery, prepare_model,
 };
 use parallax_descriptor::{check_drift, from_yaml};
@@ -319,7 +319,7 @@ async fn publish_and_read_alike(
     assert_eq!(
         (
             unpublished.code(),
-            unpublished.edition().map(Edition::as_str)
+            unpublished.edition().map(ModelEdition::as_str)
         ),
         ("entity-not-in-model", Some("a"))
     );

@@ -1,7 +1,7 @@
 //! The derive evaluates these functions in constants, where a coverage run
 //! never sees them; these calls run them.
 
-use parallax_core::{ConversionError, Document, FieldValue, Multiplicity, NeutralType, Value};
+use parallax_core::{ConversionError, DocumentValue, FieldValue, Multiplicity, NeutralType, Value};
 
 use parallax_core::ValueObjectDeclaration;
 
@@ -178,7 +178,7 @@ fn a_collection_codec_decodes_every_element_or_none() {
 
 #[test]
 fn a_value_object_codec_reads_its_occurrence_form() {
-    let empty = || Document::new([]);
+    let empty = || DocumentValue::new([]);
     assert!(
         Probe::CODEC
             .decode(FieldValue::Document(Some(empty())))

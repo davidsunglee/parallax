@@ -18,13 +18,13 @@ use std::sync::Arc;
 use crate::concurrency::Concurrency;
 use crate::database_binding::ResolvedBinding;
 use crate::database_call::call_pipeline;
-use crate::document_codec::{PathStep, extracted_type};
+use crate::document_codec::{StoredValuePathStep, extracted_type};
 use crate::error::{Error, ErrorKind};
 use crate::execution_lifecycle::CallParent;
 use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::object_key::KeyValue;
 use crate::port::{Bind, CellError, PortConnection, ResultSet, Statement};
-use crate::provenance::Edition;
+use crate::provenance::ModelEdition;
 use crate::read_planning::{Continuation, IncludeTree, ReadPlan};
 use crate::row::FetchedCell;
 use crate::sql::{
@@ -45,7 +45,7 @@ pub use rows::{FetchedConcreteRows, FetchedRow};
 pub struct FetchedGraph {
     model: DomainModel,
     /// The edition of the selection the read ran under.
-    edition: Edition,
+    edition: ModelEdition,
     includes: Arc<IncludeTree>,
     /// Each fetch's rows, by fetch.
     fetch_rows: Vec<FetchRows>,
@@ -308,7 +308,7 @@ pub struct StoredDataIssue {
     code: StoredDataIssueCode,
     entity: EntityIdentity,
     field: Option<Arc<str>>,
-    path: Arc<[PathStep]>,
+    path: Arc<[StoredValuePathStep]>,
     key: Option<Arc<[Value]>>,
     rejected: Option<Rejected>,
 }
@@ -776,7 +776,7 @@ pub(crate) async fn read(
         &DomainModel,
         &StatementCache,
         &ResolvedBinding,
-        &Edition,
+        &ModelEdition,
     ),
 ) -> Result<FetchedGraph, Error> {
     let mut reading = Reading {
@@ -1140,7 +1140,7 @@ impl FetchedGraphBuilder<'_> {
         mut self,
         (has_next, after_page): (bool, StreamAfterPage<Continuation>),
         (classified_roots, preceding): (Box<[ClassifiedRoot]>, u64),
-        edition: Edition,
+        edition: ModelEdition,
     ) -> Result<FetchedGraph, Error> {
         self.invalidated.sort_by_key(|(root, _)| *root);
         let tagged_entries: Vec<(u32, Vec<StoredDataIssue>)> =

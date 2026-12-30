@@ -192,13 +192,13 @@ pub struct Journal {
     pub other: Note,
 }
 
-/// Each issue as its location, code and related locations.
+/// Each issue as its element, code and related elements.
 fn spelled(issues: &ModelIssues) -> Vec<(String, &'static str, Vec<String>)> {
     issues
         .iter()
         .map(|issue| {
             (
-                issue.location().to_string(),
+                issue.element().to_string(),
                 issue.code(),
                 issue.related().iter().map(ToString::to_string).collect(),
             )
@@ -366,8 +366,8 @@ fn issues_from_several_rule_sets_and_entities_are_one_canonical_sequence() {
     );
 }
 
-/// Each issue formation raised for the descriptor, as its location, code and
-/// related locations.
+/// Each issue formation raised for the descriptor, as its element, code and
+/// related elements.
 fn descriptor_issues(text: &str) -> Vec<(String, &'static str, Vec<String>)> {
     let Err(LoadError::Model(issues)) = from_yaml(text) else {
         panic!("formation refuses the descriptor");

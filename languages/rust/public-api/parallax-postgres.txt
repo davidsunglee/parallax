@@ -73,8 +73,8 @@ pub fn parallax_postgres::PostgresBinding::clone(&self) -> Self
 impl core::cmp::Eq for parallax_postgres::PostgresBinding
 impl core::cmp::PartialEq for parallax_postgres::PostgresBinding
 pub fn parallax_postgres::PostgresBinding::eq(&self, &Self) -> bool
-impl core::convert::From<parallax_postgres::PostgresBinding> for parallax_core::database_binding::Binding
-pub fn parallax_core::database_binding::Binding::from(parallax_postgres::PostgresBinding) -> Self
+impl core::convert::From<parallax_postgres::PostgresBinding> for parallax_core::database_binding::DatabaseBinding
+pub fn parallax_core::database_binding::DatabaseBinding::from(parallax_postgres::PostgresBinding) -> Self
 impl core::convert::TryFrom<parallax_core::database_binding::document::BindingDocument> for parallax_postgres::PostgresBinding
 pub type parallax_postgres::PostgresBinding::Error = parallax_core::database_binding::BindingRefusal
 pub fn parallax_postgres::PostgresBinding::try_from(parallax_core::database_binding::document::BindingDocument) -> core::result::Result<Self, parallax_core::database_binding::BindingRefusal>

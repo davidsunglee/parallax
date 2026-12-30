@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::WIRE_TYPE_KEY;
 use crate::model::{
     AttributeMetadata, Candidate, CandidateDomainModel, EntityIdentity, EntityMetadata,
-    InheritanceMetadata, InheritanceStrategy, Issue, MisplacedFamilyFact, ModelLocation,
+    InheritanceMetadata, InheritanceStrategy, Issue, MisplacedFamilyFact, ModelElement,
     RelationshipMetadata, issue_codes,
 };
 
@@ -339,11 +339,11 @@ pub(crate) fn validate(
 
 fn issue(
     code: InheritanceCode,
-    location: ModelLocation,
-    related: Vec<ModelLocation>,
+    element: ModelElement,
+    related: Vec<ModelElement>,
     message: &str,
 ) -> InheritanceIssue {
-    Issue::new(code, location, related, message.to_owned())
+    Issue::new(code, element, related, message.to_owned())
 }
 
 /// One cycle, stated from its canonically first entity, so every walk that
@@ -354,11 +354,11 @@ fn cycle_issue(entities: &[Entity<'_>]) -> InheritanceIssue {
         .unwrap_or_default();
     issue(
         InheritanceCode::Cycle,
-        entities[first].location(),
+        entities[first].element(),
         entities[first + 1..]
             .iter()
             .chain(&entities[..first])
-            .map(EntityMetadata::location)
+            .map(EntityMetadata::element)
             .collect(),
         "inheritance parent links form a cycle",
     )
@@ -378,7 +378,7 @@ fn unrooted_issue(participant: &Participant<'_>) -> InheritanceIssue {
     };
     issue(
         code,
-        participant.member.entity.location(),
+        participant.member.entity.element(),
         Vec::new(),
         message,
     )
@@ -398,11 +398,11 @@ fn position_issues(participant: &Participant<'_>, chain: &[Entity<'_>]) -> Vec<I
     let leaf = (member.is_concrete() && !participant.children.is_empty()).then(|| {
         issue(
             InheritanceCode::ConcreteSubtypeWithChildren,
-            entity.location(),
+            entity.element(),
             participant
                 .children
                 .iter()
-                .map(EntityMetadata::location)
+                .map(EntityMetadata::element)
                 .collect(),
             "this concrete subtype is the parent of other positions; only leaves may be concrete",
         )
@@ -419,11 +419,11 @@ fn position_issues(participant: &Participant<'_>, chain: &[Entity<'_>]) -> Vec<I
 
 /// The facts a descendant may not declare because its family root owns them.
 fn root_owned_issues(entity: Entity<'_>, root: Entity<'_>) -> Vec<InheritanceIssue> {
-    let related = || vec![root.location()];
+    let related = || vec![root.element()];
     let temporality = entity.declared_temporality().map(|_| {
         issue(
             InheritanceCode::TemporalityNotRootOwned,
-            entity.location(),
+            entity.element(),
             related(),
             "only a family root declares a temporality",
         )
@@ -434,7 +434,7 @@ fn root_owned_issues(entity: Entity<'_>, root: Entity<'_>) -> Vec<InheritanceIss
         .map(|attribute| {
             issue(
                 InheritanceCode::OptimisticLockingNotRootOwned,
-                attribute.location(),
+                attribute.element(),
                 related(),
                 "only a family root declares an optimistic-locking attribute",
             )
@@ -442,7 +442,7 @@ fn root_owned_issues(entity: Entity<'_>, root: Entity<'_>) -> Vec<InheritanceIss
     let persistence = entity.declared_persistence().map(|_| {
         issue(
             InheritanceCode::PersistenceNotRootOwned,
-            entity.location(),
+            entity.element(),
             related(),
             "only a family root declares a Persistence Mode",
         )
@@ -450,7 +450,7 @@ fn root_owned_issues(entity: Entity<'_>, root: Entity<'_>) -> Vec<InheritanceIss
     let layout = entity.declared_storage().map(|_| {
         issue(
             InheritanceCode::LayoutNotRootOwned,
-            entity.location(),
+            entity.element(),
             related(),
             "only a family root declares a Storage Layout",
         )
@@ -473,15 +473,15 @@ fn primary_key_issue(entity: Entity<'_>) -> Option<InheritanceIssue> {
     match keys.len() {
         0 => Some(issue(
             InheritanceCode::PrimaryKeyMissing,
-            entity.location(),
+            entity.element(),
             Vec::new(),
             "the ancestry chain declares no primary-key attribute",
         )),
         1 => None,
         _ => Some(issue(
             InheritanceCode::PrimaryKeyMultiple,
-            entity.location(),
-            keys.iter().map(AttributeMetadata::location).collect(),
+            entity.element(),
+            keys.iter().map(AttributeMetadata::element).collect(),
             "the ancestry chain declares more than one primary-key attribute",
         )),
     }
@@ -495,23 +495,23 @@ fn shadowing_issues(entity: Entity<'_>, chain: &[Entity<'_>]) -> Vec<Inheritance
     let ancestors = &chain[..chain.len() - 1];
     let own = entity
         .declared_attributes()
-        .map(|attribute| (attribute.name(), attribute.location()))
+        .map(|attribute| (attribute.name(), attribute.element()))
         .chain(
             entity
                 .declared_relationships()
-                .map(|relationship| (relationship.name(), relationship.location())),
+                .map(|relationship| (relationship.name(), relationship.element())),
         )
         .chain(
             entity
                 .declared_value_objects()
-                .map(|value_object| (value_object.name(), value_object.location())),
+                .map(|value_object| (value_object.name(), value_object.element())),
         );
-    own.filter_map(|(name, location)| {
+    own.filter_map(|(name, element)| {
         ancestors.iter().rev().find_map(|ancestor| {
             declared_field(*ancestor, name).map(|shadowed| {
                 issue(
                     InheritanceCode::MemberShadowing,
-                    location.clone(),
+                    element.clone(),
                     vec![shadowed],
                     "an ancestor already declares this field",
                 )
@@ -521,25 +521,25 @@ fn shadowing_issues(entity: Entity<'_>, chain: &[Entity<'_>]) -> Vec<Inheritance
     .collect()
 }
 
-/// The location of the field the entity's own declaration holds under the
+/// The element of the field the entity's own declaration holds under the
 /// name: an attribute, then a relationship, then a value object.
-fn declared_field(entity: Entity<'_>, name: &str) -> Option<ModelLocation> {
+fn declared_field(entity: Entity<'_>, name: &str) -> Option<ModelElement> {
     let attribute = entity
         .attribute(name)
         .filter(|attribute| attribute.entity() == entity.identity())
-        .map(|attribute| attribute.location());
+        .map(|attribute| attribute.element());
     attribute
         .or_else(|| {
             entity
                 .relationship(name)
                 .filter(|relationship| relationship.entity().is(&entity))
-                .map(|relationship| relationship.location())
+                .map(|relationship| relationship.element())
         })
         .or_else(|| {
             entity
                 .value_object(name)
                 .filter(|value_object| value_object.entity() == entity.identity())
-                .map(|value_object| value_object.location())
+                .map(|value_object| value_object.element())
         })
 }
 
@@ -549,29 +549,29 @@ fn declared_field(entity: Entity<'_>, name: &str) -> Option<ModelLocation> {
 /// constrains physical columns; graph keys are declared names and need no
 /// such guard.
 fn materialization_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
-    let mut claimed: HashMap<&str, ModelLocation> = HashMap::new();
+    let mut claimed: HashMap<&str, ModelElement> = HashMap::new();
     let keys = entity
         .attributes()
-        .map(|attribute| (attribute.column(), attribute.location()))
+        .map(|attribute| (attribute.column(), attribute.element()))
         .chain(
             entity
                 .value_objects()
-                .map(|value_object| (value_object.name(), value_object.location())),
+                .map(|value_object| (value_object.name(), value_object.element())),
         )
         .chain(
             entity
                 .relationships()
-                .map(|relationship| (relationship.name(), relationship.location())),
+                .map(|relationship| (relationship.name(), relationship.element())),
         );
     let collisions: Vec<InheritanceIssue> = keys
-        .filter_map(|(key, location)| match claimed.entry(key) {
+        .filter_map(|(key, element)| match claimed.entry(key) {
             Entry::Vacant(vacant) => {
-                vacant.insert(location);
+                vacant.insert(element);
                 None
             }
             Entry::Occupied(occupied) => Some(issue(
                 InheritanceCode::MaterializationKeyCollision,
-                location,
+                element,
                 vec![occupied.get().clone()],
                 "this column or name is already spelled by another field of this entity",
             )),
@@ -589,8 +589,8 @@ fn materialization_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
             .map(move |relationship| {
                 issue(
                     InheritanceCode::MaterializationKeyCollision,
-                    attribute.location(),
-                    vec![relationship.location()],
+                    attribute.element(),
+                    vec![relationship.element()],
                     "this column occupies the narrowed-view keys of a relationship",
                 )
             })
@@ -605,25 +605,25 @@ fn type_column_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
         match entity.inheritance() {
             Some(InheritanceMetadata::Root(InheritanceStrategy::TablePerHierarchy {
                 tag_column,
-            })) if tag_column == WIRE_TYPE_KEY => Some(entity.location()),
+            })) if tag_column == WIRE_TYPE_KEY => Some(entity.element()),
             _ => None,
         };
     entity
         .declared_attributes()
         .filter(|attribute| attribute.column() == WIRE_TYPE_KEY)
-        .map(|attribute| attribute.location())
+        .map(|attribute| attribute.element())
         .chain(
             entity
                 .declared_value_objects()
                 .filter(|value_object| value_object.column() == WIRE_TYPE_KEY)
-                .map(|value_object| value_object.location()),
+                .map(|value_object| value_object.element()),
         )
         .chain(tag)
-        .map(|location| {
+        .map(|element| {
             issue(
                 InheritanceCode::MaterializationKeyCollision,
-                location,
-                vec![entity.location()],
+                element,
+                vec![entity.element()],
                 "this column spells the key of a node's concrete entity",
             )
         })
@@ -637,13 +637,13 @@ fn misplaced_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
         .map(|fact| match fact {
             MisplacedFamilyFact::SubtypeStrategy => issue(
                 InheritanceCode::StrategyRedeclared,
-                entity.location(),
+                entity.element(),
                 Vec::new(),
                 "only a family root declares the strategy",
             ),
             MisplacedFamilyFact::TablePerConcreteSubtypeTag => issue(
                 InheritanceCode::TagOnConcreteSubtypeStrategy,
-                entity.location(),
+                entity.element(),
                 Vec::new(),
                 "a table-per-concrete-subtype family has no tag column",
             ),
@@ -657,7 +657,7 @@ fn family_issues(family: &Family<'_>) -> Vec<InheritanceIssue> {
     let missing_concrete = (!family.members.iter().any(Member::is_concrete)).then(|| {
         issue(
             InheritanceCode::MissingConcreteSubtype,
-            family.root.location(),
+            family.root.element(),
             Vec::new(),
             "this family contains no concrete subtype, so no position in it owns rows",
         )
@@ -676,20 +676,20 @@ fn hierarchy_issues(family: &Family<'_>) -> Vec<InheritanceIssue> {
         match (entity.identity() == root.identity(), entity.table()) {
             (true, None) => Some(issue(
                 InheritanceCode::TphRootTableRequired,
-                entity.location(),
+                entity.element(),
                 Vec::new(),
                 "this table-per-hierarchy root declares no shared table",
             )),
             (false, Some(_)) => Some(issue(
                 InheritanceCode::TphDescendantTableForbidden,
-                entity.location(),
-                vec![root.location()],
+                entity.element(),
+                vec![root.element()],
                 "this descendant declares a table its family root already owns",
             )),
             _ => None,
         }
     });
-    let mut claimed: HashMap<&str, ModelLocation> = HashMap::new();
+    let mut claimed: HashMap<&str, ModelElement> = HashMap::new();
     let tags = family
         .members
         .iter()
@@ -702,18 +702,18 @@ fn hierarchy_issues(family: &Family<'_>) -> Vec<InheritanceIssue> {
         .filter_map(|(entity, tag_value)| match tag_value {
             None => Some(issue(
                 InheritanceCode::MissingTagValue,
-                entity.location(),
+                entity.element(),
                 Vec::new(),
                 "this table-per-hierarchy concrete subtype declares no tag value",
             )),
             Some(value) => match claimed.entry(value) {
                 Entry::Vacant(vacant) => {
-                    vacant.insert(entity.location());
+                    vacant.insert(entity.element());
                     None
                 }
                 Entry::Occupied(occupied) => Some(issue(
                     InheritanceCode::DuplicateTagValue,
-                    entity.location(),
+                    entity.element(),
                     vec![occupied.get().clone()],
                     "another concrete subtype of this family claims this tag value",
                 )),
@@ -734,7 +734,7 @@ fn concrete_subtype_issues(family: &Family<'_>) -> Vec<InheritanceIssue> {
                     let table = entity.table().is_none().then(|| {
                         issue(
                             InheritanceCode::TpcsConcreteTableRequired,
-                            entity.location(),
+                            entity.element(),
                             Vec::new(),
                             "this concrete subtype declares no table and shares none",
                         )
@@ -742,8 +742,8 @@ fn concrete_subtype_issues(family: &Family<'_>) -> Vec<InheritanceIssue> {
                     let tag = tag_value.map(|_| {
                         issue(
                             InheritanceCode::TagOnConcreteSubtypeStrategy,
-                            entity.location(),
-                            vec![family.root.location()],
+                            entity.element(),
+                            vec![family.root.element()],
                             "this family tells its subtypes apart by table, so no tag value applies",
                         )
                     });
@@ -754,7 +754,7 @@ fn concrete_subtype_issues(family: &Family<'_>) -> Vec<InheritanceIssue> {
                     .map(|_| {
                         issue(
                             InheritanceCode::TpcsAbstractTableForbidden,
-                            entity.location(),
+                            entity.element(),
                             Vec::new(),
                             "this abstract position owns no rows, so it declares no table",
                         )

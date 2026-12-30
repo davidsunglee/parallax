@@ -5,11 +5,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::document_codec::{Finding, FindingKind, PathStep, place};
+use crate::document_codec::{Finding, FindingKind, StoredValuePathStep, place};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::port::CellError;
-use crate::provenance::Edition;
+use crate::provenance::ModelEdition;
 use crate::sql::StatementTemplate;
 use crate::temporal_read::TemporalPin;
 use crate::value::Value;
@@ -62,7 +62,7 @@ struct Located {
     ordinal: u64,
     object_key: Option<ObjectKey>,
     revision: Option<Revision>,
-    edition: Edition,
+    edition: ModelEdition,
 }
 
 /// Which revision of its object a root's row holds: an explicitly
@@ -80,7 +80,7 @@ impl InvalidRoot {
         issues: Vec<StoredDataIssue>,
         ordinal: u64,
         (object_key, revision): (Option<ObjectKey>, Option<Revision>),
-        edition: Edition,
+        edition: ModelEdition,
     ) -> Self {
         Self(Arc::new(Located {
             issues: issues.into(),
@@ -318,13 +318,14 @@ impl StoredDataIssue {
     ) -> Self {
         let code = StoredDataIssueCode::found_in_document(finding.kind);
         let rejected = Rejected::found(finding.rejected);
-        let path: Arc<[PathStep]> =
-            std::iter::once(PathStep::Field(entity.field_at(field).name().into()))
-                .chain(finding.path)
-                .collect();
+        let path: Arc<[StoredValuePathStep]> = std::iter::once(StoredValuePathStep::Field(
+            entity.field_at(field).name().into(),
+        ))
+        .chain(finding.path)
+        .collect();
         let field = path
             .iter()
-            .filter_map(PathStep::field)
+            .filter_map(StoredValuePathStep::field)
             .collect::<Vec<_>>()
             .join(".");
         Self {
@@ -376,7 +377,7 @@ impl StoredDataIssue {
             code: StoredDataIssueCode::LeafUndecodable,
             entity: entity.identity().clone(),
             field: Some(name.into()),
-            path: Arc::new([PathStep::Field(name.into())]),
+            path: Arc::new([StoredValuePathStep::Field(name.into())]),
             key,
             rejected: None,
         }
@@ -408,7 +409,7 @@ impl StoredDataIssue {
     /// down. Empty where [`field`](Self::field) places it already: a
     /// single-valued field of the entity's own, or a family tag.
     #[must_use]
-    pub fn path(&self) -> &[PathStep] {
+    pub fn path(&self) -> &[StoredValuePathStep] {
         &self.path
     }
 
@@ -475,7 +476,7 @@ impl std::fmt::Display for StoredDataIssue {
             .field
             .as_deref()
             .map(|field| match self.path.split_first() {
-                Some((PathStep::Field(name), below)) => place(name, below),
+                Some((StoredValuePathStep::Field(name), below)) => place(name, below),
                 _ => field.to_owned(),
             });
         match (&field, &self.key) {

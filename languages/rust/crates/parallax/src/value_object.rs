@@ -1,6 +1,6 @@
 use std::vec;
 
-use parallax_core::{ConversionError, Document, FieldValue, ValueObjectDeclaration};
+use parallax_core::{ConversionError, DocumentValue, FieldValue, ValueObjectDeclaration};
 
 use crate::entity::Tokens;
 use crate::field_type::{FieldKind, FieldType};
@@ -50,7 +50,7 @@ pub struct DocumentReader {
 impl DocumentReader {
     /// A reader of `document`, whose first `attributes` fields are scalar
     /// attributes.
-    pub(crate) fn new(document: Document, attributes: usize) -> Self {
+    pub(crate) fn new(document: DocumentValue, attributes: usize) -> Self {
         let mut fields = document.into_fields().into_vec();
         let nested = fields.split_off(attributes.min(fields.len()));
         Self {
@@ -100,10 +100,10 @@ impl DocumentWriter {
     }
 
     /// The document of every field written, scalar attributes first.
-    pub(crate) fn document(self) -> Result<Document, ConversionError> {
+    pub(crate) fn document(self) -> Result<DocumentValue, ConversionError> {
         match self.unstorable {
             Some(failure) => Err(failure),
-            None => Ok(Document::new(
+            None => Ok(DocumentValue::new(
                 self.attributes
                     .into_iter()
                     .chain(self.nested)

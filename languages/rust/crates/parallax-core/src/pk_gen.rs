@@ -63,13 +63,13 @@ fn conflict(
     first: AttributeMetadata<'_>,
     sequence: &KeySequence,
 ) -> Issue<PkGenCode> {
-    let first_location = first.location();
+    let first_element = first.element();
     Issue::new(
         PkGenCode::KeySequenceConflict,
-        attribute.location(),
-        vec![first_location.clone()],
+        attribute.element(),
+        vec![first_element.clone()],
         format!(
-            "the allocator {} is already declared by {first_location} with another batch size, initial value, increment size or key type",
+            "the allocator {} is already declared by {first_element} with another batch size, initial value, increment size or key type",
             sequence.name()
         ),
     )
@@ -86,7 +86,7 @@ fn subtype_overrides(candidate: &CandidateDomainModel) -> Vec<Issue<PkGenCode>> 
         .map(|attribute| {
             Issue::new(
                 PkGenCode::KeySequenceSubtypeOverride,
-                attribute.location(),
+                attribute.element(),
                 Vec::new(),
                 "a subtype declares a key sequence; a family's key and its generation are declared once, where the family introduces its key".to_owned(),
             )

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use crate::inheritance::{Families, TableGroup};
 use crate::model::{
     AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityMetadata, Issue,
-    ModelLocation, Multiplicity, StorageLayout, ValueObjectMetadata, issue_codes,
+    ModelElement, Multiplicity, StorageLayout, ValueObjectMetadata, issue_codes,
 };
 use crate::relationship::Endpoints;
 
@@ -72,11 +72,11 @@ pub(crate) fn validate<'m>(
         .filter_map(|(attribute, root)| {
             attribute
                 .column_override()
-                .map(|column| override_issue(attribute.location(), attribute.name(), column, *root))
+                .map(|column| override_issue(attribute.element(), attribute.name(), column, *root))
         })
         .chain(resident_documents.filter_map(|(value_object, root)| {
             value_object.column_override().map(|column| {
-                override_issue(value_object.location(), value_object.name(), column, root)
+                override_issue(value_object.element(), value_object.name(), column, root)
             })
         }));
     collisions
@@ -86,15 +86,15 @@ pub(crate) fn validate<'m>(
 }
 
 fn override_issue(
-    location: ModelLocation,
+    element: ModelElement,
     name: &str,
     column: &str,
     root: Entity<'_>,
 ) -> StorageLayoutIssue {
     Issue::new(
         StorageLayoutCode::DocumentMemberColumnOverride,
-        location,
-        vec![root.location()],
+        element,
+        vec![root.element()],
         format!(
             "the document-resident field {name} declares the column {column}, which it does not occupy"
         ),
@@ -157,19 +157,19 @@ impl<'m> Owner<'m> {
     /// The table's column claims in diagnostic order: keys, the tag, the
     /// remaining direct attributes, the value objects' columns, then the
     /// structured column, which carries the value objects in their place. A
-    /// framework-owned claim is located at the root's declaration.
-    fn claims(&self) -> impl Iterator<Item = (&'m str, ModelLocation)> + '_ {
-        let root = self.group.root.location();
+    /// framework-owned claim's element is the root's.
+    fn claims(&self) -> impl Iterator<Item = (&'m str, ModelElement)> + '_ {
+        let root = self.group.root.element();
         let (keys, rest): (Vec<&Attribute<'m>>, Vec<&Attribute<'m>>) = self
             .direct
             .iter()
             .partition(|attribute| attribute.is_primary_key());
-        let attribute = |attribute: &Attribute<'m>| (attribute.column(), attribute.location());
+        let attribute = |attribute: &Attribute<'m>| (attribute.column(), attribute.element());
         let documents = self
             .value_objects
             .iter()
             .filter(|_| self.document.is_none())
-            .map(|value_object| (value_object.column(), value_object.location()));
+            .map(|value_object| (value_object.column(), value_object.element()));
         keys.into_iter()
             .map(attribute)
             .chain(self.group.tag_column.map(|tag| (tag, root.clone())))
@@ -181,17 +181,17 @@ impl<'m> Owner<'m> {
     /// Each claim of a column an earlier claim already holds, related to the
     /// first.
     fn collisions(&self) -> Vec<StorageLayoutIssue> {
-        let mut claimed: HashMap<&str, ModelLocation> = HashMap::new();
+        let mut claimed: HashMap<&str, ModelElement> = HashMap::new();
         let table = self.group.table;
         self.claims()
-            .filter_map(|(column, location)| match claimed.entry(column) {
+            .filter_map(|(column, element)| match claimed.entry(column) {
                 Entry::Vacant(vacant) => {
-                    vacant.insert(location);
+                    vacant.insert(element);
                     None
                 }
                 Entry::Occupied(occupied) => Some(Issue::new(
                     StorageLayoutCode::ColumnCollision,
-                    location,
+                    element,
                     vec![occupied.get().clone()],
                     format!("the column {column} is already claimed in the table {table}"),
                 )),
@@ -222,8 +222,8 @@ fn index_issues(
         .entities()
         .flat_map(|entity| {
             entity.indices().flat_map(move |index| {
-                let location =
-                    ModelLocation::Index(entity.identity().clone(), index.name().to_owned().into());
+                let element =
+                    ModelElement::Index(entity.identity().clone(), index.name().to_owned().into());
                 index
                     .attributes()
                     .filter(|component| {
@@ -233,8 +233,8 @@ fn index_issues(
                     .map(move |component| {
                         Issue::new(
                             StorageLayoutCode::IndexOverDocumentMember,
-                            location.clone(),
-                            vec![component.location()],
+                            element.clone(),
+                            vec![component.element()],
                             format!(
                                 "the index names {}, which is stored as a structured document",
                                 component.name()

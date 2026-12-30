@@ -2,7 +2,7 @@
 //! form, at most [`MAX_DEPTH`] levels deep.
 
 use crate::model::{
-    CandidateDomainModel, Issue, ModelLocation, NestedValueObjectMetadata, ShapeId,
+    CandidateDomainModel, Issue, ModelElement, NestedValueObjectMetadata, ShapeId,
     ValueObjectMetadata, issue_codes,
 };
 
@@ -23,7 +23,7 @@ type ValueObjectIssue = Issue<ValueObjectCode>;
 /// outermost first, each with the shape it introduced.
 struct Pending<'m> {
     occurrence: Occurrence<'m>,
-    enclosing: Vec<(ShapeId, ModelLocation)>,
+    enclosing: Vec<(ShapeId, ModelElement)>,
 }
 
 enum Occurrence<'m> {
@@ -53,7 +53,7 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
         enclosing,
     }) = pending.pop()
     {
-        let location = occurrence.location();
+        let element = occurrence.element();
         let shape = occurrence.shape();
         if let Some(start) = enclosing
             .iter()
@@ -61,10 +61,10 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
         {
             issues.push(Issue::new(
                 ValueObjectCode::ContainmentCycle,
-                location,
+                element,
                 enclosing[start..]
                     .iter()
-                    .map(|(_, location)| location.clone())
+                    .map(|(_, element)| element.clone())
                     .collect(),
                 "this occurrence expands a shape that already contains it".to_owned(),
             ));
@@ -73,7 +73,7 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
         if enclosing.len() == MAX_DEPTH {
             issues.push(Issue::new(
                 ValueObjectCode::NestingTooDeep,
-                location.clone(),
+                element.clone(),
                 Vec::new(),
                 format!(
                     "this occurrence is nested {} levels deep, and a value object nests at most \
@@ -83,8 +83,8 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
             ));
         }
         let nested: Vec<NestedValueObjectMetadata<'_>> = occurrence.value_objects();
-        let below: Vec<(ShapeId, ModelLocation)> =
-            enclosing.into_iter().chain([(shape, location)]).collect();
+        let below: Vec<(ShapeId, ModelElement)> =
+            enclosing.into_iter().chain([(shape, element)]).collect();
         pending.extend(nested.into_iter().map(|nested| Pending {
             occurrence: Occurrence::Nested(nested),
             enclosing: below.clone(),
@@ -94,10 +94,10 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
 }
 
 impl<'m> Occurrence<'m> {
-    fn location(&self) -> ModelLocation {
+    fn element(&self) -> ModelElement {
         match self {
-            Self::TopLevel(occurrence) => occurrence.location(),
-            Self::Nested(occurrence) => occurrence.location(),
+            Self::TopLevel(occurrence) => occurrence.element(),
+            Self::Nested(occurrence) => occurrence.element(),
         }
     }
 

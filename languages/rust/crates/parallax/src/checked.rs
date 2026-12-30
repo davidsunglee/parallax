@@ -6,7 +6,7 @@ use std::fmt;
 use std::iter::FusedIterator;
 use std::sync::Arc;
 
-use parallax_core::{ClassifiedRoot, Edition, Error, FetchedGraph, InvalidRoot, Origin};
+use parallax_core::{ClassifiedRoot, Error, FetchedGraph, InvalidRoot, ModelEdition, Origin};
 
 use crate::snapshot::{Node, Publisher, Representation, Snapshot};
 
@@ -57,7 +57,7 @@ impl<R: Representation> CheckedSnapshot<R> {
 
     /// The edition of the model the read was served under.
     #[must_use]
-    pub fn edition(&self) -> &Edition {
+    pub fn edition(&self) -> &ModelEdition {
         self.nodes.edition()
     }
 
@@ -154,7 +154,7 @@ impl<R: Representation> CheckedSnapshotPage<R> {
 
     /// The edition of the model the page was served under.
     #[must_use]
-    pub fn edition(&self) -> &Edition {
+    pub fn edition(&self) -> &ModelEdition {
         self.roots.edition()
     }
 

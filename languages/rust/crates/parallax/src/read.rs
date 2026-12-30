@@ -4,8 +4,8 @@ use std::future::IntoFuture;
 use std::marker::PhantomData;
 
 use parallax_core::{
-    AdoptedSelection, Comparison, ConversionError, Edition, EntityMetadata, EntityRow, Error,
-    ErrorKind, FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ModelSelection,
+    AdoptedSelection, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
+    FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ModelEdition, ModelSelection,
     ObjectQuery, Origin, Path, ReadPlan, ReadPurpose, ScalarInput, StandaloneRead, StreamRead,
     SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp, TxnAttempt,
     Value,
@@ -891,7 +891,7 @@ impl<'r> ReadOperation<'r> {
         }
     }
 
-    pub(crate) fn edition(&self) -> &Edition {
+    pub(crate) fn edition(&self) -> &ModelEdition {
         self.adopted_selection().edition()
     }
 

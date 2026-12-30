@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
-    AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, Cardinality, EntityId,
-    EntityIdentity, EntityMetadata, FieldPosition, Issue, JoinMetadata, ModelLocation,
-    Multiplicity, RelationshipId, RelationshipKind, RelationshipMetadata, issue_codes,
+    AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityId, EntityIdentity,
+    EntityMetadata, FieldPosition, Issue, JoinMetadata, ModelElement, Multiplicity,
+    RelationshipCardinality, RelationshipId, RelationshipKind, RelationshipMetadata, issue_codes,
 };
 
 issue_codes! {
@@ -38,7 +38,7 @@ pub(crate) struct Endpoints<'m> {
 
 struct Join<'m> {
     relationship: Relationship<'m>,
-    cardinality: Cardinality,
+    cardinality: RelationshipCardinality,
     ends: JoinMetadata<'m, Candidate>,
 }
 
@@ -98,10 +98,10 @@ pub(crate) fn validate(
 fn issue(
     code: RelationshipCode,
     relationship: Relationship<'_>,
-    related: Vec<ModelLocation>,
+    related: Vec<ModelElement>,
     message: String,
 ) -> RelationshipIssue {
-    Issue::new(code, relationship.location(), related, message)
+    Issue::new(code, relationship.element(), related, message)
 }
 
 /// The defects of one defining join: a source its entity lacks, then, when
@@ -113,12 +113,12 @@ fn join_issues(
         ends: ref join,
     }: &Join<'_>,
 ) -> Vec<RelationshipIssue> {
-    let ends = || vec![join.source_location(), join.target_location()];
+    let ends = || vec![join.source_element(), join.target_element()];
     let Some(source) = join.source() else {
         return vec![issue(
             RelationshipCode::JoinSourceInvalid,
             relationship,
-            vec![join.source_location()],
+            vec![join.source_element()],
             format!(
                 "the join source {} names no attribute of {}",
                 join.source_name(),
@@ -136,10 +136,10 @@ fn join_issues(
             ends(),
             format!(
                 "{} ({:?}, {:?}) and {} ({:?}, {:?}) have unequal declared types or multiplicities",
-                join.source_location(),
+                join.source_element(),
                 source.neutral_type(),
                 source.multiplicity(),
-                join.target_location(),
+                join.target_element(),
                 target.neutral_type(),
                 target.multiplicity(),
             ),
@@ -159,7 +159,7 @@ fn join_issues(
 /// Whether a side the cardinality calls one is joined on its primary key,
 /// the model fact that identifies a single row.
 fn identifies_a_one_side(
-    cardinality: Cardinality,
+    cardinality: RelationshipCardinality,
     source: AttributeMetadata<'_>,
     target: AttributeMetadata<'_>,
 ) -> bool {
@@ -186,7 +186,7 @@ fn direction_issues(
                     issue(
                         RelationshipCode::ReverseInconsistent,
                         relationship,
-                        vec![reverse_of.location()],
+                        vec![reverse_of.element()],
                         format!(
                             "the defining relationship reaches {}, not {}",
                             join.target_entity().identity(),
@@ -265,12 +265,7 @@ fn unpaired_issue(
             "the named relationship owns no join to derive this direction from",
         )
     };
-    issue(
-        code,
-        relationship,
-        vec![peer.location()],
-        message.to_owned(),
-    )
+    issue(code, relationship, vec![peer.element()], message.to_owned())
 }
 
 /// The ordering terms over a scalar collection, which has no
@@ -287,7 +282,7 @@ fn order_attribute_issues(relationship: Relationship<'_>) -> Vec<RelationshipIss
             issue(
                 RelationshipCode::OrderAttributeInvalid,
                 relationship,
-                vec![ModelLocation::Attribute(
+                vec![ModelElement::Attribute(
                     target.identity().clone(),
                     attribute.name().to_owned().into(),
                 )],
@@ -333,7 +328,7 @@ fn duplicate_claims(candidate: &CandidateDomainModel) -> Vec<RelationshipIssue> 
                     issue(
                         RelationshipCode::DefiningDuplicate,
                         extra,
-                        vec![first.location()],
+                        vec![first.element()],
                         "another reverse relationship already claims this association".to_owned(),
                     )
                 })
@@ -439,7 +434,7 @@ fn navigation(relationship: Relationship<'_>) -> RelationshipNavigation {
 /// relationship a reverse one names.
 fn defining(
     relationship: Relationship<'_>,
-) -> Result<(Cardinality, JoinMetadata<'_, Candidate>), Relationship<'_>> {
+) -> Result<(RelationshipCardinality, JoinMetadata<'_, Candidate>), Relationship<'_>> {
     match relationship.kind() {
         RelationshipKind::Defining {
             cardinality, join, ..
@@ -467,9 +462,9 @@ fn held_references(
         let source_holds = (source, joined_source(join), target);
         let target_holds = (target, join.target(), source);
         match cardinality {
-            Cardinality::ManyToOne => [Some(source_holds), None],
-            Cardinality::OneToMany => [Some(target_holds), None],
-            Cardinality::OneToOne => match (
+            RelationshipCardinality::ManyToOne => [Some(source_holds), None],
+            RelationshipCardinality::OneToMany => [Some(target_holds), None],
+            RelationshipCardinality::OneToOne => match (
                 joined_source(join).is_primary_key(),
                 join.target().is_primary_key(),
             ) {

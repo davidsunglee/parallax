@@ -6,9 +6,9 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use parallax_core::{Binding, Edition, EntityMetadata, Error, ObjectQuery};
+use parallax_core::{DatabaseBinding, EntityMetadata, Error, ModelEdition, ObjectQuery};
 
-use crate::database::RootModel;
+use crate::database::DatabaseModel;
 use crate::read::Query;
 #[cfg(feature = "serde")]
 use crate::read::WireQuery;
@@ -25,9 +25,9 @@ use crate::typed_model::StructIndex;
 /// A [`parallax_core::ErrorKind::Usage`] error coded `model-edition-empty`
 /// for an empty edition, then the refusal of a binding that does not place
 /// the whole model.
-pub fn prepare_model<M: RootModel>(
+pub fn prepare_model<M: DatabaseModel>(
     model: M,
-    binding: impl Into<Binding>,
+    binding: impl Into<DatabaseBinding>,
     edition: &str,
 ) -> Result<ModelSelection<M>, Error> {
     let (model, structs) = model.into_parts();
@@ -51,7 +51,7 @@ pub struct ModelSelection<M> {
 
 impl<M> ModelSelection<M> {
     #[must_use]
-    pub fn edition(&self) -> &Edition {
+    pub fn edition(&self) -> &ModelEdition {
         self.held.edition()
     }
 

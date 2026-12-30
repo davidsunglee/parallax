@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex};
 use allocation_counter::{AllocationInfo, measure};
 use observed_reads::{drained, page_of};
 use parallax_core::{
-    AccessMode, Assignments, AuthoredPayload, Binding, BoxError, Concurrency, Dialect, Error,
-    ExecutionEvent, LifecycleHandler, LifecycleProvider, Location, ModelSelection, ObjectQuery,
-    OrderedWriteResult, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, RootExecution,
-    Route, Runtime, ScopedRuntime, ServingModel, StandaloneRead, StatedKey, StatedRevision,
-    StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs,
-    WriteEvidence, WriteIntent,
+    AccessMode, Assignments, AuthoredPayload, BoxError, Concurrency, DatabaseBinding, Dialect,
+    Error, ExecutionEvent, LifecycleHandler, LifecycleProvider, Location, ModelSelection,
+    ObjectQuery, OrderedWriteResult, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy,
+    RootExecution, Route, Runtime, ScopedRuntime, ServingModel, StandaloneRead, StatedKey,
+    StatedRevision, StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version,
+    WireInputs, WriteEvidence, WriteIntent,
 };
 use parallax_telemetry::Telemetry;
 use scripted_port::{
@@ -70,7 +70,7 @@ fn observed_runtime(
     port: &ScriptedPort,
     providers: Vec<Box<dyn LifecycleProvider>>,
 ) -> Arc<Runtime<()>> {
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),

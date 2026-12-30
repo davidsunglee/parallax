@@ -5,10 +5,10 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use parallax_core::{
-    Cardinality, Comparison, ConversionError, EntityDeclaration, EntityIdentity, EntityReference,
-    Error, IncludeSegment, Inheritance, InheritanceStrategy, NullPlacement, Path, Quantifier,
-    RelationshipDeclaration, ScalarInput, SortDirection, StorageLayout, StringMatch,
-    SubtypeSelection,
+    Comparison, ConversionError, EntityDeclaration, EntityIdentity, EntityReference, Error,
+    IncludeSegment, Inheritance, InheritanceStrategy, NullPlacement, Path, Quantifier,
+    RelationshipCardinality, RelationshipDeclaration, ScalarInput, SortDirection, StorageLayout,
+    StringMatch, SubtypeSelection,
 };
 
 use crate::family::IsA;
@@ -1341,7 +1341,7 @@ impl RelationshipToken {
 #[must_use]
 pub fn defining<T: Entity>(
     name: &'static str,
-    cardinality: Cardinality,
+    cardinality: RelationshipCardinality,
     source: &'static str,
     target_attribute: &'static str,
     dependent: bool,

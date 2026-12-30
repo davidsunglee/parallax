@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use parallax_core::{
-    Document, DocumentShape, DomainModel, EntityId, EntityMapping, EntityMetadata, EntityRow,
+    DocumentShape, DocumentValue, DomainModel, EntityId, EntityMapping, EntityMetadata, EntityRow,
     FieldForm, FieldPosition, FieldShape, FieldValue, ObjectLocation, RowValue, TemporalBound,
     Value, WIRE_TYPE_KEY, WireFieldInput, WireInputs,
 };
@@ -206,7 +206,7 @@ fn input(shape: &FieldShape, value: &FieldValue) -> WireFieldInput {
 
 /// The fields of `document`, a value object of `shape`, that hold a value,
 /// as a write states them.
-fn inputs(shape: &DocumentShape, document: &Document) -> WireInputs {
+fn inputs(shape: &DocumentShape, document: &DocumentValue) -> WireInputs {
     shape
         .fields()
         .iter()
@@ -246,7 +246,7 @@ fn wire_field<'w>(shape: &'w FieldShape, value: &'w FieldValue) -> Option<WireFi
 #[derive(Clone, Copy)]
 pub struct WireValueObject<'w> {
     shape: &'w DocumentShape,
-    document: &'w Document,
+    document: &'w DocumentValue,
 }
 
 impl<'w> WireValueObject<'w> {
@@ -307,7 +307,7 @@ impl fmt::Debug for WireValueObject<'_> {
 #[derive(Clone, Copy)]
 pub struct WireValueObjects<'w> {
     shape: &'w DocumentShape,
-    documents: &'w [Document],
+    documents: &'w [DocumentValue],
 }
 
 impl<'w> WireValueObjects<'w> {

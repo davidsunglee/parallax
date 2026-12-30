@@ -1,7 +1,7 @@
 use parallax::prelude::*;
 use parallax::{
-    BuildError, Cardinality, DomainModel, EntityIdentity, EntityMetadata, ModelIssues, Node,
-    NullPlacement, RelationshipKind, SortDirection, StorageLayout, Unloaded,
+    BuildError, DomainModel, EntityIdentity, EntityMetadata, ModelIssues, Node, NullPlacement,
+    RelationshipCardinality, RelationshipKind, SortDirection, StorageLayout, Unloaded,
 };
 use parallax_descriptor::{
     DriftError, LoadError, check_drift, from_json, from_yaml, to_json, to_yaml,
@@ -152,7 +152,7 @@ fn entity<'m>(model: &'m DomainModel, name: &'static str) -> EntityMetadata<'m> 
         .unwrap()
 }
 
-/// Each issue's location, code and related locations.
+/// Each issue's element, code and related elements.
 fn formation_issues(model: Result<TypedModel, BuildError>) -> ModelIssues {
     match model {
         Err(BuildError::Model(issues)) => issues,
@@ -165,7 +165,7 @@ fn found(issues: &ModelIssues) -> Vec<(String, &str, Vec<String>)> {
         .iter()
         .map(|issue| {
             (
-                issue.location().to_string(),
+                issue.element().to_string(),
                 issue.code(),
                 issue.related().iter().map(ToString::to_string).collect(),
             )
@@ -249,7 +249,7 @@ fn a_defining_relationship_reads_its_join_and_ordering() {
         else {
             panic!("orders defines its join");
         };
-        assert_eq!(cardinality, Cardinality::OneToMany);
+        assert_eq!(cardinality, RelationshipCardinality::OneToMany);
         assert!(!dependent);
         assert_eq!(join.source().name(), "id");
         assert_eq!(join.target().name(), "customerRef");
@@ -632,7 +632,7 @@ fn refused(yaml: &str) -> Vec<(String, &'static str, Vec<String>)> {
         .iter()
         .map(|issue| {
             (
-                issue.location().to_string(),
+                issue.element().to_string(),
                 issue.code(),
                 issue.related().iter().map(ToString::to_string).collect(),
             )
@@ -641,12 +641,12 @@ fn refused(yaml: &str) -> Vec<(String, &'static str, Vec<String>)> {
 }
 
 fn issue(
-    location: &str,
+    element: &str,
     code: &'static str,
     related: &[&str],
 ) -> (String, &'static str, Vec<String>) {
     (
-        location.to_owned(),
+        element.to_owned(),
         code,
         related
             .iter()

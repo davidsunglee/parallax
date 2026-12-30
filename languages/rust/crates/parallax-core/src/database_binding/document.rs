@@ -1,11 +1,11 @@
 //! The binding document as a deserializer reads it, and the walk that judges
-//! its shape and normalizes it into a [`Binding`].
+//! its shape and normalizes it into a [`DatabaseBinding`].
 
 use std::collections::BTreeMap;
 
 use super::{
-    Binding, BindingIssue, BindingPhase, BindingRefusal, Location, SequenceOverride, TableOverride,
-    empty_identifier, entity_key, namespace_key, path, refused, sequence_key,
+    BindingIssue, BindingPhase, BindingRefusal, DatabaseBinding, Location, SequenceOverride,
+    TableOverride, empty_identifier, entity_key, namespace_key, path, refused, sequence_key,
 };
 use crate::dialect::Dialect;
 use crate::model::EntityIdentity;
@@ -63,14 +63,14 @@ impl BindingDocument {
         self,
         backend: &'static Dialect,
         component: &'static str,
-    ) -> Result<Binding, BindingRefusal> {
+    ) -> Result<DatabaseBinding, BindingRefusal> {
         let mut walk = Walk {
             component,
             issues: Vec::new(),
         };
         let binding = walk.binding(self.0, backend);
         refused(BindingPhase::Definition, walk.issues)?;
-        Ok(Binding {
+        Ok(DatabaseBinding {
             defined: true,
             ..binding
         })
@@ -90,8 +90,8 @@ impl Walk {
 
     /// The binding `document` spells as far as its shape can be read, which
     /// is a binding only where the walk finds no issue.
-    fn binding(&mut self, document: BindingNode, backend: &'static Dialect) -> Binding {
-        let unread = Binding::new(backend, self.component, None, [], [], []);
+    fn binding(&mut self, document: BindingNode, backend: &'static Dialect) -> DatabaseBinding {
+        let unread = DatabaseBinding::new(backend, self.component, None, [], [], []);
         let BindingNode::Object(mut fields) = document else {
             self.issue("binding-value-invalid", Vec::new());
             return unread;
@@ -130,7 +130,7 @@ impl Walk {
                     .map(|(location, sequence)| (key, SequenceOverride::new(location, sequence)))
             },
         );
-        Binding::new(
+        DatabaseBinding::new(
             backend,
             self.component,
             default,

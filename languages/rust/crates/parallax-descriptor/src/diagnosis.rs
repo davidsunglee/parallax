@@ -4,7 +4,7 @@
 use std::error::Error;
 use std::fmt;
 
-use parallax_core::{DomainModel, ModelIssue, ModelIssues, ModelLocation};
+use parallax_core::{DomainModel, ModelElement, ModelIssue, ModelIssues};
 use parallax_yaml_json::JsonValue;
 
 use crate::element::Element;
@@ -66,9 +66,9 @@ fn family_shape(descriptor: &JsonValue, violations: &Violations) -> Option<Model
     };
     let (position, rules) = admitted(violation)?;
     let declarations = entity::read_all(&Element::root(descriptor)).ok()?;
-    let location = ModelLocation::Entity(declarations.get(position)?.identity().clone());
+    let element = ModelElement::Entity(declarations.get(position)?.identity().clone());
     let issue = sole(parallax_core::form_model(declarations).err()?).ok()?;
-    (issue.location() == &location && rules.contains(&issue.code())).then_some(issue)
+    (issue.element() == &element && rules.contains(&issue.code())).then_some(issue)
 }
 
 /// The position of the entity a violation is about, and the rules that may

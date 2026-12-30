@@ -485,7 +485,7 @@ fn an_index_on_an_inherited_field_is_judged_by_every_declaration_of_the_ancestor
         };
         issues
             .iter()
-            .map(|issue| (issue.location().to_string(), issue.code()))
+            .map(|issue| (issue.element().to_string(), issue.code()))
             .collect()
     };
     let noted_first = issues([PARENT_WITH_NOTE, PARENT_WITHOUT_NOTE]);
@@ -539,7 +539,7 @@ fn a_subtype_that_declares_a_key_sequence_is_refused() {
     );
     let found: Vec<(String, &str)> = issues
         .iter()
-        .map(|issue| (issue.location().to_string(), issue.code()))
+        .map(|issue| (issue.element().to_string(), issue.code()))
         .collect();
     assert!(
         found.contains(&(
@@ -564,7 +564,7 @@ fn a_subtype_field_rendered_under_an_inherited_column_is_refused_twice() {
         .iter()
         .map(|issue| {
             (
-                issue.location().to_string(),
+                issue.element().to_string(),
                 issue.code(),
                 issue.related().iter().map(ToString::to_string).collect(),
             )
@@ -599,7 +599,7 @@ fn a_namespaced_subtype_of_an_ownerless_parent_is_refused_because_no_descriptor_
         .iter()
         .map(|issue| {
             (
-                issue.location().to_string(),
+                issue.element().to_string(),
                 issue.code(),
                 issue.related().iter().map(ToString::to_string).collect(),
             )
@@ -658,7 +658,7 @@ fn a_deep_ancestry_resolves_to_its_issues() {
     };
     let found: Vec<(String, &str)> = issues
         .iter()
-        .map(|issue| (issue.location().to_string(), issue.code()))
+        .map(|issue| (issue.element().to_string(), issue.code()))
         .collect();
     assert_eq!(
         found,

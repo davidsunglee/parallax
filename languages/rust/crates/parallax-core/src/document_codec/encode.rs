@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use super::{Document, FieldValue, UndeclaredKeys};
+use super::{DocumentValue, FieldValue, UndeclaredKeys};
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::value::Value;
 use crate::wire::write_float;
@@ -69,7 +69,7 @@ pub(super) fn object<'v>(
 
 /// `object` as `shape` writes it: each field with a value under its name,
 /// a collection always, then each undeclared key as it was stored.
-fn write_document(shape: &DocumentShape, object: &Document, text: &mut String) {
+fn write_document(shape: &DocumentShape, object: &DocumentValue, text: &mut String) {
     write_object(
         shape.fields().iter().zip(object.fields()),
         object.undeclared(),

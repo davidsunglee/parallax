@@ -10,8 +10,8 @@ use common::{
 };
 use parallax::prelude::*;
 use parallax::{
-    Concurrency, Database, ErrorKind, InvalidRoot, Numeric, PathStep, RejectedValue,
-    ScopedDatabase, TypedQuery, Value, Version, Wire, WireField, WireValueObjectInput,
+    Concurrency, Database, ErrorKind, InvalidRoot, Numeric, RejectedValue, ScopedDatabase,
+    StoredValuePathStep, TypedQuery, Value, Version, Wire, WireField, WireValueObjectInput,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::PostgresBinding;
@@ -457,7 +457,7 @@ async fn a_checked_read_reports_each_invalid_field_of_a_shared_document_at_its_p
         .unwrap();
     assert_eq!(*checked.get(0).unwrap().unwrap(), dagny());
     let invalid = checked.get(1).unwrap().unwrap_err();
-    let field = |name: &str| PathStep::Field(name.into());
+    let field = |name: &str| StoredValuePathStep::Field(name.into());
     let found: Vec<_> = invalid
         .issues()
         .iter()
@@ -482,7 +482,7 @@ async fn a_checked_read_reports_each_invalid_field_of_a_shared_document_at_its_p
             (
                 "stored-data-leaf-undecodable",
                 "tags",
-                vec![field("tags"), PathStep::Index(1)],
+                vec![field("tags"), StoredValuePathStep::Index(1)],
                 Some(RejectedValue::Json("2"))
             ),
             (

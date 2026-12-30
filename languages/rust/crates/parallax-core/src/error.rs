@@ -8,7 +8,7 @@ use crate::database_binding::{BindingPhase, BindingRefusal, BreakingChange};
 use crate::db_error::{Category, DatabaseError};
 use crate::model::EntityIdentity;
 use crate::port::{AcquisitionReason, FailedAcquisition, PortError};
-use crate::provenance::Edition;
+use crate::provenance::ModelEdition;
 use crate::read_delivery::InvalidRoot;
 use crate::value::{Timestamp, Value};
 
@@ -71,7 +71,7 @@ struct Detail {
     invalid_root: Option<InvalidRoot>,
     breaking_changes: Vec<BreakingChange>,
     publication_conflict: Option<PublicationConflict>,
-    edition: Option<Edition>,
+    edition: Option<ModelEdition>,
     source: Option<Arc<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -147,7 +147,7 @@ impl Error {
     /// same failure.
     #[doc(hidden)]
     #[must_use]
-    pub fn with_edition(mut self, edition: &Edition) -> Self {
+    pub fn with_edition(mut self, edition: &ModelEdition) -> Self {
         if self.0.edition.is_none() {
             Arc::make_mut(&mut self.0).edition = Some(edition.clone());
         }
@@ -240,7 +240,7 @@ impl Error {
     /// a failure before any adoption, such as a refused connect or a nested
     /// transaction.
     #[must_use]
-    pub fn edition(&self) -> Option<&Edition> {
+    pub fn edition(&self) -> Option<&ModelEdition> {
         self.0.edition.as_ref()
     }
 
@@ -260,22 +260,22 @@ impl Error {
 /// selections by identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicationConflict {
-    expected: Edition,
-    held: Edition,
+    expected: ModelEdition,
+    held: ModelEdition,
 }
 
 impl PublicationConflict {
-    pub(crate) fn new(expected: Edition, held: Edition) -> Self {
+    pub(crate) fn new(expected: ModelEdition, held: ModelEdition) -> Self {
         Self { expected, held }
     }
 
     #[must_use]
-    pub fn expected(&self) -> &Edition {
+    pub fn expected(&self) -> &ModelEdition {
         &self.expected
     }
 
     #[must_use]
-    pub fn held(&self) -> &Edition {
+    pub fn held(&self) -> &ModelEdition {
         &self.held
     }
 }

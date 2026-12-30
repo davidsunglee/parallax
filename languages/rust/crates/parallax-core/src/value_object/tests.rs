@@ -35,14 +35,14 @@ fn top(
     ValueObjectOccurrence::new(name, None, multiplicity, nullable, source)
 }
 
-/// Each issue as its location, code and related locations.
+/// Each issue as its element, code and related elements.
 fn found(declarations: Vec<EntityDeclaration>) -> Vec<(String, &'static str, Vec<String>)> {
     form_model(declarations)
         .unwrap_err()
         .iter()
         .map(|issue| {
             (
-                issue.location().to_string(),
+                issue.element().to_string(),
                 issue.code(),
                 issue.related().iter().map(ToString::to_string).collect(),
             )

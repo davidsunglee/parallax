@@ -16,7 +16,7 @@ use crate::model::EntityIdentity;
 use crate::port::{
     AccessMode, DatabasePort, IsolationLevel, PoolMetricsSource, ResourceReport, ResourceReportSink,
 };
-use crate::provenance::{Edition, RootId};
+use crate::provenance::{ModelEdition, RootId};
 use crate::value::Uuid;
 
 /// Any error a lifecycle callback fails with.
@@ -380,7 +380,7 @@ impl InstalledProviders {
         &self,
         target: &EntityIdentity,
         purpose: ReadPurpose,
-        edition: &Edition,
+        edition: &ModelEdition,
     ) -> Result<ReadActivity, Error> {
         let root = self.open_root(RootExecutionKind::Read, read_abandoned)?;
         Ok(root.map_or(ReadActivity::unobserved(), |root| {
@@ -396,7 +396,7 @@ impl InstalledProviders {
         target: &EntityIdentity,
         purpose: ReadPurpose,
         batch_size: u64,
-        edition: &Edition,
+        edition: &ModelEdition,
         abandonment: fn() -> Error,
     ) -> Result<StreamActivity, Error> {
         let root = self.open_root(RootExecutionKind::Stream, abandonment)?;

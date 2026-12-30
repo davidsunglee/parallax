@@ -49,10 +49,10 @@ pub use auto_retry::{AdaptiveBackoff, RetryPolicy};
 pub use cache::LruCache;
 pub use concurrency::Concurrency;
 pub use database_binding::{
-    AllocatorSettingsChanged, Binding, BindingDocument, BindingIssue, BindingPhase, BindingRefusal,
-    BreakingChange, Location, ResolvedBinding, ResolvedSequence, ResolvedTable, SequenceOverride,
-    SequenceRelocated, TableOverride, TableRelocated, TemporalConstraintNames, derived_name,
-    resolve,
+    AllocatorSettingsChanged, BindingDocument, BindingIssue, BindingPhase, BindingRefusal,
+    BreakingChange, DatabaseBinding, Location, ResolvedBinding, ResolvedSequence, ResolvedTable,
+    SequenceOverride, SequenceRelocated, TableOverride, TableRelocated, TemporalConstraintNames,
+    derived_name, resolve,
 };
 pub use error::{Error, ErrorKind, PublicationConflict, TemporalConflict, WriteEffect};
 pub use execution::{
@@ -80,7 +80,7 @@ pub use predicate::{
     Comparison, DocumentPath, NodeKind, Path, Predicate, Quantifier, StringMatch,
     is_entity_spelling,
 };
-pub use provenance::{AttemptId, Edition, InsertionAuthority, Origin, ReadEvidence, RootId};
+pub use provenance::{AttemptId, InsertionAuthority, ModelEdition, Origin, ReadEvidence, RootId};
 pub use read_delivery::{
     ClassifiedRoot, FetchedConcreteRows, FetchedGraph, FetchedRow, InvalidRoot, ObjectKey,
     ObjectLocation, RejectedValue, RelatedEntries, RootOutcomes, StoredDataIssue, StreamAfterPage,
@@ -102,17 +102,17 @@ pub use unit_work::{
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};
 pub use db_error::{Category, DatabaseError, NativeFailure, PhysicalTable};
 pub use dialect::{Dialect, NativeErrorCode};
-pub use document_codec::{Document, FieldValue, PathStep};
+pub use document_codec::{DocumentValue, FieldValue, StoredValuePathStep};
 pub use formation::ModelIssues;
 pub use formation_profile::form_model;
 pub use model::{
-    AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, Cardinality, DocumentShape,
-    DomainModel, EntityDeclaration, EntityId, EntityIdentity, EntityMetadata, EntityReference,
-    FieldForm, FieldMetadata, FieldPosition, FieldShape, IndexDeclaration, IndexMetadata,
-    Inheritance, InheritanceMetadata, InheritanceStrategy, JoinMetadata, KeySequence,
-    MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity, NestedValueObjectMetadata,
-    NestedValueObjectOccurrence, NullPlacement, OrderDeclaration, PersistenceMode,
-    PrimaryKeyGeneration, RelationshipDeclaration, RelationshipKind, RelationshipMetadata,
+    AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, DocumentShape, DomainModel,
+    EntityDeclaration, EntityId, EntityIdentity, EntityMetadata, EntityReference, FieldForm,
+    FieldMetadata, FieldPosition, FieldShape, IndexDeclaration, IndexMetadata, Inheritance,
+    InheritanceMetadata, InheritanceStrategy, JoinMetadata, KeySequence, MisplacedFamilyFact,
+    ModelElement, ModelIssue, Multiplicity, NestedValueObjectMetadata, NestedValueObjectOccurrence,
+    NullPlacement, OrderDeclaration, PersistenceMode, PrimaryKeyGeneration,
+    RelationshipCardinality, RelationshipDeclaration, RelationshipKind, RelationshipMetadata,
     RelationshipOrderMetadata, SequencedKey, SortDirection, StorageLayout, TemporalDimension,
     Temporality, ValueObjectAttributeDeclaration, ValueObjectAttributeMetadata,
     ValueObjectDeclaration, ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,

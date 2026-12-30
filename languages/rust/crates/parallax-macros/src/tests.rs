@@ -1400,7 +1400,7 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
                         )]),
                         ::parallax::__private::defining::< <Order as __OrderTypes<2>>::Type>(
                             "orderLines",
-                            ::parallax::Cardinality::OneToMany,
+                            ::parallax::RelationshipCardinality::OneToMany,
                             <Self as ::parallax::Entity>::FIELDS.id.name(),
                             < <Order as __OrderTypes<2>>::Type as ::parallax::Entity>::FIELDS.order_id.name(),
                             true,

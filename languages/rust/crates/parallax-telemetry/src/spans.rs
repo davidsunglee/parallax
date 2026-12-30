@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use parallax::{
-    AcquisitionOutcome, Category, Concurrency, DatabaseCallKind, Edition, ExecutionEvent,
-    FailureDiagnostic, FallbackReason, ReadPolicy, RouteSelection,
+    AcquisitionOutcome, Category, Concurrency, DatabaseCallKind, ExecutionEvent, FailureDiagnostic,
+    FallbackReason, ModelEdition, ReadPolicy, RouteSelection,
 };
 use tracing::field::{Empty, display};
 use tracing::{Level, Span, span};
@@ -93,7 +93,7 @@ fn open_operation(settings: &Settings, event: &ExecutionEvent<'_>, parent: &Span
             "parallax.read", settings, event, parent,
             "parallax.target" = %read.target(),
             "parallax.purpose" = read.purpose().name(),
-            "parallax.edition" = read.edition().map(Edition::as_str),
+            "parallax.edition" = read.edition().map(ModelEdition::as_str),
         ),
         ExecutionEvent::FlushStarted(flush) => activity_span!(
             "parallax.flush",
@@ -107,7 +107,7 @@ fn open_operation(settings: &Settings, event: &ExecutionEvent<'_>, parent: &Span
             "parallax.target" = %stream.target(),
             "parallax.purpose" = stream.purpose().name(),
             "parallax.batch_size" = stream.batch_size(),
-            "parallax.edition" = stream.edition().map(Edition::as_str),
+            "parallax.edition" = stream.edition().map(ModelEdition::as_str),
         ),
         _ => activity_span!("parallax.stream_batch", settings, event, parent,),
     }

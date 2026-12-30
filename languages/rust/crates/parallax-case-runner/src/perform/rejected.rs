@@ -7,8 +7,8 @@ use std::cell::Cell;
 
 use parallax::{BindingRefusal, DomainModel, ErrorKind, TransactionError, Value};
 use parallax_core::{
-    Assignments, AuthoredPayload, Binding, ModelIssue, ModelIssues, ModelLocation, StatedKey,
-    WriteIntent, judge_keyed,
+    Assignments, AuthoredPayload, DatabaseBinding, ModelElement, ModelIssue, ModelIssues,
+    StatedKey, WriteIntent, judge_keyed,
 };
 use parallax_descriptor::__private::{Undiagnosed, diagnose};
 use parallax_yaml_json::JsonValue;
@@ -241,7 +241,7 @@ fn placement(case: &Case, model: &DomainModel) -> Result<Refusal, Unassembled> {
 /// it against `model`, reports.
 fn binding(document: &JsonValue, model: &DomainModel) -> Result<&'static str, Unassembled> {
     let resolved = corpus::binding(document).and_then(|binding| {
-        parallax_core::resolve(&Binding::from(binding), model).map_err(Unread::Refused)
+        parallax_core::resolve(&DatabaseBinding::from(binding), model).map_err(Unread::Refused)
     });
     match resolved {
         Ok(_) => Err("the binding places the whole model".to_owned()),
@@ -276,23 +276,23 @@ fn record(issue: &ModelIssue) -> Result<JsonValue, Unassembled> {
     let related = issue
         .related()
         .iter()
-        .map(location)
+        .map(element)
         .collect::<Result<_, _>>()?;
     Ok(object([
         ("code", string(issue.code())),
-        ("location", location(issue.location())?),
+        ("location", element(issue.element())?),
         ("related", JsonValue::Sequence(related)),
     ]))
 }
 
-fn location(location: &ModelLocation) -> Result<JsonValue, Unassembled> {
-    let kind = match location {
-        ModelLocation::Entity(_) => "entity",
-        ModelLocation::Attribute(..) => "attribute",
-        ModelLocation::Relationship(..) => "relationship",
-        _ => return Err(format!("unsupported formation issue location: {location}")),
+fn element(element: &ModelElement) -> Result<JsonValue, Unassembled> {
+    let kind = match element {
+        ModelElement::Entity(_) => "entity",
+        ModelElement::Attribute(..) => "attribute",
+        ModelElement::Relationship(..) => "relationship",
+        _ => return Err(format!("unsupported formation issue element: {element}")),
     };
-    Ok(object([(kind, string(location.to_string()))]))
+    Ok(object([(kind, string(element.to_string()))]))
 }
 
 #[cfg(test)]

@@ -11,10 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, Binding, Category, Dialect, Edition, Error,
-    ErrorKind, FailedAcquisition, IsolationLevel, Location, ModelSelection, ObjectQuery, PortError,
-    Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route, Runtime, ServingModel,
-    StandaloneRead, TransactionEnd, TransactionError, TxnAttempt, TxnOptions,
+    AccessMode, AcquisitionError, AcquisitionReason, Category, DatabaseBinding, Dialect, Error,
+    ErrorKind, FailedAcquisition, IsolationLevel, Location, ModelEdition, ModelSelection,
+    ObjectQuery, PortError, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route,
+    Runtime, ServingModel, StandaloneRead, TransactionEnd, TransactionError, TxnAttempt,
+    TxnOptions,
 };
 use scripted_port::{Answer, Bare, PortCall, ScriptedPort, WALLET, model, run, sqlstate};
 
@@ -39,7 +40,7 @@ fn failing_at_commit(code: &str) -> [Answer; 3] {
 }
 
 fn runtime(port: &ScriptedPort) -> Arc<Runtime<()>> {
-    let binding = Binding::new(
+    let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
         Some(Location::new(vec!["px".to_owned()])),
@@ -101,7 +102,7 @@ async fn read(attempt: &TxnAttempt<()>, plan: &ReadPlan) -> Result<(), Error> {
 
 /// The edition `error` reports, which a scripted root serves as `scripted`.
 fn edition(error: &Error) -> Option<&str> {
-    error.edition().map(Edition::as_str)
+    error.edition().map(ModelEdition::as_str)
 }
 
 /// The route of the failed acquisition that caused `error`.
@@ -124,8 +125,10 @@ fn operations_on_one_selection_share_the_statements_the_root_renders_for_it() {
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(*first.edition(), "scripted");
     assert_eq!(first.selection().edition(), first.edition());
-    assert!(format!("{first:?}").contains(r#"AdoptedSelection { edition: Edition("scripted")"#));
-    assert!(format!("{runtime:?}").contains(r#"serving: Edition("scripted")"#));
+    assert!(
+        format!("{first:?}").contains(r#"AdoptedSelection { edition: ModelEdition("scripted")"#)
+    );
+    assert!(format!("{runtime:?}").contains(r#"serving: ModelEdition("scripted")"#));
 }
 
 #[test]
@@ -136,7 +139,7 @@ fn deriving_the_login_s_scope_acquires_nothing_and_shows_who_it_runs_as() {
     assert_eq!(
         format!("{scope:?}"),
         "ScopedRuntime { authority: ExecutionAuthority { actor: db-login:scripted, .. }, \
-         runtime: Runtime { dialect: \"postgres\", serving: Edition(\"scripted\"), .. } }"
+         runtime: Runtime { dialect: \"postgres\", serving: ModelEdition(\"scripted\"), .. } }"
     );
     assert_eq!(port.calls(), []);
 }

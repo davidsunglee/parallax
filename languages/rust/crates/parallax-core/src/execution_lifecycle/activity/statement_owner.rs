@@ -8,7 +8,7 @@ use crate::execution_lifecycle::event::{
     StreamBatchStarted,
 };
 use crate::model::EntityIdentity;
-use crate::provenance::Edition;
+use crate::provenance::ModelEdition;
 
 /// An activity that fetches what one plan reads, on a connection of its own or
 /// on one it is lent.
@@ -33,7 +33,7 @@ impl ReadActivity {
         root: &Arc<ObservedRoot>,
         target: &EntityIdentity,
         purpose: ReadPurpose,
-        edition: &Edition,
+        edition: &ModelEdition,
     ) -> Self {
         Self(ObservedActivity::start(root, None, |envelope| {
             ExecutionEvent::ReadStarted(ReadStarted {

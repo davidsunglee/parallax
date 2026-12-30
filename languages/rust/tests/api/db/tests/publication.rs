@@ -10,7 +10,7 @@ use common::{
     AppError, Item, Order, Reading, Wallet, adapter, binding, database, order_database, order_model,
 };
 use parallax::prelude::*;
-use parallax::{Database, Edition, ErrorKind, Node, ServingModel, prepare_model};
+use parallax::{Database, ErrorKind, ModelEdition, Node, ServingModel, prepare_model};
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 
 fn wallets() -> TypedModel {
@@ -48,7 +48,7 @@ async fn a_typed_publication_serves_a_struct_its_binary_has_and_the_root_renders
         (
             unregistered.kind(),
             unregistered.code(),
-            unregistered.edition().map(Edition::as_str)
+            unregistered.edition().map(ModelEdition::as_str)
         ),
         (ErrorKind::Usage, "entity-type-not-in-model", Some("a"))
     );
@@ -176,7 +176,7 @@ async fn a_stream_keeps_the_selection_its_first_page_adopted_and_an_unpolled_one
         .unwrap();
     let (rest, ended) = common::drained(&mut running).await;
     assert!(ended.is_none());
-    assert_eq!(running.edition().map(Edition::as_str), Some("a"));
+    assert_eq!(running.edition().map(ModelEdition::as_str), Some("a"));
     assert_eq!(
         rows(std::iter::once(first).chain(rest)),
         orders,
@@ -186,7 +186,7 @@ async fn a_stream_keeps_the_selection_its_first_page_adopted_and_an_unpolled_one
     let (read, ended) = common::drained(&mut unpolled).await;
     assert!(ended.is_none());
     assert_eq!(
-        (unpolled.edition().map(Edition::as_str), rows(read)),
+        (unpolled.edition().map(ModelEdition::as_str), rows(read)),
         (Some("b"), orders)
     );
     assert_eq!(db.find(Order::all()).await.unwrap().edition(), "b");
@@ -273,7 +273,7 @@ async fn an_object_read_under_one_edition_backs_no_write_under_the_next() {
         .await
         .unwrap_err();
     assert_eq!(
-        (refused.code(), refused.edition().map(Edition::as_str)),
+        (refused.code(), refused.edition().map(ModelEdition::as_str)),
         ("write-evidence-unavailable", Some("b"))
     );
 }

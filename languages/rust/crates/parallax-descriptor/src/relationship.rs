@@ -4,11 +4,12 @@ use crate::element::{Element, ElementError, ElementResult, Vocabulary};
 use crate::entity::nonempty;
 use crate::export::{Entries, Written, text, written_sequence};
 use parallax_core::{
-    Cardinality, EntityReference, NullPlacement, OrderDeclaration, RelationshipDeclaration,
-    RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata, SortDirection,
+    EntityReference, NullPlacement, OrderDeclaration, RelationshipCardinality,
+    RelationshipDeclaration, RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata,
+    SortDirection,
 };
 
-impl Vocabulary for Cardinality {
+impl Vocabulary for RelationshipCardinality {
     const VALUES: &'static [Self] = &[Self::OneToOne, Self::ManyToOne, Self::OneToMany];
 
     fn word(self) -> &'static str {

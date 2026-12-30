@@ -6,7 +6,9 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use super::{Document, FieldValue, Finding, FindingKind, PathStep, Rejected, UndeclaredKeys};
+use super::{
+    DocumentValue, FieldValue, Finding, FindingKind, Rejected, StoredValuePathStep, UndeclaredKeys,
+};
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::value::{NeutralType, Value};
 use crate::wire::{Literal, LiteralNumber, ScalarInput, same_number, write_float};
@@ -41,7 +43,10 @@ pub(super) fn field(shape: &FieldShape, text: Option<&str>) -> Result<FieldValue
 /// The fields' values the JSON text of an entity's shared document holds
 /// as `shape` reads it, each finding at its path from the document's root,
 /// which starts at a field's name; none where the text holds no object.
-pub(super) fn shared(shape: &DocumentShape, text: &str) -> Option<Result<Document, Vec<Finding>>> {
+pub(super) fn shared(
+    shape: &DocumentShape,
+    text: &str,
+) -> Option<Result<DocumentValue, Vec<Finding>>> {
     let mut decoder = Decoder {
         findings: Vec::new(),
         path: Vec::new(),
@@ -98,8 +103,8 @@ impl<'s> Decoder<'s> {
             .path
             .iter()
             .map(|step| match *step {
-                Step::Field(name) => PathStep::Field(name.into()),
-                Step::Index(index) => PathStep::Index(index),
+                Step::Field(name) => StoredValuePathStep::Field(name.into()),
+                Step::Index(index) => StoredValuePathStep::Index(index),
             })
             .collect();
         self.findings.push(Finding {
@@ -238,7 +243,7 @@ impl<'s> Decoder<'s> {
         &mut self,
         shape: &'s DocumentShape,
         scanner: &mut Scanner<'_>,
-    ) -> Result<Document, Malformed> {
+    ) -> Result<DocumentValue, Malformed> {
         let fields = shape.fields();
         let mut values: Vec<Option<FieldValue>> = fields.iter().map(|_| None).collect();
         let mut undeclared = Vec::new();
@@ -282,7 +287,7 @@ impl<'s> Decoder<'s> {
             self.findings
                 .extend(owned.into_iter().map(|(_, finding)| finding));
         }
-        Ok(Document::new(fields).with_undeclared(UndeclaredKeys::of(undeclared)))
+        Ok(DocumentValue::new(fields).with_undeclared(UndeclaredKeys::of(undeclared)))
     }
 }
 

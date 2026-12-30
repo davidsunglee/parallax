@@ -16,10 +16,10 @@ use std::sync::Arc;
 
 use parallax::__private::authored_query;
 use parallax::{
-    Database, DomainModel, EntityMetadata, ModelSelection, Query, RootModel, ScopedDatabase,
+    Database, DatabaseModel, DomainModel, EntityMetadata, ModelSelection, Query, ScopedDatabase,
     ServingModel, TypedModel, prepare_model,
 };
-use parallax_core::{Binding, DatabaseAdapter, ObjectQuery, ResolvedBinding};
+use parallax_core::{DatabaseAdapter, DatabaseBinding, ObjectQuery, ResolvedBinding};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
 use parallax_yaml_json::JsonValue;
@@ -180,7 +180,7 @@ impl Case {
 
 /// What connects a root serving `model` through `adapter`, on `clock` and
 /// observed into `ledger`.
-fn connector<A: DatabaseAdapter + Clone + 'static, M: RootModel + Send + 'static>(
+fn connector<A: DatabaseAdapter + Clone + 'static, M: DatabaseModel + Send + 'static>(
     adapter: A,
     model: ModelSelection<M>,
     ledger: &Ledger,
@@ -296,7 +296,7 @@ impl<'c> Placement<'c> {
     fn of(case: &'c Case) -> Result<Self, Unassembled> {
         let model = case.model()?;
         let binding = binding_of(case)?;
-        let resolved = parallax_core::resolve(&Binding::from(binding.clone()), model)
+        let resolved = parallax_core::resolve(&DatabaseBinding::from(binding.clone()), model)
             .map_err(|refusal| format!("the case binding does not place the model: {refusal}"))?;
         Ok(Self {
             model,
@@ -329,10 +329,11 @@ impl Origin {
             });
         }
         let model = corpus::model(case.root(), path)?;
-        let resolved = parallax_core::resolve(&Binding::from(placement.binding.clone()), &model)
-            .map_err(|refusal| {
-                format!("the case binding does not place the setup model: {refusal}")
-            })?;
+        let resolved =
+            parallax_core::resolve(&DatabaseBinding::from(placement.binding.clone()), &model)
+                .map_err(|refusal| {
+                    format!("the case binding does not place the setup model: {refusal}")
+                })?;
         Ok(Self { model, resolved })
     }
 }
