@@ -1075,24 +1075,30 @@ impl UnitOfWork {
     }
 
     /// How `write` coalesces with what the buffer holds for its object, or its
-    /// refusal. A versioned object's write claims the state it starts from,
-    /// and an insertion's pending opening is claimed by its key alone. A write
-    /// its caller conditioned claims its object whole: it is refused for an
-    /// object this attempt inserted, and beside a pending write of another
-    /// state, as a write of another state is beside it. A write a read
-    /// authorized is refused beside a pending insertion of its family's key,
+    /// refusal. A write its caller conditioned is refused for an object this
+    /// attempt inserted. An insertion claims nothing, but while one is pending
+    /// a write a read authorized is refused beside it for its family's key,
     /// except on a Bitemporal object, whose read changes the stored coverage
     /// beside the opening.
     ///
-    /// A write is judged against every pending write of its object, and
-    /// combines only with the object's latest: where a write of the object
-    /// stands after the one it would combine with, it opens a write of its
-    /// own. A repeated destruction adds nothing at its first's place, and a
-    /// destruction its insertion authorized of a Non-Temporal or
+    /// A write is judged against every pending write of its object. A write of
+    /// a versioned Non-Temporal object claims the state it starts from, and
+    /// where its caller conditioned it, it is refused beside a pending write
+    /// of another state, as a write of another state is beside it. A write of
+    /// an unversioned one claims the object. Two writes of a temporal object
+    /// are judged by [`pending::Claim::admits`], which can admit writes of
+    /// different states over disjoint windows, conditioned or not.
+    ///
+    /// A write combines only with the object's latest: where a write of the
+    /// object stands after the one it would combine with, it opens a write of
+    /// its own. A repeated destruction adds nothing at its first's place, and
+    /// a destruction its insertion authorized of a Non-Temporal or
     /// Transaction-Time-only object still cancels the pending insertion,
-    /// unless a write buffered since follows it: the deletion then combines
-    /// with the object's latest write as a write of the row the insertion
-    /// opens.
+    /// unless a write buffered since follows it for a reason other than
+    /// writing its object. The deletion then writes the row the insertion
+    /// opens: it combines with the object's latest write where that is an edit
+    /// standing apart from the insertion, and otherwise opens a write of its
+    /// own.
     fn coalescing(
         &mut self,
         entity: EntityMetadata<'_>,
