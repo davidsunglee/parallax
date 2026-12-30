@@ -55,8 +55,9 @@ pub struct FetchedGraph {
     concrete_rows: Vec<ConcreteRows>,
     /// Each tree position's entries, by tree position.
     position_entries: Vec<TreePositionEntries>,
-    /// Each root the read delivers whose own row's family tag classifies it,
-    /// in result order. The root position has no entry for one.
+    /// Each root the read fetched to deliver whose own row's family tag
+    /// classifies it, in result order. The root position has no entry for
+    /// one.
     classified_roots: Box<[ClassifiedRoot]>,
     /// How many roots the delivery handed out before this page's.
     preceding: u64,
@@ -581,7 +582,7 @@ impl TreePositionEntries {
 /// The entries one included relationship reaches from each entry of the
 /// position that includes it, among the entries of the position it
 /// reaches, and whether the relationship is loaded at each: whether some
-/// fetch of the child position read keys from it.
+/// fetch of the child position follows from it.
 #[derive(Debug)]
 pub struct RelatedEntries {
     /// Where each source entry's targets start among `targets`, and where
@@ -612,9 +613,9 @@ impl RelatedEntries {
         }
     }
 
-    /// Whether the relationship is loaded at the entry at `entry`: a
-    /// relationship no fetch read for it is unloaded there, whatever it
-    /// reaches from other entries.
+    /// Whether the relationship is loaded at the entry at `entry`: where no
+    /// fetch of the child position follows from the entry, it is unloaded
+    /// there, whatever it reaches from other entries.
     #[must_use]
     pub fn loaded(&self, entry: u32) -> bool {
         self.loaded[entry as usize]
@@ -822,7 +823,7 @@ pub(crate) async fn read(
     let preceding = plan.continuation().map_or(0, |after| after.delivered);
     let (delivered, after_page) = match &returned {
         Some(returned) if plan.streamed_delivery() => streamed(model, plan, returned, preceding),
-        _ => (plan.delivered(returned_rows), StreamAfterPage::Exhausted),
+        _ => (plan.within_page(returned_rows), StreamAfterPage::Exhausted),
     };
     let (root, unresolved) = match returned {
         Some(returned) => FetchedRows::of(model, returned, delivered),
@@ -864,12 +865,12 @@ pub(crate) async fn read(
 }
 
 /// How many of the roots a stream page's statement returned, `root`, the
-/// page delivers, and what follows them, `preceding` roots having been
+/// page may deliver, and what follows them, `preceding` roots having been
 /// delivered before it. Two adjacent roots at one coordinate end the
-/// stream: the page delivers the roots before the first of them, and the
+/// stream: the page may deliver the roots before the first of them, and the
 /// stream is then refused. The scan reaches the lookahead root, so a tie
 /// across a page boundary is found before a seek could pass over it. A
-/// root the page would deliver whose coordinate the adapter holds no form
+/// root within the page whose coordinate the adapter holds no form
 /// of ends the stream too, after the roots before it, unless a tie ends it
 /// first; a lookahead root's is read again as the next page's first root.
 fn streamed(
@@ -918,19 +919,19 @@ fn streamed(
         );
         return (delivered, StreamAfterPage::Fails(refusal));
     }
-    let delivered = plan.delivered(root.len());
-    if let Some(unreadable) = unreadable.filter(|_| coordinates.len() < delivered) {
+    let within_page = plan.within_page(root.len());
+    if let Some(unreadable) = unreadable.filter(|_| coordinates.len() < within_page) {
         return (coordinates.len(), StreamAfterPage::Fails(unreadable));
     }
-    let next = if delivered < root.len() {
+    let next = if within_page < root.len() {
         StreamAfterPage::Continues(Continuation {
-            delivered: delivered_in_all(delivered),
-            coordinate: coordinates[delivered - 1].clone(),
+            delivered: delivered_in_all(within_page),
+            coordinate: coordinates[within_page - 1].clone(),
         })
     } else {
         StreamAfterPage::Exhausted
     };
-    (delivered, next)
+    (within_page, next)
 }
 
 /// A read under way: each fetch's rows and entry sources so far, and the
@@ -1242,7 +1243,7 @@ fn below(plan: &ReadPlan) -> Vec<Vec<u32>> {
 /// it is loaded follow from its object and those fetches alone. An entry reaches
 /// every object a fetch below its fetches reached from it, each once, the
 /// first fetch's in its order and then each later one's it lacks; and the
-/// relationship is loaded at the entry where some such fetch read keys from
+/// relationship is loaded at the entry where some such fetch follows from
 /// it.
 fn merged(
     plan: &ReadPlan,
@@ -1334,11 +1335,11 @@ struct MergedPosition {
 
 impl MergedPosition {
     /// Attaches the next parent entry's targets: those each pair of
-    /// `reading`, a fetch and the parent entry it read keys from, reaches,
+    /// `reading`, a fetch and the parent entry it follows from, reaches,
     /// each the entry of its object and the fetches that delivered it from
     /// there. `reading` names each fetch once, and a fetch reaches each
     /// object once from one parent entry. The relationship is loaded there
-    /// where any fetch read it.
+    /// where any fetch follows from it.
     fn attach(&mut self, fetches: &[FetchedEntries], reading: &[(u32, u32)]) {
         let deliveries = reading.iter().flat_map(|&(fetch, parent_entry)| {
             let held = &fetches[fetch as usize];
