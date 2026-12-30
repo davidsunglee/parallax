@@ -362,14 +362,14 @@ type Site = (String, String);
 fn declared_properties(schema: &Schema) -> BTreeSet<Site> {
     let mut sites = BTreeSet::new();
     declared(&schema.root, "#", &mut sites);
-    for (name, node) in &schema.defs {
-        declared(node, &format!("#/$defs/{name}"), &mut sites);
+    for (name, subschema) in &schema.defs {
+        declared(subschema, &format!("#/$defs/{name}"), &mut sites);
     }
     sites
 }
 
-fn declared(node: &Node, at: &str, sites: &mut BTreeSet<Site>) {
-    for applicator in &node.applicators {
+fn declared(subschema: &Subschema, at: &str, sites: &mut BTreeSet<Site>) {
+    for applicator in &subschema.applicators {
         match applicator {
             Applicator::Properties(properties) => {
                 for (name, child) in properties {
@@ -378,8 +378,10 @@ fn declared(node: &Node, at: &str, sites: &mut BTreeSet<Site>) {
                 }
             }
             Applicator::Items(child) => declared(child, &format!("{at}/items"), sites),
-            Applicator::AllOf(nodes) | Applicator::AnyOf(nodes) | Applicator::OneOf(nodes) => {
-                for (index, child) in nodes.iter().enumerate() {
+            Applicator::AllOf(subschemas)
+            | Applicator::AnyOf(subschemas)
+            | Applicator::OneOf(subschemas) => {
+                for (index, child) in subschemas.iter().enumerate() {
                     declared(
                         child,
                         &format!("{at}/{}/{index}", applicator_name(applicator)),
@@ -413,12 +415,12 @@ fn applicator_name(applicator: &Applicator) -> &'static str {
 /// apply to it.
 fn exercised(
     schema: &Schema,
-    node: &Node,
+    subschema: &Subschema,
     at: &str,
     value: &JsonValue,
     sites: &mut BTreeSet<Site>,
 ) {
-    for applicator in &node.applicators {
+    for applicator in &subschema.applicators {
         match (applicator, value) {
             (Applicator::Properties(properties), JsonValue::Mapping(mapping)) => {
                 for (name, child) in properties {
@@ -439,8 +441,13 @@ fn exercised(
                     exercised(schema, child, &format!("{at}/items"), item, sites);
                 }
             }
-            (Applicator::AllOf(nodes) | Applicator::AnyOf(nodes) | Applicator::OneOf(nodes), _) => {
-                for (index, child) in nodes.iter().enumerate() {
+            (
+                Applicator::AllOf(subschemas)
+                | Applicator::AnyOf(subschemas)
+                | Applicator::OneOf(subschemas),
+                _,
+            ) => {
+                for (index, child) in subschemas.iter().enumerate() {
                     if matches!(applicator, Applicator::AllOf(_)) || schema.valid(child, value) {
                         let at = format!("{at}/{}/{index}", applicator_name(applicator));
                         exercised(schema, child, &at, value, sites);

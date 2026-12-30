@@ -33,8 +33,8 @@ const ANNOTATIONS: [&str; 6] = [
 const DEFS_PREFIX: &str = "#/$defs/";
 
 pub(crate) struct Schema {
-    root: Node,
-    defs: BTreeMap<String, Node>,
+    root: Subschema,
+    defs: BTreeMap<String, Subschema>,
 }
 
 /// A schema the evaluator cannot evaluate.
@@ -47,7 +47,7 @@ impl fmt::Display for SchemaDefect {
     }
 }
 
-struct Node {
+struct Subschema {
     assertions: Vec<Assertion>,
     applicators: Vec<Applicator>,
 }
@@ -65,7 +65,7 @@ enum Assertion {
     ClosedProperties(Vec<String>),
     MinItems(usize),
     Contains {
-        schema: Box<Node>,
+        schema: Box<Subschema>,
         min: usize,
         max: Option<usize>,
     },
@@ -74,18 +74,18 @@ enum Assertion {
 /// A keyword whose subschemas report at their own locations, or a branching
 /// keyword that collapses to one violation at its own location.
 enum Applicator {
-    Properties(Vec<(String, Node)>),
-    Items(Box<Node>),
-    AllOf(Vec<Node>),
+    Properties(Vec<(String, Subschema)>),
+    Items(Box<Subschema>),
+    AllOf(Vec<Subschema>),
     Conditional {
-        condition: Box<Node>,
-        then: Option<Box<Node>>,
-        otherwise: Option<Box<Node>>,
+        condition: Box<Subschema>,
+        then: Option<Box<Subschema>>,
+        otherwise: Option<Box<Subschema>>,
     },
     Ref(String),
-    AnyOf(Vec<Node>),
-    OneOf(Vec<Node>),
-    Not(Box<Node>),
+    AnyOf(Vec<Subschema>),
+    OneOf(Vec<Subschema>),
+    Not(Box<Subschema>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,10 +113,10 @@ impl Schema {
             def_names: defs.iter().map(|(name, _)| name).collect(),
         };
         Ok(Self {
-            root: reader.node(&schema, true)?,
+            root: reader.subschema(&schema, true)?,
             defs: defs
                 .iter()
-                .map(|(name, def)| Ok((name.to_owned(), reader.node(def, false)?)))
+                .map(|(name, def)| Ok((name.to_owned(), reader.subschema(def, false)?)))
                 .collect::<Result<_, SchemaDefect>>()?,
         })
     }
@@ -126,20 +126,25 @@ impl Schema {
         self.judge(&self.root, value, &[])
     }
 
-    fn judge(&self, node: &Node, value: &JsonValue, path: &[PathSegment]) -> Vec<Violation> {
-        let asserted = node.assertions.iter().filter_map(|assertion| {
+    fn judge(
+        &self,
+        subschema: &Subschema,
+        value: &JsonValue,
+        path: &[PathSegment],
+    ) -> Vec<Violation> {
+        let asserted = subschema.assertions.iter().filter_map(|assertion| {
             self.assert(assertion, value)
                 .map(|(rule, message)| Violation::new(path.to_vec(), rule, message))
         });
-        let applied = node
+        let applied = subschema
             .applicators
             .iter()
             .flat_map(|applicator| self.apply(applicator, value, path));
         asserted.chain(applied).collect()
     }
 
-    fn valid(&self, node: &Node, value: &JsonValue) -> bool {
-        self.judge(node, value, &[]).is_empty()
+    fn valid(&self, subschema: &Subschema, value: &JsonValue) -> bool {
+        self.judge(subschema, value, &[]).is_empty()
     }
 
     /// The rule and message of a failed assertion.
@@ -229,7 +234,7 @@ impl Schema {
     /// items match, `contains` when none does, `minContains` when too few do.
     fn contains(
         &self,
-        schema: &Node,
+        schema: &Subschema,
         min: usize,
         max: Option<usize>,
         items: &[JsonValue],
@@ -268,23 +273,27 @@ impl Schema {
         match (applicator, value) {
             (Applicator::Properties(properties), JsonValue::Mapping(mapping)) => properties
                 .iter()
-                .filter_map(|(name, node)| {
-                    mapping
-                        .get(name)
-                        .map(|member| (child(path, PathSegment::Name(name.clone())), node, member))
+                .filter_map(|(name, subschema)| {
+                    mapping.get(name).map(|member| {
+                        (
+                            child(path, PathSegment::Name(name.clone())),
+                            subschema,
+                            member,
+                        )
+                    })
                 })
-                .flat_map(|(path, node, member)| self.judge(node, member, &path))
+                .flat_map(|(path, subschema, member)| self.judge(subschema, member, &path))
                 .collect(),
-            (Applicator::Items(node), JsonValue::Sequence(items)) => items
+            (Applicator::Items(subschema), JsonValue::Sequence(items)) => items
                 .iter()
                 .enumerate()
                 .flat_map(|(index, item)| {
-                    self.judge(node, item, &child(path, PathSegment::Index(index)))
+                    self.judge(subschema, item, &child(path, PathSegment::Index(index)))
                 })
                 .collect(),
-            (Applicator::AllOf(nodes), _) => nodes
+            (Applicator::AllOf(subschemas), _) => subschemas
                 .iter()
-                .flat_map(|node| self.judge(node, value, path))
+                .flat_map(|subschema| self.judge(subschema, value, path))
                 .collect(),
             (
                 Applicator::Conditional {
@@ -299,24 +308,30 @@ impl Schema {
                 otherwise
             })
             .as_deref()
-            .map_or_else(Vec::new, |node| self.judge(node, value, path)),
+            .map_or_else(Vec::new, |subschema| self.judge(subschema, value, path)),
             (Applicator::Ref(name), _) => self
                 .defs
                 .get(name)
-                .map_or_else(Vec::new, |node| self.judge(node, value, path)),
-            (Applicator::AnyOf(nodes), _) => collapsed(
+                .map_or_else(Vec::new, |subschema| self.judge(subschema, value, path)),
+            (Applicator::AnyOf(subschemas), _) => collapsed(
                 "anyOf",
-                nodes.iter().any(|node| self.valid(node, value)),
+                subschemas
+                    .iter()
+                    .any(|subschema| self.valid(subschema, value)),
                 "the value matches none of the alternatives",
             ),
-            (Applicator::OneOf(nodes), _) => collapsed(
+            (Applicator::OneOf(subschemas), _) => collapsed(
                 "oneOf",
-                nodes.iter().filter(|node| self.valid(node, value)).count() == 1,
+                subschemas
+                    .iter()
+                    .filter(|subschema| self.valid(subschema, value))
+                    .count()
+                    == 1,
                 "the value does not match exactly one alternative",
             ),
-            (Applicator::Not(node), _) => collapsed(
+            (Applicator::Not(subschema), _) => collapsed(
                 "not",
-                !self.valid(node, value),
+                !self.valid(subschema, value),
                 "the value matches a forbidden schema",
             ),
             _ => Vec::new(),
@@ -334,7 +349,7 @@ struct Reader<'s> {
 }
 
 impl Reader<'_> {
-    fn node(&self, schema: &JsonValue, root: bool) -> Result<Node, SchemaDefect> {
+    fn subschema(&self, schema: &JsonValue, root: bool) -> Result<Subschema, SchemaDefect> {
         let keywords = object(schema)?;
         let assertions = keywords
             .iter()
@@ -353,7 +368,7 @@ impl Reader<'_> {
                     "the evaluator does not evaluate {keyword:?}"
                 )))
             })?;
-        Ok(Node {
+        Ok(Subschema {
             assertions,
             applicators,
         })
@@ -401,7 +416,7 @@ impl Reader<'_> {
             },
             "minItems" => Assertion::MinItems(count(value)?),
             "contains" => Assertion::Contains {
-                schema: Box::new(self.node(value, false)?),
+                schema: Box::new(self.subschema(value, false)?),
                 min: keywords
                     .get("minContains")
                     .map(count)
@@ -419,19 +434,19 @@ impl Reader<'_> {
         keyword: &str,
         value: &JsonValue,
     ) -> Result<Option<Applicator>, SchemaDefect> {
-        let boxed = |schema: &JsonValue| self.node(schema, false).map(Box::new);
+        let boxed = |schema: &JsonValue| self.subschema(schema, false).map(Box::new);
         let optional = |name: &str| keywords.get(name).map(boxed).transpose();
         Ok(Some(match keyword {
             "properties" => Applicator::Properties(
                 object(value)?
                     .iter()
-                    .map(|(name, schema)| Ok((name.to_owned(), self.node(schema, false)?)))
+                    .map(|(name, schema)| Ok((name.to_owned(), self.subschema(schema, false)?)))
                     .collect::<Result<_, SchemaDefect>>()?,
             ),
             "items" => Applicator::Items(boxed(value)?),
-            "allOf" => Applicator::AllOf(self.nodes(value)?),
-            "anyOf" => Applicator::AnyOf(self.nodes(value)?),
-            "oneOf" => Applicator::OneOf(self.nodes(value)?),
+            "allOf" => Applicator::AllOf(self.subschemas(value)?),
+            "anyOf" => Applicator::AnyOf(self.subschemas(value)?),
+            "oneOf" => Applicator::OneOf(self.subschemas(value)?),
             "not" => Applicator::Not(boxed(value)?),
             "if" => Applicator::Conditional {
                 condition: boxed(value)?,
@@ -443,10 +458,10 @@ impl Reader<'_> {
         }))
     }
 
-    fn nodes(&self, value: &JsonValue) -> Result<Vec<Node>, SchemaDefect> {
+    fn subschemas(&self, value: &JsonValue) -> Result<Vec<Subschema>, SchemaDefect> {
         sequence(value)?
             .iter()
-            .map(|schema| self.node(schema, false))
+            .map(|schema| self.subschema(schema, false))
             .collect()
     }
 

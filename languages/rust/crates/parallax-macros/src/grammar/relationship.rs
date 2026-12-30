@@ -58,8 +58,8 @@ pub(crate) enum FormInput {
     /// the target's.
     Defining {
         cardinality: Ident,
-        source: FieldPath,
-        target_field: FieldPath,
+        source: FieldTokenPath,
+        target_field: FieldTokenPath,
         dependent: bool,
     },
     /// The relationship of the target the group names after its dot.
@@ -69,16 +69,16 @@ pub(crate) enum FormInput {
 /// One ordering term: a token of the reached struct and the
 /// `SortDirection` and `NullPlacement` variants its modifiers state.
 pub(crate) struct OrderInput {
-    pub(crate) field: FieldPath,
+    pub(crate) field: FieldTokenPath,
     pub(crate) direction: Option<Ident>,
     pub(crate) nulls: Option<Ident>,
 }
 
 /// A token of a struct's `FIELDS`, `a`, or one an embedded parent's tokens
 /// hold, `parent.a`, the path a flat name cannot reach.
-pub(crate) struct FieldPath(Vec<Ident>);
+pub(crate) struct FieldTokenPath(Vec<Ident>);
 
-impl FieldPath {
+impl FieldTokenPath {
     /// The segments up to an ordering modifier, which a parenthesis follows.
     fn parse(input: ParseStream<'_>) -> Result<Self> {
         let mut segments = vec![input.parse::<Ident>()?];
@@ -90,7 +90,7 @@ impl FieldPath {
     }
 }
 
-impl ToTokens for FieldPath {
+impl ToTokens for FieldTokenPath {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         let segments = &self.0;
         tokens.extend(quote::quote!(#(#segments).*));
@@ -166,7 +166,7 @@ pub(crate) fn relationship(meta: &ParseNestedMeta<'_>) -> Result<RelationshipInp
 /// The keys after a group's target, each at most once.
 #[derive(Default)]
 struct Keys {
-    join: Option<(FieldPath, FieldPath)>,
+    join: Option<(FieldTokenPath, FieldTokenPath)>,
     order_by: Vec<OrderInput>,
     dependent: bool,
     name: Option<LitStr>,
@@ -210,12 +210,12 @@ impl Keys {
 }
 
 /// `join(a = b)`.
-fn join(content: ParseStream<'_>) -> Result<(FieldPath, FieldPath)> {
+fn join(content: ParseStream<'_>) -> Result<(FieldTokenPath, FieldTokenPath)> {
     let pair;
     parenthesized!(pair in content);
-    let source = FieldPath::parse(&pair)?;
+    let source = FieldTokenPath::parse(&pair)?;
     pair.parse::<Token![=]>()?;
-    let target = FieldPath::parse(&pair)?;
+    let target = FieldTokenPath::parse(&pair)?;
     if !pair.is_empty() {
         return Err(pair.error("a join pairs one field with one field"));
     }
@@ -243,7 +243,7 @@ fn order_by(content: ParseStream<'_>, key: &Ident) -> Result<Vec<OrderInput>> {
 /// null placement, `.nulls_first()` or `.nulls_last()`. An omitted one is
 /// left to core's default.
 fn order_term(input: ParseStream<'_>) -> Result<OrderInput> {
-    let field = FieldPath::parse(input)?;
+    let field = FieldTokenPath::parse(input)?;
     let mut direction: Option<Ident> = None;
     let mut nulls: Option<Ident> = None;
     while input.peek(Token![.]) {

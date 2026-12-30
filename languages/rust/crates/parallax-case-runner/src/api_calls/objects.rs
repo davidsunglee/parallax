@@ -238,13 +238,13 @@ pub(crate) trait Writer<R: Representation> {
     fn delete<'a>(
         &self,
         tx: &'a TransactionContext,
-        source: &Source<R>,
+        handle: &ObjectHandle<R>,
     ) -> Result<Pending<'a, ()>, Unassembled>;
 
     fn terminate<'a>(
         &self,
         tx: &'a TransactionContext,
-        source: &Source<R>,
+        handle: &ObjectHandle<R>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled>;
 }
@@ -474,9 +474,9 @@ impl<R: Representation> AnyWriter for WriterOf<R> {
         let inserted = self.0.insert(tx, write)?;
         let writers = Rc::clone(writers);
         Ok(Box::pin(async move {
-            let source = Source::Inserted(inserted.await?);
-            Ok(Rc::new(Held {
-                source,
+            let handle = ObjectHandle::Inserted(inserted.await?);
+            Ok(Rc::new(TypedObject {
+                handle,
                 pin: None,
                 writers,
             }) as Rc<dyn Object>)
@@ -492,13 +492,13 @@ impl<R: Representation> AnyWriter for WriterOf<R> {
     }
 }
 
-/// What an object of `R` is, as the public API holds it.
-pub enum Source<R: Representation> {
+/// The public API's handle to an object of `R`: a read's or an insertion's.
+pub enum ObjectHandle<R: Representation> {
     Read(Node<R>),
     Inserted(Inserted<R>),
 }
 
-impl<R: Representation> Source<R> {
+impl<R: Representation> ObjectHandle<R> {
     fn row(&self) -> &R::Row {
         match self {
             Self::Read(node) => node,
@@ -528,8 +528,8 @@ impl<R: Representation> Source<R> {
 }
 
 /// An object of `R` and the calls of the run holding it.
-struct Held<R: Representation> {
-    source: Source<R>,
+struct TypedObject<R: Representation> {
+    handle: ObjectHandle<R>,
     pin: Option<TemporalPin>,
     writers: Rc<Writers>,
 }
@@ -540,18 +540,18 @@ pub(crate) fn published<R: Representation>(
     pin: Option<TemporalPin>,
     writers: &Rc<Writers>,
 ) -> Rc<dyn Object> {
-    Rc::new(Held {
-        source: Source::Read(node),
+    Rc::new(TypedObject {
+        handle: ObjectHandle::Read(node),
         pin,
         writers: Rc::clone(writers),
     })
 }
 
-impl<R: Representation> Object for Held<R> {
+impl<R: Representation> Object for TypedObject<R> {
     fn to_wire(&self) -> WireObject {
-        match &self.source {
-            Source::Read(node) => node.to_wire(),
-            Source::Inserted(inserted) => inserted.to_wire(),
+        match &self.handle {
+            ObjectHandle::Read(node) => node.to_wire(),
+            ObjectHandle::Inserted(inserted) => inserted.to_wire(),
         }
     }
 
@@ -560,31 +560,33 @@ impl<R: Representation> Object for Held<R> {
     }
 
     fn row(&self) -> *const () {
-        ptr::from_ref(self.source.row()).cast()
+        ptr::from_ref(self.handle.row()).cast()
     }
 
     fn members(&self, entity: EntityMetadata<'_>) -> Result<JsonValue, Unassembled> {
         let writer = self.writers.writer::<R>()?;
-        writer.members(entity, self.source.row())
+        writer.members(entity, self.handle.row())
     }
 
     fn related(&self, relationship: &str) -> Result<Option<Related>, Unassembled> {
-        match &self.source {
-            Source::Read(node) => {
+        match &self.handle {
+            ObjectHandle::Read(node) => {
                 let writer = self.writers.writer::<R>()?;
                 writer.related(node, relationship, &self.writers)
             }
-            Source::Inserted(_) => Ok(None),
+            ObjectHandle::Inserted(_) => Ok(None),
         }
     }
 
     fn edit(&self, assigned: &Row) -> Result<Rc<dyn EditedObject>, Unassembled> {
         let assigned = self.writers.writer::<R>()?.draft(assigned)?;
-        Ok(Rc::new(HeldEdit {
-            edited: match &self.source {
-                Source::Read(node) => EditedSource::Read(node.edit(|draft| *draft = assigned)),
-                Source::Inserted(inserted) => {
-                    EditedSource::Inserted(inserted.edit(|draft| *draft = assigned))
+        Ok(Rc::new(TypedEditedObject {
+            edited: match &self.handle {
+                ObjectHandle::Read(node) => {
+                    EditedHandle::Read(node.edit(|draft| *draft = assigned))
+                }
+                ObjectHandle::Inserted(inserted) => {
+                    EditedHandle::Inserted(inserted.edit(|draft| *draft = assigned))
                 }
             },
             pin: self.pin,
@@ -593,7 +595,7 @@ impl<R: Representation> Object for Held<R> {
     }
 
     fn delete<'a>(&self, tx: &'a TransactionContext) -> Result<Pending<'a, ()>, Unassembled> {
-        self.writers.writer::<R>()?.delete(tx, &self.source)
+        self.writers.writer::<R>()?.delete(tx, &self.handle)
     }
 
     fn terminate<'a>(
@@ -602,46 +604,46 @@ impl<R: Representation> Object for Held<R> {
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
         let writer = self.writers.writer::<R>()?;
-        writer.terminate(tx, &self.source, until)
+        writer.terminate(tx, &self.handle, until)
     }
 }
 
-enum EditedSource<R: Representation> {
+enum EditedHandle<R: Representation> {
     Read(Edited<R>),
     Inserted(Edited<R, Inserted<R>>),
 }
 
 /// An edit of an object of `R` and the calls of the run holding it.
-struct HeldEdit<R: Representation> {
-    edited: EditedSource<R>,
+struct TypedEditedObject<R: Representation> {
+    edited: EditedHandle<R>,
     /// Where the read of the object edited stood.
     pin: Option<TemporalPin>,
     writers: Rc<Writers>,
 }
 
-impl<R: Representation> HeldEdit<R> {
+impl<R: Representation> TypedEditedObject<R> {
     fn value(&self) -> Result<&R::Row, parallax::Error> {
         match &self.edited {
-            EditedSource::Read(edited) => edited.value(),
-            EditedSource::Inserted(edited) => edited.value(),
+            EditedHandle::Read(edited) => edited.value(),
+            EditedHandle::Inserted(edited) => edited.value(),
         }
     }
 
     fn into_edit(self) -> (Edit<R>, Rc<Writers>) {
         let edit = match self.edited {
-            EditedSource::Read(edited) => edited.into(),
-            EditedSource::Inserted(edited) => edited.into(),
+            EditedHandle::Read(edited) => edited.into(),
+            EditedHandle::Inserted(edited) => edited.into(),
         };
         (edit, self.writers)
     }
 }
 
-impl<R: Representation> Clone for HeldEdit<R> {
+impl<R: Representation> Clone for TypedEditedObject<R> {
     fn clone(&self) -> Self {
         Self {
             edited: match &self.edited {
-                EditedSource::Read(edited) => EditedSource::Read(edited.clone()),
-                EditedSource::Inserted(edited) => EditedSource::Inserted(edited.clone()),
+                EditedHandle::Read(edited) => EditedHandle::Read(edited.clone()),
+                EditedHandle::Inserted(edited) => EditedHandle::Inserted(edited.clone()),
             },
             pin: self.pin,
             writers: Rc::clone(&self.writers),
@@ -649,11 +651,11 @@ impl<R: Representation> Clone for HeldEdit<R> {
     }
 }
 
-impl<R: Representation> EditedObject for HeldEdit<R> {
+impl<R: Representation> EditedObject for TypedEditedObject<R> {
     fn to_wire(&self) -> Result<WireObject, parallax::Error> {
         match &self.edited {
-            EditedSource::Read(edited) => edited.to_wire(),
-            EditedSource::Inserted(edited) => edited.to_wire(),
+            EditedHandle::Read(edited) => edited.to_wire(),
+            EditedHandle::Inserted(edited) => edited.to_wire(),
         }
     }
 
@@ -667,10 +669,10 @@ impl<R: Representation> EditedObject for HeldEdit<R> {
     }
 
     fn source(&self) -> Rc<dyn Object> {
-        Rc::new(Held {
-            source: match &self.edited {
-                EditedSource::Read(edited) => Source::Read(edited.source().clone()),
-                EditedSource::Inserted(edited) => Source::Inserted(edited.source().clone()),
+        Rc::new(TypedObject {
+            handle: match &self.edited {
+                EditedHandle::Read(edited) => ObjectHandle::Read(edited.source().clone()),
+                EditedHandle::Inserted(edited) => ObjectHandle::Inserted(edited.source().clone()),
             },
             pin: self.pin,
             writers: Rc::clone(&self.writers),
@@ -681,11 +683,11 @@ impl<R: Representation> EditedObject for HeldEdit<R> {
         let assigned = self.writers.writer::<R>()?.draft(assigned)?;
         Ok(Rc::new(Self {
             edited: match &self.edited {
-                EditedSource::Read(edited) => {
-                    EditedSource::Read(edited.edit(|draft| *draft = assigned))
+                EditedHandle::Read(edited) => {
+                    EditedHandle::Read(edited.edit(|draft| *draft = assigned))
                 }
-                EditedSource::Inserted(edited) => {
-                    EditedSource::Inserted(edited.edit(|draft| *draft = assigned))
+                EditedHandle::Inserted(edited) => {
+                    EditedHandle::Inserted(edited.edit(|draft| *draft = assigned))
                 }
             },
             pin: self.pin,

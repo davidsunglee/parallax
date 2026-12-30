@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use super::Form;
 use super::authored::Asked;
 use super::objects::{
-    Allocate, Keyed, Members, Object, Pending, Related, Source, Writer, Writers, published,
+    Allocate, Keyed, Members, Object, ObjectHandle, Pending, Related, Writer, Writers, published,
 };
 use super::profile::{Profile, Verb, Window};
 use super::row::Row;
@@ -296,18 +296,18 @@ where
     fn delete<'a>(
         &self,
         tx: &'a TransactionContext,
-        source: &Source<T>,
+        handle: &ObjectHandle<T>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
-        T::FrameworkOwned::delete(tx, source)
+        T::FrameworkOwned::delete(tx, handle)
     }
 
     fn terminate<'a>(
         &self,
         tx: &'a TransactionContext,
-        source: &Source<T>,
+        handle: &ObjectHandle<T>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
-        T::FrameworkOwned::terminate(tx, source, until)
+        T::FrameworkOwned::terminate(tx, handle, until)
     }
 }
 

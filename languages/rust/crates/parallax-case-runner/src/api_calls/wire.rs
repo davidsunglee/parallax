@@ -14,7 +14,7 @@ use parallax_yaml_json::JsonValue;
 use super::Form;
 use super::authored::Asked;
 use super::objects::{
-    Allocate, Keyed, Object, Pending, Related, Source, Writer, Writers, published,
+    Allocate, Keyed, Object, ObjectHandle, Pending, Related, Writer, Writers, published,
 };
 use super::row::Row;
 use crate::corpus::Unassembled;
@@ -230,19 +230,19 @@ impl Writer<Wire> for WireWriter {
     fn delete<'a>(
         &self,
         tx: &'a TransactionContext,
-        source: &Source<Wire>,
+        handle: &ObjectHandle<Wire>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
-        let delete = source.delete(tx);
+        let delete = handle.delete(tx);
         Ok(Box::pin(async move { Ok(delete.await?) }))
     }
 
     fn terminate<'a>(
         &self,
         tx: &'a TransactionContext,
-        source: &Source<Wire>,
+        handle: &ObjectHandle<Wire>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
-        let terminate = over!(source.terminate(tx), None, until);
+        let terminate = over!(handle.terminate(tx), None, until);
         Ok(Box::pin(async move { Ok(terminate.await?) }))
     }
 }
