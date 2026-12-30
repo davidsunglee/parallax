@@ -1,4 +1,6 @@
-use parallax_core::{Category, DatabaseError, NativeErrorCode, NativeFailure, NeutralType};
+use parallax_core::{
+    DatabaseError, DatabaseErrorKind, NativeErrorCode, NativeFailure, NeutralType,
+};
 use parallax_postgres::DIALECT;
 
 #[test]
@@ -52,18 +54,18 @@ fn sqlstates_classify_into_neutral_categories() {
         "23505", "23514", "23P01", "23503", "40P01", "40001", "55P03", "42P01",
     ]
     .into_iter()
-    .map(|code| DatabaseError::classify(&DIALECT, failure(code)).category())
+    .map(|code| DatabaseError::classify(&DIALECT, failure(code)).kind())
     .collect();
     assert_eq!(
         classified,
         [
-            Some(Category::UniqueViolation),
-            Some(Category::ConstraintViolation),
-            Some(Category::ConstraintViolation),
+            Some(DatabaseErrorKind::UniqueViolation),
+            Some(DatabaseErrorKind::ConstraintViolation),
+            Some(DatabaseErrorKind::ConstraintViolation),
             None,
-            Some(Category::Deadlock),
-            Some(Category::Deadlock),
-            Some(Category::LockWaitTimeout),
+            Some(DatabaseErrorKind::Deadlock),
+            Some(DatabaseErrorKind::Deadlock),
+            Some(DatabaseErrorKind::LockWaitTimeout),
             None,
         ]
     );
@@ -79,7 +81,7 @@ fn a_failure_without_a_code_has_no_category() {
         },
     );
     assert_eq!(
-        (error.category(), error.native_code(), error.to_string()),
+        (error.kind(), error.native_code(), error.to_string()),
         (None, None, "database statement failed: refused".to_owned())
     );
 }

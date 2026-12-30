@@ -3,7 +3,7 @@ use std::fmt::{self, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::BoxError;
-use crate::db_error::{Category, DatabaseError};
+use crate::db_error::{DatabaseError, DatabaseErrorKind};
 use crate::error::Error;
 
 /// The most bytes of a failure's message a diagnostic keeps.
@@ -146,8 +146,8 @@ impl<'a> DatabaseFailureDiagnostic<'a> {
     }
 
     #[must_use]
-    pub fn category(&self) -> Option<Category> {
-        self.database.and_then(DatabaseError::category)
+    pub fn kind(&self) -> Option<DatabaseErrorKind> {
+        self.database.and_then(DatabaseError::kind)
     }
 
     #[must_use]

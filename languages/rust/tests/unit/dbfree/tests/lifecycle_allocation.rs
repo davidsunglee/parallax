@@ -17,8 +17,8 @@ use parallax_core::{
     Error, ExecutionEvent, LifecycleHandler, LifecycleProvider, Location, ModelSelection,
     ObjectQuery, OrderedWriteResult, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy,
     RootExecution, Route, Runtime, ScopedRuntime, ServingModel, StandaloneRead, StatedKey,
-    StatedRevision, StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version,
-    WireInputs, WriteEvidence, WriteIntent,
+    StatedRevision, StatementOutcome, TransactionEnd, TransactionOptions, TxnAttempt, Value,
+    Version, WireInputs, WriteEvidence, WriteIntent,
 };
 use parallax_telemetry::Telemetry;
 use scripted_port::{
@@ -110,13 +110,14 @@ fn twice<const N: usize>(answers: impl Fn() -> [Answer; N]) -> ScriptedPort {
 
 /// Runs a writable transaction of `body` under `scope`, which commits.
 fn transact(scope: &ScopedRuntime<()>, body: &impl AsyncFn(&TxnAttempt<()>)) {
-    let options = TxnOptions::default().with_concurrency_preference(Concurrency::Optimistic);
+    let options =
+        TransactionOptions::default().with_concurrency_preference(Concurrency::Optimistic);
     transact_with(&options, scope, body);
 }
 
 /// As [`transact`], with these `options`.
 fn transact_with(
-    options: &TxnOptions,
+    options: &TransactionOptions,
     scope: &ScopedRuntime<()>,
     body: &impl AsyncFn(&TxnAttempt<()>),
 ) {
@@ -309,7 +310,7 @@ fn an_unobserved_transaction_locking_reserving_and_running_again_allocates_its_b
     let port = ScriptedPort::answering(script.into_iter().flatten());
     let runtime = runtime(&port);
     let scope = runtime.using_database_login();
-    let options = TxnOptions::default().with_concurrency_preference(Concurrency::Locking);
+    let options = TransactionOptions::default().with_concurrency_preference(Concurrency::Locking);
     let (calls, allocated) = allocations(&port, || {
         transact_with(&options, &scope, &async |attempt| {
             amend(attempt, 1, "owner").await;
@@ -412,7 +413,7 @@ fn retried(attempts: u32, providers: Vec<Box<dyn LifecycleProvider>>) -> [Alloca
     let runtime = observed_runtime(&port, providers);
     let scope = runtime.using_database_login();
     let plan = every_wallet(&runtime);
-    let options = TxnOptions::default()
+    let options = TransactionOptions::default()
         .with_retry_policy(RetryPolicy::new(attempts))
         .with_concurrency_preference(Concurrency::Optimistic);
     let transacting = || {

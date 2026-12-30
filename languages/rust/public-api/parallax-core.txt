@@ -200,34 +200,6 @@ impl core::marker::Unpin for parallax_core::BreakingChange
 impl core::marker::UnsafeUnpin for parallax_core::BreakingChange
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::BreakingChange
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::BreakingChange
-pub enum parallax_core::Category
-pub parallax_core::Category::ConstraintViolation
-pub parallax_core::Category::Deadlock
-pub parallax_core::Category::LockWaitTimeout
-pub parallax_core::Category::UniqueViolation
-impl parallax_core::Category
-pub fn parallax_core::Category::name(self) -> &'static str
-pub fn parallax_core::Category::of(parallax_core::NativeErrorCode, &str) -> core::option::Option<Self>
-impl core::clone::Clone for parallax_core::Category
-pub fn parallax_core::Category::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::Category
-impl core::cmp::PartialEq for parallax_core::Category
-pub fn parallax_core::Category::eq(&self, &Self) -> bool
-impl core::fmt::Debug for parallax_core::Category
-pub fn parallax_core::Category::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for parallax_core::Category
-pub fn parallax_core::Category::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for parallax_core::Category
-impl core::marker::StructuralPartialEq for parallax_core::Category
-impl core::marker::Forget for parallax_core::Category
-impl core::marker::Freeze for parallax_core::Category
-impl core::marker::Move for parallax_core::Category
-impl core::marker::Send for parallax_core::Category
-impl core::marker::Sync for parallax_core::Category
-impl core::marker::Unpin for parallax_core::Category
-impl core::marker::UnsafeUnpin for parallax_core::Category
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Category
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::Category
 pub enum parallax_core::CleanupCode
 pub parallax_core::CleanupCode::AuthorizationRestoreFailed
 pub parallax_core::CleanupCode::CloseFailed
@@ -468,6 +440,34 @@ impl<'a> core::marker::Unpin for parallax_core::DatabaseCallOutcome<'a>
 impl<'a> core::marker::UnsafeUnpin for parallax_core::DatabaseCallOutcome<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseCallOutcome<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseCallOutcome<'a>
+pub enum parallax_core::DatabaseErrorKind
+pub parallax_core::DatabaseErrorKind::ConstraintViolation
+pub parallax_core::DatabaseErrorKind::Deadlock
+pub parallax_core::DatabaseErrorKind::LockWaitTimeout
+pub parallax_core::DatabaseErrorKind::UniqueViolation
+impl parallax_core::DatabaseErrorKind
+pub fn parallax_core::DatabaseErrorKind::name(self) -> &'static str
+pub fn parallax_core::DatabaseErrorKind::of(parallax_core::NativeErrorCode, &str) -> core::option::Option<Self>
+impl core::clone::Clone for parallax_core::DatabaseErrorKind
+pub fn parallax_core::DatabaseErrorKind::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::DatabaseErrorKind
+impl core::cmp::PartialEq for parallax_core::DatabaseErrorKind
+pub fn parallax_core::DatabaseErrorKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::DatabaseErrorKind
+pub fn parallax_core::DatabaseErrorKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::DatabaseErrorKind
+pub fn parallax_core::DatabaseErrorKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::DatabaseErrorKind
+impl core::marker::StructuralPartialEq for parallax_core::DatabaseErrorKind
+impl core::marker::Forget for parallax_core::DatabaseErrorKind
+impl core::marker::Freeze for parallax_core::DatabaseErrorKind
+impl core::marker::Move for parallax_core::DatabaseErrorKind
+impl core::marker::Send for parallax_core::DatabaseErrorKind
+impl core::marker::Sync for parallax_core::DatabaseErrorKind
+impl core::marker::Unpin for parallax_core::DatabaseErrorKind
+impl core::marker::UnsafeUnpin for parallax_core::DatabaseErrorKind
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseErrorKind
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseErrorKind
 pub enum parallax_core::DocumentPath<'p>
 pub parallax_core::DocumentPath::BoundElement
 pub parallax_core::DocumentPath::Spelled(&'p parallax_core::Path)
@@ -2806,10 +2806,10 @@ impl<'a> core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseCall
 impl<'a> core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseCallStarted<'a>
 pub struct parallax_core::DatabaseError(_)
 impl parallax_core::DatabaseError
-pub fn parallax_core::DatabaseError::category(&self) -> core::option::Option<parallax_core::Category>
 pub fn parallax_core::DatabaseError::classify(&parallax_core::Dialect, parallax_core::NativeFailure<'_>) -> Self
 pub fn parallax_core::DatabaseError::constraint(&self) -> core::option::Option<&str>
 pub fn parallax_core::DatabaseError::constraint_table(&self) -> core::option::Option<&parallax_core::PhysicalTable>
+pub fn parallax_core::DatabaseError::kind(&self) -> core::option::Option<parallax_core::DatabaseErrorKind>
 pub fn parallax_core::DatabaseError::message(&self) -> &str
 pub fn parallax_core::DatabaseError::native_code(&self) -> core::option::Option<&str>
 pub fn parallax_core::DatabaseError::violated_index(&self) -> core::option::Option<&str>
@@ -2835,8 +2835,8 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseError
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseError
 pub struct parallax_core::DatabaseFailureDiagnostic<'a>
 impl<'a> parallax_core::DatabaseFailureDiagnostic<'a>
-pub fn parallax_core::DatabaseFailureDiagnostic<'a>::category(&self) -> core::option::Option<parallax_core::Category>
 pub fn parallax_core::DatabaseFailureDiagnostic<'a>::failure(&self) -> &'a parallax_core::FailureDiagnostic
+pub fn parallax_core::DatabaseFailureDiagnostic<'a>::kind(&self) -> core::option::Option<parallax_core::DatabaseErrorKind>
 pub fn parallax_core::DatabaseFailureDiagnostic<'a>::native_code(&self) -> core::option::Option<&'a str>
 impl<'a> core::clone::Clone for parallax_core::DatabaseFailureDiagnostic<'a>
 pub fn parallax_core::DatabaseFailureDiagnostic<'a>::clone(&self) -> Self
@@ -4749,7 +4749,7 @@ impl<X> !core::panic::unwind_safe::UnwindSafe for parallax_core::Runtime<X>
 pub struct parallax_core::ScopedRuntime<X>
 impl<X> parallax_core::ScopedRuntime<X>
 pub fn parallax_core::ScopedRuntime<X>::authority(&self) -> &parallax_core::ExecutionAuthority
-pub async fn parallax_core::ScopedRuntime<X>::run_txn<C: parallax_core::ContextSource<X>, T, E: parallax_core::TransactionError>(&self, parallax_core::AccessMode, parallax_core::ReadPolicy, &parallax_core::TxnOptions, impl core::ops::async_function::AsyncFn(&<C as parallax_core::ContextSource>::Context) -> core::result::Result<T, E>) -> core::result::Result<T, E>
+pub async fn parallax_core::ScopedRuntime<X>::run_txn<C: parallax_core::ContextSource<X>, T, E: parallax_core::TransactionError>(&self, parallax_core::AccessMode, parallax_core::ReadPolicy, &parallax_core::TransactionOptions, impl core::ops::async_function::AsyncFn(&<C as parallax_core::ContextSource>::Context) -> core::result::Result<T, E>) -> core::result::Result<T, E>
 pub fn parallax_core::ScopedRuntime<X>::runtime(&self) -> &alloc::rcs::arc::Arc<parallax_core::Runtime<X>>
 impl<X> core::clone::Clone for parallax_core::ScopedRuntime<X>
 pub fn parallax_core::ScopedRuntime<X>::clone(&self) -> Self
@@ -5473,6 +5473,30 @@ impl core::marker::Unpin for parallax_core::TransactionInvocationStarted
 impl core::marker::UnsafeUnpin for parallax_core::TransactionInvocationStarted
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TransactionInvocationStarted
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::TransactionInvocationStarted
+pub struct parallax_core::TransactionOptions
+impl parallax_core::TransactionOptions
+pub fn parallax_core::TransactionOptions::concurrency_preference(&self) -> parallax_core::Concurrency
+pub fn parallax_core::TransactionOptions::isolation(&self) -> parallax_core::IsolationLevel
+pub fn parallax_core::TransactionOptions::retry_policy(&self) -> parallax_core::RetryPolicy
+impl core::clone::Clone for parallax_core::TransactionOptions
+pub fn parallax_core::TransactionOptions::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::TransactionOptions
+impl core::cmp::PartialEq for parallax_core::TransactionOptions
+pub fn parallax_core::TransactionOptions::eq(&self, &Self) -> bool
+impl core::default::Default for parallax_core::TransactionOptions
+pub fn parallax_core::TransactionOptions::default() -> Self
+impl core::fmt::Debug for parallax_core::TransactionOptions
+pub fn parallax_core::TransactionOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::TransactionOptions
+impl core::marker::Forget for parallax_core::TransactionOptions
+impl core::marker::Freeze for parallax_core::TransactionOptions
+impl core::marker::Move for parallax_core::TransactionOptions
+impl core::marker::Send for parallax_core::TransactionOptions
+impl core::marker::Sync for parallax_core::TransactionOptions
+impl core::marker::Unpin for parallax_core::TransactionOptions
+impl core::marker::UnsafeUnpin for parallax_core::TransactionOptions
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TransactionOptions
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::TransactionOptions
 pub struct parallax_core::TreePositionEntries
 impl parallax_core::TreePositionEntries
 pub fn parallax_core::TreePositionEntries::flat(u32) -> Self
@@ -5498,7 +5522,7 @@ pub fn parallax_core::TxnAttempt<X>::edition(&self) -> &parallax_core::ModelEdit
 pub async fn parallax_core::TxnAttempt<X>::insert(&self, parallax_core::EntityMetadata<'_>, parallax_core::Opening) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::TxnAttempt<X>::next_key(&self, parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
 pub fn parallax_core::TxnAttempt<X>::open(&self, parallax_core::EntityMetadata<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), impl core::ops::function::FnOnce() -> parallax_core::AuthoredPayload) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
-pub fn parallax_core::TxnAttempt<X>::options(&self) -> &parallax_core::TxnOptions
+pub fn parallax_core::TxnAttempt<X>::options(&self) -> &parallax_core::TransactionOptions
 pub async fn parallax_core::TxnAttempt<X>::read<T>(&self, &parallax_core::ReadPlan, parallax_core::ReadPurpose, impl core::ops::function::FnOnce(parallax_core::FetchedGraph, parallax_core::Origin) -> core::result::Result<T, parallax_core::Error>) -> core::result::Result<T, parallax_core::Error>
 pub fn parallax_core::TxnAttempt<X>::refuse_reentry(&self) -> core::result::Result<(), parallax_core::Error>
 pub fn parallax_core::TxnAttempt<X>::root(&self) -> parallax_core::RootId
@@ -5557,30 +5581,6 @@ impl<'a> core::marker::Unpin for parallax_core::TxnOpening<'a>
 impl<'a> core::marker::UnsafeUnpin for parallax_core::TxnOpening<'a>
 impl<'a> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::TxnOpening<'a>
 impl<'a> !core::panic::unwind_safe::UnwindSafe for parallax_core::TxnOpening<'a>
-pub struct parallax_core::TxnOptions
-impl parallax_core::TxnOptions
-pub fn parallax_core::TxnOptions::concurrency_preference(&self) -> parallax_core::Concurrency
-pub fn parallax_core::TxnOptions::isolation(&self) -> parallax_core::IsolationLevel
-pub fn parallax_core::TxnOptions::retry_policy(&self) -> parallax_core::RetryPolicy
-impl core::clone::Clone for parallax_core::TxnOptions
-pub fn parallax_core::TxnOptions::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::TxnOptions
-impl core::cmp::PartialEq for parallax_core::TxnOptions
-pub fn parallax_core::TxnOptions::eq(&self, &Self) -> bool
-impl core::default::Default for parallax_core::TxnOptions
-pub fn parallax_core::TxnOptions::default() -> Self
-impl core::fmt::Debug for parallax_core::TxnOptions
-pub fn parallax_core::TxnOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for parallax_core::TxnOptions
-impl core::marker::Forget for parallax_core::TxnOptions
-impl core::marker::Freeze for parallax_core::TxnOptions
-impl core::marker::Move for parallax_core::TxnOptions
-impl core::marker::Send for parallax_core::TxnOptions
-impl core::marker::Sync for parallax_core::TxnOptions
-impl core::marker::Unpin for parallax_core::TxnOptions
-impl core::marker::UnsafeUnpin for parallax_core::TxnOptions
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TxnOptions
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::TxnOptions
 pub struct parallax_core::Uuid(_)
 impl parallax_core::Uuid
 pub const fn parallax_core::Uuid::as_bytes(&self) -> &[u8; 16]

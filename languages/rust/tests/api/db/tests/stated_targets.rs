@@ -144,7 +144,7 @@ async fn row_locks(database: &TestDatabase) -> Vec<String> {
 
 /// The count [`Scans`] holds on `tx`'s session, once its buffered writes are
 /// flushed.
-async fn scans(tx: &parallax::TxnContext) -> Result<i64, parallax::Error> {
+async fn scans(tx: &parallax::TransactionContext) -> Result<i64, parallax::Error> {
     Ok(tx.find(Scans::all()).one().await?.scans)
 }
 

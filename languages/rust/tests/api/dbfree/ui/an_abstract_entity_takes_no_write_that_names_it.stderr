@@ -54,15 +54,15 @@ help: the trait `ConcreteEntity` is not implemented for `Payment`
    = note: an insertion, a replacement and a stated target each name a concrete subtype or an entity outside any family, and an insertion never takes a node or an inserted object
    = note: required for `Replacement<Payment>` to implement `From<Edited<Payment>>`
    = note: required for `Edited<Payment>` to implement `Into<Replacement<Payment>>`
-note: required by a bound in `parallax::write::<impl TxnContext>::replace`
+note: required by a bound in `parallax::write::<impl TransactionContext>::replace`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl TxnContext {
+   | impl TransactionContext {
 ...
    |     pub fn replace<R: Representation, S>(
    |         &self,
    |         replacement: impl Into<Replacement<R, S>>,
-   |                           ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::replace`
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TransactionContext>::replace`
 
 error[E0277]: `OnlinePayment` is no concrete entity's struct, so no write names it
   --> ui/an_abstract_entity_takes_no_write_that_names_it.rs:29:16
@@ -80,15 +80,15 @@ help: the trait `ConcreteEntity` is not implemented for `OnlinePayment`
    = note: an insertion, a replacement and a stated target each name a concrete subtype or an entity outside any family, and an insertion never takes a node or an inserted object
    = note: required for `Replacement<OnlinePayment>` to implement `From<Edited<OnlinePayment>>`
    = note: required for `Edited<OnlinePayment>` to implement `Into<Replacement<OnlinePayment>>`
-note: required by a bound in `parallax::write::<impl TxnContext>::replace`
+note: required by a bound in `parallax::write::<impl TransactionContext>::replace`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl TxnContext {
+   | impl TransactionContext {
 ...
    |     pub fn replace<R: Representation, S>(
    |         &self,
    |         replacement: impl Into<Replacement<R, S>>,
-   |                           ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::replace`
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TransactionContext>::replace`
 
 error[E0599]: `Payment` is no concrete entity's struct, so no write names it
   --> ui/an_abstract_entity_takes_no_write_that_names_it.rs:30:22

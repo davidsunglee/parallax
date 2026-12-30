@@ -8,7 +8,7 @@ use parallax::__private::{
 };
 use parallax::{
     Amend, AsOf, ConcreteEntity, Entity, Insert, Latest, Node, Replace, StatedTargets, TemporalPin,
-    Timestamp, TxnContext, TypedQuery,
+    Timestamp, TransactionContext, TypedQuery,
 };
 
 use super::objects::{Pending, Source};
@@ -79,7 +79,7 @@ pub trait Profile: FrameworkOwned {
     ) -> TypedQuery<T>;
 
     fn insert<T: ConcreteEntity<FrameworkOwned = Self>>(
-        tx: &TxnContext,
+        tx: &TransactionContext,
         row: T,
         window: Window,
     ) -> Result<Insert<'_, T>, Unassembled>;
@@ -103,14 +103,14 @@ pub trait Profile: FrameworkOwned {
     }
 
     fn delete<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
-        _: &'t TxnContext,
+        _: &'t TransactionContext,
         _: &Source<T>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
         unadmitted("deletion")
     }
 
     fn terminate<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
-        _: &'t TxnContext,
+        _: &'t TransactionContext,
         _: &Source<T>,
         _: Option<Timestamp>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
@@ -119,7 +119,7 @@ pub trait Profile: FrameworkOwned {
 
     /// `verb` of the target `condition` states of the object keyed `key`.
     fn target<T: ConcreteEntity<FrameworkOwned = Self, Key: KeyFieldType>>(
-        _: &TxnContext,
+        _: &TransactionContext,
         _: T::Key,
         _: Condition,
         _: Verb<T>,
@@ -147,7 +147,7 @@ impl Profile for UnversionedNontemporal {
     }
 
     fn insert<T: ConcreteEntity<FrameworkOwned = Self>>(
-        tx: &TxnContext,
+        tx: &TransactionContext,
         row: T,
         window: Window,
     ) -> Result<Insert<'_, T>, Unassembled> {
@@ -156,7 +156,7 @@ impl Profile for UnversionedNontemporal {
     }
 
     fn delete<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
-        tx: &'t TxnContext,
+        tx: &'t TransactionContext,
         source: &Source<T>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
         Ok(awaited(source.delete(tx)))
@@ -172,7 +172,7 @@ impl Profile for ExplicitVersion {
     }
 
     fn insert<T: ConcreteEntity<FrameworkOwned = Self>>(
-        tx: &TxnContext,
+        tx: &TransactionContext,
         row: T,
         window: Window,
     ) -> Result<Insert<'_, T>, Unassembled> {
@@ -181,14 +181,14 @@ impl Profile for ExplicitVersion {
     }
 
     fn delete<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
-        tx: &'t TxnContext,
+        tx: &'t TransactionContext,
         source: &Source<T>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
         Ok(awaited(source.delete(tx)))
     }
 
     fn target<T: ConcreteEntity<FrameworkOwned = Self, Key: KeyFieldType>>(
-        tx: &TxnContext,
+        tx: &TransactionContext,
         key: T::Key,
         condition: Condition,
         verb: Verb<T>,
@@ -224,7 +224,7 @@ impl Profile for TransactionTimeIntervals {
     }
 
     fn insert<T: ConcreteEntity<FrameworkOwned = Self>>(
-        tx: &TxnContext,
+        tx: &TransactionContext,
         row: T,
         window: Window,
     ) -> Result<Insert<'_, T>, Unassembled> {
@@ -233,7 +233,7 @@ impl Profile for TransactionTimeIntervals {
     }
 
     fn terminate<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
-        tx: &'t TxnContext,
+        tx: &'t TransactionContext,
         source: &Source<T>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
@@ -242,7 +242,7 @@ impl Profile for TransactionTimeIntervals {
     }
 
     fn target<T: ConcreteEntity<FrameworkOwned = Self, Key: KeyFieldType>>(
-        tx: &TxnContext,
+        tx: &TransactionContext,
         key: T::Key,
         condition: Condition,
         verb: Verb<T>,
@@ -293,7 +293,7 @@ impl Profile for BitemporalIntervals {
     }
 
     fn insert<T: ConcreteEntity<FrameworkOwned = Self>>(
-        tx: &TxnContext,
+        tx: &TransactionContext,
         row: T,
         window: Window,
     ) -> Result<Insert<'_, T>, Unassembled> {
@@ -316,7 +316,7 @@ impl Profile for BitemporalIntervals {
     }
 
     fn terminate<'t, T: ConcreteEntity<FrameworkOwned = Self>>(
-        tx: &'t TxnContext,
+        tx: &'t TransactionContext,
         source: &Source<T>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'t, ()>, Unassembled> {
@@ -324,7 +324,7 @@ impl Profile for BitemporalIntervals {
     }
 
     fn target<T: ConcreteEntity<FrameworkOwned = Self, Key: KeyFieldType>>(
-        tx: &TxnContext,
+        tx: &TransactionContext,
         key: T::Key,
         condition: Condition,
         verb: Verb<T>,

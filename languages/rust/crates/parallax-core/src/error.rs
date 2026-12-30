@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::database_binding::{BindingPhase, BindingRefusal, BreakingChange};
-use crate::db_error::{Category, DatabaseError};
+use crate::db_error::{DatabaseError, DatabaseErrorKind};
 use crate::model::EntityIdentity;
 use crate::port::{AcquisitionReason, FailedAcquisition, PortError};
 use crate::provenance::ModelEdition;
@@ -394,8 +394,8 @@ impl From<PortError> for Error {
         match error {
             PortError::Database(database) => {
                 let transient = matches!(
-                    database.category(),
-                    Some(Category::Deadlock | Category::LockWaitTimeout)
+                    database.kind(),
+                    Some(DatabaseErrorKind::Deadlock | DatabaseErrorKind::LockWaitTimeout)
                 );
                 let mut error = Self::new(
                     ErrorKind::Database,

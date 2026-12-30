@@ -8,7 +8,7 @@ use common::{
     stored_rows,
 };
 use parallax::prelude::*;
-use parallax::{Database, Error, ErrorKind, RetryPolicy, ScopedDatabase, TxnContext};
+use parallax::{Database, Error, ErrorKind, RetryPolicy, ScopedDatabase, TransactionContext};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
 #[derive(Entity, Debug, Clone)]
@@ -86,7 +86,11 @@ const UNCHANGED: [&str; 4] = ["open", "ada", "grace", "100"];
 
 /// Reads the order, customer 1 and the balance, calls `meanwhile`, then
 /// amends each, the customer's email to `email`.
-async fn amend_each(tx: &TxnContext, email: &str, meanwhile: impl AsyncFn()) -> Result<(), Error> {
+async fn amend_each(
+    tx: &TransactionContext,
+    email: &str,
+    meanwhile: impl AsyncFn(),
+) -> Result<(), Error> {
     let order = tx.find(Order::all()).one().await?;
     let customer = tx.find(Customer::filter(|c| c.id.eq(1))).one().await?;
     let balance = tx.find(Balance::all()).one().await?;

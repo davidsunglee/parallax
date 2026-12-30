@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use parallax::{
-    AcquisitionOutcome, Category, Concurrency, DatabaseCallKind, ExecutionEvent, FailureDiagnostic,
-    FallbackReason, ModelEdition, ReadPolicy, RouteSelection,
+    AcquisitionOutcome, Concurrency, DatabaseCallKind, DatabaseErrorKind, ExecutionEvent,
+    FailureDiagnostic, FallbackReason, ModelEdition, ReadPolicy, RouteSelection,
 };
 use tracing::field::{Empty, display};
 use tracing::{Level, Span, span};
@@ -211,7 +211,7 @@ pub(crate) fn record_failure(span: &Span, failure: &EndingFailure<'_>, disclosur
         span.record("db.response.status_code", database.native_code());
         span.record(
             "parallax.database_category",
-            database.category().map(Category::name),
+            database.kind().map(DatabaseErrorKind::name),
         );
     }
     if let Some(attempt) = failure.attempt {

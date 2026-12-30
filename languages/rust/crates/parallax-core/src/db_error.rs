@@ -1,6 +1,5 @@
 //! Database error classification: the one place a native error code is
-//! interpreted, mapped to a neutral category that code above the port reacts
-//! to.
+//! interpreted, mapped to the kind that code above the port reacts to.
 
 use std::error::Error;
 use std::fmt;
@@ -10,7 +9,7 @@ use crate::dialect::{Dialect, NativeErrorCode};
 /// Core's closed set of neutral categories, less the reserved
 /// `connectionDead` that nothing produces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Category {
+pub enum DatabaseErrorKind {
     UniqueViolation,
     ConstraintViolation,
     /// A true deadlock or a serialization failure.
@@ -18,9 +17,9 @@ pub enum Category {
     LockWaitTimeout,
 }
 
-impl Category {
-    /// The category `code` reports under `source`, or `None` for a code no
-    /// category answers for.
+impl DatabaseErrorKind {
+    /// The kind `code` reports under `source`, or `None` for a code no kind
+    /// answers for.
     #[must_use]
     pub fn of(source: NativeErrorCode, code: &str) -> Option<Self> {
         match source {
@@ -34,7 +33,7 @@ impl Category {
         }
     }
 
-    /// The category's name as `m-db-error` spells it.
+    /// The kind's name as `m-db-error` spells it.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -76,14 +75,14 @@ impl PhysicalTable {
     }
 }
 
-/// A statement failed at the port: its category, if the native code has one,
+/// A statement failed at the port: its kind, if the native code has one,
 /// and what the driver's diagnostics identified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseError(Box<Detail>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Detail {
-    category: Option<Category>,
+    kind: Option<DatabaseErrorKind>,
     native_code: Option<String>,
     message: String,
     constraint: Option<String>,
@@ -97,9 +96,9 @@ impl DatabaseError {
     pub fn classify(dialect: &Dialect, failure: NativeFailure<'_>) -> Self {
         let nonempty = |part: Option<&str>| part.filter(|part| !part.is_empty()).map(str::to_owned);
         Self(Box::new(Detail {
-            category: failure
+            kind: failure
                 .code
-                .and_then(|code| Category::of(dialect.native_error_code(), code)),
+                .and_then(|code| DatabaseErrorKind::of(dialect.native_error_code(), code)),
             native_code: failure.code.map(str::to_owned),
             message: failure.message.to_owned(),
             constraint: nonempty(failure.constraint),
@@ -110,8 +109,8 @@ impl DatabaseError {
     }
 
     #[must_use]
-    pub fn category(&self) -> Option<Category> {
-        self.0.category
+    pub fn kind(&self) -> Option<DatabaseErrorKind> {
+        self.0.kind
     }
 
     #[must_use]
@@ -124,8 +123,7 @@ impl DatabaseError {
         &self.0.message
     }
 
-    /// The name of the constraint the failure violated, whatever the
-    /// category.
+    /// The name of the constraint the failure violated, whatever the kind.
     #[must_use]
     pub fn constraint(&self) -> Option<&str> {
         self.0.constraint.as_deref()
@@ -140,7 +138,7 @@ impl DatabaseError {
     /// violation only.
     #[must_use]
     pub fn violated_index(&self) -> Option<&str> {
-        (self.0.category == Some(Category::UniqueViolation))
+        (self.0.kind == Some(DatabaseErrorKind::UniqueViolation))
             .then_some(self.constraint())
             .flatten()
     }

@@ -12,8 +12,8 @@ use std::rc::Rc;
 use parallax::__private::{NontemporalRepresentation, TemporalRepresentation};
 use parallax::{
     AttributeMetadata, Delete, DomainModel, Edit, Edited, EntityMetadata, Inserted, Multiplicity,
-    Node, Representation, TemporalDimension, TemporalPin, Terminate, Timestamp, TxnContext, Value,
-    WireObject,
+    Node, Representation, TemporalDimension, TemporalPin, Terminate, Timestamp, TransactionContext,
+    Value, WireObject,
 };
 use parallax_yaml_json::JsonValue;
 
@@ -61,11 +61,11 @@ pub trait Object {
     /// An edit assigning `assigned`.
     fn edit(&self, assigned: &Row) -> Result<Rc<dyn EditedObject>, Unassembled>;
 
-    fn delete<'a>(&self, tx: &'a TxnContext) -> Result<Pending<'a, ()>, Unassembled>;
+    fn delete<'a>(&self, tx: &'a TransactionContext) -> Result<Pending<'a, ()>, Unassembled>;
 
     fn terminate<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled>;
 }
@@ -88,13 +88,13 @@ pub trait EditedObject {
 
     fn amend(
         self: Rc<Self>,
-        tx: &TxnContext,
+        tx: &TransactionContext,
         until: Option<Timestamp>,
     ) -> Result<Pending<'_, ()>, Unassembled>;
 
     fn replace(
         self: Rc<Self>,
-        tx: &TxnContext,
+        tx: &TransactionContext,
         until: Option<Timestamp>,
     ) -> Result<Pending<'_, ()>, Unassembled>;
 }
@@ -163,7 +163,8 @@ impl Keyed {
 
 /// A call that allocates a key of the entity it is given, one its writer
 /// states the objects of, and answers the key's literal.
-pub(crate) type Allocate = for<'t> fn(&'t TxnContext, EntityMetadata<'t>) -> Pending<'t, JsonValue>;
+pub(crate) type Allocate =
+    for<'t> fn(&'t TransactionContext, EntityMetadata<'t>) -> Pending<'t, JsonValue>;
 
 /// The calls of one representation: the values its form states, handed to the
 /// verb the walker asks for.
@@ -190,7 +191,7 @@ pub(crate) trait Writer<R: Representation> {
 
     fn current<'a>(
         &'a self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         keyed: &'a Keyed,
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>>;
@@ -209,37 +210,40 @@ pub(crate) trait Writer<R: Representation> {
 
     fn insert<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         write: &Write,
     ) -> Result<Pending<'a, Inserted<R>>, Unassembled>;
 
     /// The verb `write` names, of the target its key and revision state.
-    fn target<'a>(&self, tx: &'a TxnContext, write: &Write)
-    -> Result<Pending<'a, ()>, Unassembled>;
+    fn target<'a>(
+        &self,
+        tx: &'a TransactionContext,
+        write: &Write,
+    ) -> Result<Pending<'a, ()>, Unassembled>;
 
     fn amend<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         edit: Edit<R>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled>;
 
     fn replace<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         edit: Edit<R>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled>;
 
     fn delete<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         source: &Source<R>,
     ) -> Result<Pending<'a, ()>, Unassembled>;
 
     fn terminate<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         source: &Source<R>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled>;
@@ -408,7 +412,7 @@ pub(crate) trait AnyWriter: Any {
 
     fn current<'a>(
         &'a self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         keyed: &'a Keyed,
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>>;
@@ -417,13 +421,16 @@ pub(crate) trait AnyWriter: Any {
 
     fn insert<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         write: &Write,
         writers: &Rc<Writers>,
     ) -> Result<Pending<'a, Rc<dyn Object>>, Unassembled>;
 
-    fn target<'a>(&self, tx: &'a TxnContext, write: &Write)
-    -> Result<Pending<'a, ()>, Unassembled>;
+    fn target<'a>(
+        &self,
+        tx: &'a TransactionContext,
+        write: &Write,
+    ) -> Result<Pending<'a, ()>, Unassembled>;
 }
 
 pub(crate) struct WriterOf<R: Representation>(pub(crate) Box<dyn Writer<R>>);
@@ -447,7 +454,7 @@ impl<R: Representation> AnyWriter for WriterOf<R> {
 
     fn current<'a>(
         &'a self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         keyed: &'a Keyed,
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>> {
@@ -460,7 +467,7 @@ impl<R: Representation> AnyWriter for WriterOf<R> {
 
     fn insert<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         write: &Write,
         writers: &Rc<Writers>,
     ) -> Result<Pending<'a, Rc<dyn Object>>, Unassembled> {
@@ -478,7 +485,7 @@ impl<R: Representation> AnyWriter for WriterOf<R> {
 
     fn target<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         write: &Write,
     ) -> Result<Pending<'a, ()>, Unassembled> {
         self.0.target(tx, write)
@@ -499,7 +506,7 @@ impl<R: Representation> Source<R> {
         }
     }
 
-    pub(crate) fn delete<'t>(&self, tx: &'t TxnContext) -> Delete<'t, R>
+    pub(crate) fn delete<'t>(&self, tx: &'t TransactionContext) -> Delete<'t, R>
     where
         R: NontemporalRepresentation,
     {
@@ -509,7 +516,7 @@ impl<R: Representation> Source<R> {
         }
     }
 
-    pub(crate) fn terminate<'t>(&self, tx: &'t TxnContext) -> Terminate<'t, R>
+    pub(crate) fn terminate<'t>(&self, tx: &'t TransactionContext) -> Terminate<'t, R>
     where
         R: TemporalRepresentation,
     {
@@ -585,13 +592,13 @@ impl<R: Representation> Object for Held<R> {
         }))
     }
 
-    fn delete<'a>(&self, tx: &'a TxnContext) -> Result<Pending<'a, ()>, Unassembled> {
+    fn delete<'a>(&self, tx: &'a TransactionContext) -> Result<Pending<'a, ()>, Unassembled> {
         self.writers.writer::<R>()?.delete(tx, &self.source)
     }
 
     fn terminate<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
         let writer = self.writers.writer::<R>()?;
@@ -688,7 +695,7 @@ impl<R: Representation> EditedObject for HeldEdit<R> {
 
     fn amend(
         self: Rc<Self>,
-        tx: &TxnContext,
+        tx: &TransactionContext,
         until: Option<Timestamp>,
     ) -> Result<Pending<'_, ()>, Unassembled> {
         let (edit, writers) = Rc::unwrap_or_clone(self).into_edit();
@@ -697,7 +704,7 @@ impl<R: Representation> EditedObject for HeldEdit<R> {
 
     fn replace(
         self: Rc<Self>,
-        tx: &TxnContext,
+        tx: &TransactionContext,
         until: Option<Timestamp>,
     ) -> Result<Pending<'_, ()>, Unassembled> {
         let (edit, writers) = Rc::unwrap_or_clone(self).into_edit();

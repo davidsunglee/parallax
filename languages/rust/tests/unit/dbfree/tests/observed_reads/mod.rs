@@ -11,8 +11,8 @@ use parallax_core::{
     KeySequence, LifecycleProvider, Location, ModelSelection, NeutralType, ObjectQuery, Path,
     Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipCardinality,
     RelationshipDeclaration, Runtime, ServingModel, StandaloneRead, StatedKey, StatedRevision,
-    StreamAfterPage, StreamRead, Timestamp, TransactionError, TxnAttempt, TxnOptions, Value,
-    Version, WireInputs, WriteEvidence, WriteIntent, form_model,
+    StreamAfterPage, StreamRead, Timestamp, TransactionError, TransactionOptions, TxnAttempt,
+    Value, Version, WireInputs, WriteEvidence, WriteIntent, form_model,
 };
 
 use crate::scripted_port::{Answer, Bare, ScriptedPort, ScriptedRows, run};
@@ -180,7 +180,7 @@ pub async fn drained(stream: StreamRead<'_, ()>, first: ReadPlan) -> Result<(), 
 pub async fn transact<E: TransactionError>(
     runtime: &Arc<Runtime<()>>,
     access: AccessMode,
-    options: &TxnOptions,
+    options: &TransactionOptions,
     body: impl AsyncFn(&TxnAttempt<()>) -> Result<(), E>,
 ) -> Result<(), E> {
     let scope = runtime.using_database_login();

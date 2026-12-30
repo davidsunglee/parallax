@@ -21,8 +21,8 @@ mod write;
 
 pub use checked::{CheckedIter, CheckedSnapshot, CheckedSnapshotPage};
 pub use database::{
-    Connect, Database, DatabaseModel, ReadOnlyTxnContext, ReadOnlyTxnOptions, ScopedDatabase,
-    TxnContext,
+    Connect, Database, DatabaseModel, ReadOnlyTransactionContext, ReadOnlyTransactionOptions,
+    ScopedDatabase, TransactionContext,
 };
 pub use edited::{EditSource, Edited};
 pub use entity::{
@@ -33,9 +33,9 @@ pub use family::{AbstractEntity, ConcreteEntity, IsA, StatedTargets};
 pub use field_type::FieldType;
 pub use parallax_core::{
     AccessMode, AcquisitionFailure, AcquisitionFinished, AcquisitionOutcome, AcquisitionReason,
-    AcquisitionStarted, ActivityFailure, AttemptFailure, AttemptPhase, Bind, BoxError, Category,
-    CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, DatabaseCallFinished,
-    DatabaseCallKind, DatabaseCallOutcome, DatabaseCallStarted, DatabaseFailureDiagnostic,
+    AcquisitionStarted, ActivityFailure, AttemptFailure, AttemptPhase, Bind, BoxError, CleanupCode,
+    CleanupIssue, CleanupOccasion, CleanupPhase, DatabaseCallFinished, DatabaseCallKind,
+    DatabaseCallOutcome, DatabaseCallStarted, DatabaseErrorKind, DatabaseFailureDiagnostic,
     ExecutionEvent, ExecutionId, FailureDiagnostic, FallbackReason, FlushFinished, FlushOutcome,
     FlushStarted, FlushTrigger, HandlerError, LifecycleHandler, LifecycleProvider, NativeCell,
     PoolMeasurements, PoolMetricsSource, PoolObservation, PoolPurpose, PoolSample, ReadFinished,
@@ -59,8 +59,9 @@ pub use parallax_core::{
     RelationshipMetadata, RelationshipOrderMetadata, ResolvedSequence, ResolvedTable, RetryPolicy,
     SequenceRelocated, SortDirection, StorageLayout, StoredDataIssue, Table, TableRelocated,
     TemporalBound, TemporalConflict, TemporalCoordinate, TemporalDimension, TemporalInterval,
-    TemporalIntervals, TemporalPin, Temporality, Time, Timestamp, TransactionError, TxnOptions,
-    Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version, WriteEffect,
+    TemporalIntervals, TemporalPin, Temporality, Time, Timestamp, TransactionError,
+    TransactionOptions, Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version,
+    WriteEffect,
 };
 pub use parallax_core::{CredentialSource, DriverManaged, Password};
 pub use parallax_core::{

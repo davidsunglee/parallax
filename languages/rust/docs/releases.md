@@ -23,7 +23,14 @@ Some public names said too little on their own, so they have new ones. The old n
 | `Cardinality` | `RelationshipCardinality` |
 | `Document` | `DocumentValue` |
 | `PathStep` | `StoredValuePathStep` |
+| `TxnContext` | `TransactionContext` |
+| `ReadOnlyTxnContext` | `ReadOnlyTransactionContext` |
+| `TxnOptions` | `TransactionOptions` |
+| `ReadOnlyTxnOptions` | `ReadOnlyTransactionOptions` |
+| `Category` | `DatabaseErrorKind` |
 | `ModelIssue::location` | `ModelIssue::element` |
+| `DatabaseError::category` | `DatabaseError::kind` |
+| `DatabaseFailureDiagnostic::category` | `DatabaseFailureDiagnostic::kind` |
 
 ## 0.1.0
 

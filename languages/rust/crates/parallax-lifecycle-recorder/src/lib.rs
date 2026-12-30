@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionOutcome, ActivityFailure, AttemptFailure, BoxError, Category, CleanupCode,
-    CleanupIssue, DatabaseCallFinished, DatabaseCallOutcome, DatabaseFailureDiagnostic,
+    AcquisitionOutcome, ActivityFailure, AttemptFailure, BoxError, CleanupCode, CleanupIssue,
+    DatabaseCallFinished, DatabaseCallOutcome, DatabaseErrorKind, DatabaseFailureDiagnostic,
     EntityIdentity, ExecutionEvent, ExecutionId, FailureDiagnostic, FlushOutcome, HandlerError,
     LifecycleHandler, LifecycleProvider, ModelEdition, ReadOutcome, ReadPurpose,
     ReleaseDisposition, ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution, RouteSelection,
@@ -583,11 +583,11 @@ fn failed(outcome: &str, diagnostic: &FailureDiagnostic) -> Fields {
 }
 
 fn call_failure(outcome: &str, failure: DatabaseFailureDiagnostic<'_>) -> Fields {
-    let category = failure.category().map(Category::name);
+    let kind = failure.kind().map(DatabaseErrorKind::name);
     let code = failure.native_code();
     failed(outcome, failure.failure())
         .into_iter()
-        .chain(category.map(|category| (EventField::Category, text(category))))
+        .chain(kind.map(|kind| (EventField::Category, text(kind))))
         .chain(code.map(|code| (EventField::NativeCode, text(code))))
         .collect()
 }

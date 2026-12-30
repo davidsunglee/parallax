@@ -9,7 +9,7 @@ use common::{
     invalidated, open, open_within, refused_end, released, statement,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, Category, CleanupCode, DatabasePort, IsolationLevel,
+    AccessMode, AcquisitionReason, CleanupCode, DatabaseErrorKind, DatabasePort, IsolationLevel,
     NeutralType, PortConnection, PortError, ReleaseDisposition, TransactionEnd, TxnMode, Value,
 };
 use tokio::time::{sleep, timeout};
@@ -24,9 +24,9 @@ const READ_ONLY: TxnMode = TxnMode {
     isolation: IsolationLevel::ReadCommitted,
 };
 
-fn category(error: &PortError) -> Option<Category> {
+fn database_kind(error: &PortError) -> Option<DatabaseErrorKind> {
     match error {
-        PortError::Database(error) => error.category(),
+        PortError::Database(error) => error.kind(),
         _ => None,
     }
 }
@@ -234,7 +234,10 @@ async fn a_commit_the_server_refuses_fails_and_discards_the_connection() {
         .await
         .unwrap();
     let (refused, release) = refused_end(lease, TransactionEnd::Commit).await;
-    assert_eq!(category(&refused), Some(Category::UniqueViolation));
+    assert_eq!(
+        database_kind(&refused),
+        Some(DatabaseErrorKind::UniqueViolation)
+    );
     assert_eq!(release, invalidated(CleanupCode::Suspect));
     assert_eq!(counted(&database, "select count(*) from notes").await, "0");
     let replacement = runtime.login_source().lease(None).await.unwrap();

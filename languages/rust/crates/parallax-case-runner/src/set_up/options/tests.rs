@@ -101,7 +101,10 @@ fn a_read_is_transactional_only_where_its_case_authors_a_unit_of_work() {
     let read_only = options("read-only", "{}", "{ uow: { accessMode: read-only } }").unwrap();
 
     assert_eq!(standalone.transaction(), None);
-    assert_eq!(standalone.resolved(), &parallax::TxnOptions::default());
+    assert_eq!(
+        standalone.resolved(),
+        &parallax::TransactionOptions::default()
+    );
     assert_eq!(read_only.transaction(), Some(AccessMode::ReadOnly));
 }
 

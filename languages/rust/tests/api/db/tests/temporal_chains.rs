@@ -635,7 +635,8 @@ async fn a_wire_removal_fits_its_entity_s_temporal_profile() {
     let clock = Counted::default();
     let db = connect(&database, &clock).await;
     let invalid = (ErrorKind::Usage, "write-instruction-invalid");
-    let row = async |tx: &parallax::TxnContext, query: WireQuery| tx.find(query).one().await;
+    let row =
+        async |tx: &parallax::TransactionContext, query: WireQuery| tx.find(query).one().await;
     db.transact(async |tx| {
         let balance = row(tx, Wire::query("Balance").eq("id", 7_i64)).await?;
         assert_eq!(failure(tx.delete(&balance).await), invalid);

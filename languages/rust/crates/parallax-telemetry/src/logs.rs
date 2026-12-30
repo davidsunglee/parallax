@@ -1,6 +1,6 @@
 use parallax::{
-    Category, CleanupCode, CleanupOccasion, ExecutionEvent, FailureDiagnostic, ResourceReport,
-    RouteReadiness,
+    CleanupCode, CleanupOccasion, DatabaseErrorKind, ExecutionEvent, FailureDiagnostic,
+    ResourceReport, RouteReadiness,
 };
 use tracing::{Level, Span, event};
 
@@ -108,7 +108,7 @@ pub(crate) fn write_failure(
         _ => failure_record!(Level::DEBUG, settings, span, event, ending, failure, {
             "db.response.status_code" = database.and_then(|database| database.native_code()),
             "parallax.database_category" =
-                database.and_then(|database| database.category()).map(Category::name),
+                database.and_then(|database| database.kind()).map(DatabaseErrorKind::name),
         }),
     }
 }

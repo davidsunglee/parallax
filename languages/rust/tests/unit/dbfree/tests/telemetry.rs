@@ -15,7 +15,8 @@ use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, BoxError, Error, ExecutionEvent,
     LifecycleHandler, LifecycleProvider, OrderedWriteResult, PoolMeasurements, PoolMetricsSource,
     PoolPurpose, PoolSample, PortError, ReadPolicy, ReadPurpose, ResourceReport, RetryPolicy,
-    RootExecution, Route, RouteReadiness, Runtime, StandaloneRead, StatementOutcome, TxnOptions,
+    RootExecution, Route, RouteReadiness, Runtime, StandaloneRead, StatementOutcome,
+    TransactionOptions,
 };
 use parallax_telemetry::{LIFECYCLE_TARGET, RESOURCES_TARGET, Telemetry};
 use parallax_telemetry_capture::{CapturedSpan, MetricsCapture, TraceCapture, fields};
@@ -59,8 +60,8 @@ fn everything(capture: &TraceCapture) -> String {
     )
 }
 
-fn retrying(retries: u32) -> TxnOptions {
-    TxnOptions::default().with_retry_policy(RetryPolicy::new(retries))
+fn retrying(retries: u32) -> TransactionOptions {
+    TransactionOptions::default().with_retry_policy(RetryPolicy::new(retries))
 }
 
 /// Writes accounts one to `count` in one invocation, none like the one before

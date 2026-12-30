@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use parallax::{DomainModel, EntityMetadata, Numeric, TransactionError, TxnContext, Value};
+use parallax::{DomainModel, EntityMetadata, Numeric, TransactionContext, TransactionError, Value};
 use parallax_core::AccessMode;
 use parallax_yaml_json::{JsonValue, Mapping};
 
@@ -536,7 +536,12 @@ impl Body<'_> {
     }
 
     /// Raises the amount the latest read answered by one.
-    async fn amend(&self, tx: &TxnContext, step: usize, held: &mut Held) -> Result<(), Failure> {
+    async fn amend(
+        &self,
+        tx: &TransactionContext,
+        step: usize,
+        held: &mut Held,
+    ) -> Result<(), Failure> {
         let target = Target::of(self.set_up.case)?;
         let entity = target.entity(self.set_up.model)?;
         let key = key(entity)?;
@@ -548,7 +553,7 @@ impl Body<'_> {
         submit(tx, &write, pointer(step), &mut held.evidence).await
     }
 
-    async fn allocate(&self, tx: &TxnContext, held: &mut Held) -> Result<(), Failure> {
+    async fn allocate(&self, tx: &TransactionContext, held: &mut Held) -> Result<(), Failure> {
         let entity = sequenced(self.set_up.model)?;
         let writer = self.calls.writers().of(&entity.identity().to_string())?;
         let key = writer.allocation()?(tx, entity).await?;
@@ -560,7 +565,7 @@ impl Body<'_> {
     /// Inserts `row` under the key allocated last.
     async fn insert(
         &self,
-        tx: &TxnContext,
+        tx: &TransactionContext,
         step: usize,
         row: &Mapping,
         held: &mut Held,
@@ -596,7 +601,7 @@ pub(crate) fn sequenced(model: &DomainModel) -> Result<EntityMetadata<'_>, Unass
 }
 
 /// The context of a transaction that writes.
-fn writable(context: Reader<'_>) -> Result<&TxnContext, Unassembled> {
+fn writable(context: Reader<'_>) -> Result<&TransactionContext, Unassembled> {
     match context {
         Reader::Writable(tx) => Ok(tx),
         Reader::Scope(_) | Reader::ReadOnly(_) => {

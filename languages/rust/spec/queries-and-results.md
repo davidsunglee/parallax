@@ -283,9 +283,9 @@ is internal. `page` returns a `PageRequest`, which resolves to a
 
 ## One helper for every reader
 
-`ScopedDatabase`, `TxnContext` and `ReadOnlyTxnContext` implement `Readable`,
-which carries `find`, `page` and `stream`. A read helper takes
-`&impl Readable` and works on a scope and in either kind of transaction.
+`ScopedDatabase`, `TransactionContext` and `ReadOnlyTransactionContext`
+implement `Readable`, which carries `find`, `page` and `stream`. A read helper
+takes `&impl Readable` and works on a scope and in either kind of transaction.
 
 ```rust
 async fn open_orders(db: &impl Readable, customer: i64) -> Result<Snapshot<Order>, parallax::Error> {

@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::TxnContext;
+use parallax::TransactionContext;
 
 #[derive(Entity)]
 #[parallax(table = "wallet")]
@@ -17,7 +17,7 @@ pub struct Badge {
     pub holder: String,
 }
 
-async fn allocate(tx: &TxnContext) -> Result<(), parallax::Error> {
+async fn allocate(tx: &TransactionContext) -> Result<(), parallax::Error> {
     let _: i32 = tx.next_key::<Badge>().await?;
     let _: i64 = tx.next_key::<Badge>().await?;
     tx.next_key::<Wallet>().await?;

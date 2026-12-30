@@ -2,8 +2,8 @@ use std::error::Error;
 use std::future::{self, Future};
 
 use parallax_core::{
-    AccessMode, AcquisitionReason, Category, CellError, CleanupCode, Concurrency,
-    ConfigurationError, CredentialSource, Credentials, DatabaseAuthorization, DriverManaged,
+    AccessMode, AcquisitionReason, CellError, CleanupCode, Concurrency, ConfigurationError,
+    CredentialSource, Credentials, DatabaseAuthorization, DatabaseErrorKind, DriverManaged,
     FallbackReason, IsolationLevel, NeutralType, Password, PendingRelease, PoolObservation,
     PortError, ReadPolicy, ReleaseDisposition, ReleaseOutcome, ResourceReportSink, Route,
     RouteFailure, StartupError, StartupPhase,
@@ -190,12 +190,12 @@ fn a_configuration_error_reads_as_its_fixed_reason_alone() {
 #[test]
 fn each_category_is_named_as_m_db_error_spells_it() {
     let named = [
-        Category::UniqueViolation,
-        Category::ConstraintViolation,
-        Category::Deadlock,
-        Category::LockWaitTimeout,
+        DatabaseErrorKind::UniqueViolation,
+        DatabaseErrorKind::ConstraintViolation,
+        DatabaseErrorKind::Deadlock,
+        DatabaseErrorKind::LockWaitTimeout,
     ]
-    .map(Category::name);
+    .map(DatabaseErrorKind::name);
     assert_eq!(
         named,
         [

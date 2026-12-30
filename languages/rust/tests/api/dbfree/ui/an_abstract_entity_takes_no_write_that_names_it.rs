@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::{Node, TxnContext, Version};
+use parallax::{Node, TransactionContext, Version};
 
 #[derive(Entity)]
 #[parallax(table = "payments", strategy = table_per_hierarchy, tag(column = "kind"))]
@@ -19,7 +19,7 @@ pub struct OnlinePayment {
 }
 
 async fn write(
-    tx: &TxnContext,
+    tx: &TransactionContext,
     payment: &Node<Payment>,
     online: &Node<OnlinePayment>,
     seen: Version,

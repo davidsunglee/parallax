@@ -9,7 +9,7 @@ use std::task::Poll;
 use super::key_allocation::Allocation;
 use super::{
     AdoptedSelection, LeasedConnection, OperationRouting, ReadConnection, Runtime, StreamRead,
-    TransactionError, TxnOptions,
+    TransactionError, TransactionOptions,
 };
 use crate::auto_retry::{Attempted, Failure};
 use crate::concurrency::Concurrency;
@@ -52,7 +52,7 @@ pub struct TxnAttempt<X> {
     adopted: Arc<AdoptedSelection<X>>,
     connection: Option<LeasedConnection>,
     access: Access,
-    options: TxnOptions,
+    options: TransactionOptions,
     instant: OnceLock<Timestamp>,
     doomed: Mutex<Option<Error>>,
     /// Dropped last, so the attempt finishes once everything under it has.
@@ -89,7 +89,7 @@ impl<X> TxnAttempt<X> {
         routing: &OperationRouting,
         adopted: Arc<AdoptedSelection<X>>,
         access: AccessMode,
-        options: &TxnOptions,
+        options: &TransactionOptions,
         mut activity: AttemptActivity,
     ) -> Result<Self, Error> {
         let mode = TxnMode {
@@ -135,7 +135,7 @@ impl<X> TxnAttempt<X> {
 
     /// The options the attempt's transaction resolved.
     #[must_use]
-    pub fn options(&self) -> &TxnOptions {
+    pub fn options(&self) -> &TransactionOptions {
         &self.options
     }
 

@@ -213,10 +213,10 @@ reader cannot begin, `Serializable` on Postgres, is refused as
 `IsolationLevel` names `ReadCommitted`, `RepeatableRead` and `Serializable`.
 `Concurrency` names `Locking` and `Optimistic`, a [preference per transaction](../../../core/spec/m-concurrency.md#strategy-derivation).
 `tx.options()` exposes the [resolved](../../../core/spec/m-execution.md#option-resolution)
-`&TxnOptions` (including `concurrency_preference()`) or `ReadOnlyTxnOptions`
-(isolation and retry policy only). `tx.edition()` names the edition of the selection the
-attempt adopted, which every read and write in it uses; a retried attempt
-adopts afresh.
+`&TransactionOptions` (including `concurrency_preference()`) or
+`ReadOnlyTransactionOptions` (isolation and retry policy only).
+`tx.edition()` names the edition of the selection the attempt adopted, which
+every read and write in it uses; a retried attempt adopts afresh.
 
 `RetryPolicy::new(max_retries)` takes a `u32`. Set an individual
 [conflict switch](../../../core/spec/m-auto-retry.md#the-retry-policy)
@@ -263,15 +263,15 @@ let sku = sku.to_owned();
 db.transact(async move |tx| {
     let order = tx.find(Order::filter(|o| o.id.eq(id))).one().await?;
     if order.total > limit { return Err(AppError::OverLimit); }
-    reserve_stock(tx, &sku, 1).await?;                 // joins by taking &TxnContext
+    reserve_stock(tx, &sku, 1).await?;                 // joins by taking &TransactionContext
     Ok(tx.amend(order.edit(|o| o.status.set("approved"))).await?)
 })
 .await?;
 ```
 
 - `transact` and `read_only` run an async closure with a fresh
-  `&TxnContext` or `&ReadOnlyTxnContext` per attempt. There is no
-  manual begin/commit pair.
+  `&TransactionContext` or `&ReadOnlyTransactionContext` per attempt. There is
+  no manual begin/commit pair.
 - For [Automatic Retry](../../../core/spec/m-auto-retry.md), return
   `Some` only for the Parallax failure being propagated. A clone preserves
   its identity. Return `None` for a business decision even if it carries
@@ -346,8 +346,8 @@ An elapsed deadline therefore does not prove that the work was not committed.
 ## Writes
 
 [Write instructions](../../../core/spec/m-unit-work.md#write-instruction-vocabulary)
-are methods on `TxnContext`. See the [write examples](../tests/api/db/tests/writes.rs)
-for complete transactions.
+are methods on `TransactionContext`. See the
+[write examples](../tests/api/db/tests/writes.rs) for complete transactions.
 
 ```rust
 let id = tx.next_key::<Order>().await?;

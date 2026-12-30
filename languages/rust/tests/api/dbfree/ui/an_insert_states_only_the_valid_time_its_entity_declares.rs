@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::{Inserted, Timestamp, TxnContext};
+use parallax::{Inserted, Timestamp, TransactionContext};
 
 #[derive(Entity)]
 #[parallax(table = "wallet")]
@@ -22,7 +22,7 @@ pub struct Price {
     pub id: i64,
 }
 
-async fn write(tx: &TxnContext, june: Timestamp, september: Timestamp) {
+async fn write(tx: &TransactionContext, june: Timestamp, september: Timestamp) {
     let _ = tx.insert(Price { id: 1 }).await;
     let _ = tx.insert(Price { id: 1 }).until(september);
     let _ = tx.insert(Balance { id: 1 }).valid_from(june);

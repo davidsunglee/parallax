@@ -21,7 +21,7 @@ use parallax_core::{
     ErrorKind, ExecutionEvent, FailureDiagnostic, HandlerError, LifecycleHandler,
     LifecycleProvider, ReadPolicy, ReadPurpose, ResourceReport, RootExecution, Route, Runtime,
     ScopedRuntime, StandaloneRead, StatedKey, StatedRevision, StreamRead, TransactionEnd,
-    TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
+    TransactionOptions, TxnAttempt, Value, Version, WireInputs, WriteEvidence, WriteIntent,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder};
 use scripted_port::{Answer, Bare, PortCall, SUSPECT, ScriptedPort, dropped_after, run, suspect};
@@ -518,7 +518,7 @@ impl Begun {
             run(runtime.using_database_login().run_txn::<Bare, _, _>(
                 AccessMode::ReadWrite,
                 ReadPolicy::WriterOnly,
-                &TxnOptions::default(),
+                &TransactionOptions::default(),
                 async |_| Ok::<_, Error>(()),
             ))
             .unwrap_err(),
@@ -575,7 +575,7 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
     run(scope.run_txn::<Shared, _, _>(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
-        &TxnOptions::default(),
+        &TransactionOptions::default(),
         async |attempt| {
             let new_read = || StandaloneRead::begin(&scope, ReadPolicy::WriterOnly).unwrap();
             let (stream, _) = new_read()
@@ -619,7 +619,7 @@ fn scope_past_a_dropped_run(runtime: &Arc<Runtime<()>>) -> ScopedRuntime<()> {
         scope.run_txn::<Bare, _, _>(
             AccessMode::ReadWrite,
             ReadPolicy::WriterOnly,
-            &TxnOptions::default(),
+            &TransactionOptions::default(),
             async |_| pending::<Result<(), Error>>().await,
         ),
     );

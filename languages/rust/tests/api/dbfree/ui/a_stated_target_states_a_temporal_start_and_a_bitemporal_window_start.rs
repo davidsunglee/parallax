@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::{Timestamp, TxnContext};
+use parallax::{Timestamp, TransactionContext};
 
 #[derive(Entity)]
 #[parallax(table = "wallet")]
@@ -25,7 +25,7 @@ pub struct Price {
     pub amount: i64,
 }
 
-async fn write(tx: &TxnContext, seen: Timestamp, june: Timestamp, september: Timestamp) {
+async fn write(tx: &TransactionContext, seen: Timestamp, june: Timestamp, september: Timestamp) {
     let _ = Wallet::if_tx_start(1, seen);
     let _ = tx.amend(Price::if_tx_start(1, seen).edit(|p| p.amount.set(1))).await;
     let _ = tx.replace(Price::if_tx_start(1, seen).with(Price { id: 1, amount: 1 })).await;

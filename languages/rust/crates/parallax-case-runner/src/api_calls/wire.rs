@@ -5,7 +5,8 @@ use std::rc::Rc;
 use parallax::Readable as _;
 use parallax::{
     AsOf, Edit, EntityMetadata, EntityRow, FieldPosition, Inserted, Latest, Node, Replacement,
-    StatedTarget, TemporalDimension, Timestamp, TxnContext, Value, Wire, WireDraft, WireQuery,
+    StatedTarget, TemporalDimension, Timestamp, TransactionContext, Value, Wire, WireDraft,
+    WireQuery,
 };
 use parallax_core::{DocumentShape, DocumentValue, FieldForm, FieldShape, FieldValue, RowValue};
 use parallax_yaml_json::JsonValue;
@@ -147,7 +148,7 @@ impl Writer<Wire> for WireWriter {
 
     fn current<'a>(
         &'a self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         keyed: &'a Keyed,
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>> {
@@ -168,7 +169,7 @@ impl Writer<Wire> for WireWriter {
 
     fn insert<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         write: &Write,
     ) -> Result<Pending<'a, Inserted<Wire>>, Unassembled> {
         let object = Wire::object(write.entity.clone()).set_all(write.row.inputs()?);
@@ -178,7 +179,7 @@ impl Writer<Wire> for WireWriter {
 
     fn target<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         write: &Write,
     ) -> Result<Pending<'a, ()>, Unassembled> {
         let (start, end) = (write.valid_from, write.until);
@@ -208,7 +209,7 @@ impl Writer<Wire> for WireWriter {
 
     fn amend<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         edit: Edit<Wire>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
@@ -218,7 +219,7 @@ impl Writer<Wire> for WireWriter {
 
     fn replace<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         edit: Edit<Wire>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
@@ -228,7 +229,7 @@ impl Writer<Wire> for WireWriter {
 
     fn delete<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         source: &Source<Wire>,
     ) -> Result<Pending<'a, ()>, Unassembled> {
         let delete = source.delete(tx);
@@ -237,7 +238,7 @@ impl Writer<Wire> for WireWriter {
 
     fn terminate<'a>(
         &self,
-        tx: &'a TxnContext,
+        tx: &'a TransactionContext,
         source: &Source<Wire>,
         until: Option<Timestamp>,
     ) -> Result<Pending<'a, ()>, Unassembled> {

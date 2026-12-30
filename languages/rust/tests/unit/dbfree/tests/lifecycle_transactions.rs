@@ -19,7 +19,7 @@ use parallax_core::{
     ExecutionEvent, IsolationLevel, KeySequence, LifecycleHandler, LifecycleProvider,
     OrderedWriteResult, PortError, ReadPlan, ReadPurpose, ReleaseDisposition, ResourceReport,
     RetryPolicy, RootExecution, Runtime, StatementOutcome, StreamRead, TransactionEnd,
-    TransactionError, TxnAttempt, TxnOptions, Value,
+    TransactionError, TransactionOptions, TxnAttempt, Value,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
@@ -64,7 +64,7 @@ impl Observed {
     async fn transact<E: TransactionError>(
         &self,
         access: AccessMode,
-        options: &TxnOptions,
+        options: &TransactionOptions,
         body: impl AsyncFn(Txn<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
         let body = &body;
@@ -106,8 +106,8 @@ impl Observed {
     }
 }
 
-fn optimistic(retries: u32) -> TxnOptions {
-    TxnOptions::default()
+fn optimistic(retries: u32) -> TransactionOptions {
+    TransactionOptions::default()
         .with_retry_policy(RetryPolicy::new(retries))
         .with_concurrency_preference(Concurrency::Optimistic)
 }

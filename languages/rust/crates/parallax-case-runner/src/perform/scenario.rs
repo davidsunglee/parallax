@@ -23,7 +23,7 @@ use std::iter;
 use std::rc::Rc;
 
 use parallax::{
-    DomainModel, EntityMetadata, InvalidRoot, ScopedDatabase, Timestamp, TxnContext, Value,
+    DomainModel, EntityMetadata, InvalidRoot, ScopedDatabase, Timestamp, TransactionContext, Value,
 };
 use parallax_core::FieldMetadata;
 use parallax_yaml_json::{JsonValue, Mapping};
@@ -1227,7 +1227,7 @@ fn flush_failed(error: &parallax::Error) -> bool {
 /// steps may write against or edit, writes against what the attempt holds, or
 /// the amendment of an edit of an object it read.
 async fn perform(
-    tx: &TxnContext,
+    tx: &TransactionContext,
     step: usize,
     command: &Command,
     evidence: &mut Evidence,
