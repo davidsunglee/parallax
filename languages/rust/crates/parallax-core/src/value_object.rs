@@ -77,7 +77,7 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
         let below: Vec<(ShapeId, ModelElement)> =
             enclosing.into_iter().chain([(shape, element)]).collect();
         pending.extend(occurrence.value_objects().map(|nested| Pending {
-            occurrence: nested.occurrence(),
+            occurrence: nested.into_occurrence(),
             enclosing: below.clone(),
         }));
     }

@@ -1233,13 +1233,17 @@ impl<'m> ValueObjectMetadata<'m> {
 }
 
 impl<'m> NestedValueObjectMetadata<'m> {
-    pub(crate) fn occurrence(&self) -> Occurrence<'m> {
+    pub(crate) fn into_occurrence(self) -> Occurrence<'m> {
         Occurrence {
             model: self.model,
             entity: self.entity,
-            path: self.path.clone(),
+            path: self.path,
             shape: self.nested.shape,
         }
+    }
+
+    fn occurrence(&self) -> Occurrence<'m> {
+        self.clone().into_occurrence()
     }
 
     #[must_use]

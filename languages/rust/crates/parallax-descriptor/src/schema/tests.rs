@@ -354,7 +354,7 @@ fn corpus() -> Vec<(String, JsonValue)> {
         .collect()
 }
 
-/// The schema path of a subschema and the name of a property it declares.
+/// The schema path of a schema node and the name of a property it declares.
 type Site = (String, String);
 
 /// Every property the schema declares, outside the subschemas that only test
@@ -368,8 +368,8 @@ fn declared_properties(schema: &Schema) -> BTreeSet<Site> {
     sites
 }
 
-fn declared(subschema: &Subschema, at: &str, sites: &mut BTreeSet<Site>) {
-    for applicator in &subschema.applicators {
+fn declared(node: &SchemaNode, at: &str, sites: &mut BTreeSet<Site>) {
+    for applicator in &node.applicators {
         match applicator {
             Applicator::Properties(properties) => {
                 for (name, child) in properties {
@@ -415,12 +415,12 @@ fn applicator_name(applicator: &Applicator) -> &'static str {
 /// apply to it.
 fn exercised(
     schema: &Schema,
-    subschema: &Subschema,
+    node: &SchemaNode,
     at: &str,
     value: &JsonValue,
     sites: &mut BTreeSet<Site>,
 ) {
-    for applicator in &subschema.applicators {
+    for applicator in &node.applicators {
         match (applicator, value) {
             (Applicator::Properties(properties), JsonValue::Mapping(mapping)) => {
                 for (name, child) in properties {
