@@ -6,12 +6,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// One process-wide sequence, so every root, attempt, read and insertion
-/// stamped from it is distinct and a later stamp is greater.
-static STAMPS: AtomicU64 = AtomicU64::new(1);
+/// The one process-wide counter, so every value drawn from it is distinct
+/// and one drawn later is greater.
+static PROCESS_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-fn stamp() -> u64 {
-    STAMPS.fetch_add(1, Ordering::Relaxed)
+fn next_counter_value() -> u64 {
+    PROCESS_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The edition of a Model Selection: the name its publisher chose, compared
@@ -28,7 +28,7 @@ impl ModelEdition {
 
     /// A new edition `static-<n>`, for a selection no publisher named.
     pub(crate) fn next_static() -> Self {
-        Self(format!("static-{}", stamp()).into())
+        Self(format!("static-{}", next_counter_value()).into())
     }
 
     #[must_use]
@@ -62,7 +62,7 @@ pub struct RootId(u64);
 
 impl RootId {
     pub(crate) fn next() -> Self {
-        Self(stamp())
+        Self(next_counter_value())
     }
 }
 
@@ -72,7 +72,7 @@ pub struct AttemptId(u64);
 
 impl AttemptId {
     pub(crate) fn next() -> Self {
-        Self(stamp())
+        Self(next_counter_value())
     }
 }
 
@@ -103,7 +103,7 @@ impl ReadEvidence {
     pub(crate) fn now(attempt: AttemptId) -> Self {
         Self {
             attempt,
-            read: stamp(),
+            read: next_counter_value(),
         }
     }
 
@@ -111,14 +111,14 @@ impl ReadEvidence {
         self.attempt
     }
 
-    /// Whether the read ran before `instant`, a stamp taken later.
-    pub(crate) fn precedes(self, instant: Stamp) -> bool {
-        self.read_at() < instant
+    /// Whether the read ran before the event that drew `event`.
+    pub(crate) fn precedes(self, event: ProcessCounterValue) -> bool {
+        self.read_at() < event
     }
 
-    /// When the read ran.
-    pub(crate) fn read_at(self) -> Stamp {
-        Stamp(self.read)
+    /// The counter value drawn when the read ran.
+    pub(crate) fn read_at(self) -> ProcessCounterValue {
+        ProcessCounterValue(self.read)
     }
 }
 
@@ -134,7 +134,7 @@ impl InsertionAuthority {
     pub(crate) fn grant(attempt: AttemptId) -> Self {
         Self {
             attempt,
-            id: stamp(),
+            id: next_counter_value(),
         }
     }
 
@@ -143,12 +143,13 @@ impl InsertionAuthority {
     }
 }
 
-/// A moment in the process's sequence, ordered against read evidence.
+/// A number drawn from the process-wide counter, compared to learn which of
+/// two events came first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Stamp(u64);
+pub(crate) struct ProcessCounterValue(u64);
 
-impl Stamp {
-    pub(crate) fn now() -> Self {
-        Self(stamp())
+impl ProcessCounterValue {
+    pub(crate) fn next() -> Self {
+        Self(next_counter_value())
     }
 }

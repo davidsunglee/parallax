@@ -10,7 +10,7 @@ use crate::model::{
 use crate::object_key::ModelObjectKey;
 use crate::planned_step::{Derivation, ObjectStateKey, Shortfall, StepKind, WriteEffects};
 use crate::provenance::AttemptId;
-use crate::provenance::Stamp;
+use crate::provenance::ProcessCounterValue;
 use crate::row::EntityRow;
 use crate::temporal_read::{
     CoverageReadKey, CoverageTerm, TemporalBound, TemporalInterval, TemporalIntervals,
@@ -313,7 +313,7 @@ fn a_span_reuses_each_still_current_starting_row_and_reads_what_a_changed_one_he
     let key = key(&model, &PRICE, 1);
     let changed = milestone(&model, &PRICE, 1, days(1, Some(10)));
     let current = milestone(&model, &PRICE, 1, days(10, None));
-    let read = Stamp::now();
+    let read = ProcessCounterValue::next();
     let mut ownership = WriteOwnership::default();
     ownership.complete([&WriteEffects::temporal(
         Vec::new(),
@@ -368,7 +368,7 @@ fn a_span_whose_starting_rows_cover_every_window_reads_nothing() {
                 Retained {
                     milestone: *row.intervals().unwrap(),
                     completed: Ok(row),
-                    read: Stamp::now(),
+                    read: ProcessCounterValue::next(),
                 }
             }],
             ..deferred(key, vec![days(2, None)], true)

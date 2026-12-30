@@ -28,28 +28,28 @@ issue_codes! {
 type RelationshipIssue = Issue<RelationshipCode>;
 type Relationship<'m> = RelationshipMetadata<'m, Candidate>;
 
-/// The join of every defining relationship of a candidate, and the
-/// attributes the locally resolvable joins name at either end. Reading it
-/// judges nothing: a join whose source its entity lacks names no endpoint.
+/// Every defining relationship of a candidate, and the attributes the
+/// locally resolvable joins name at either end. Reading it judges nothing: a
+/// join whose source its entity lacks names no endpoint.
 pub(crate) struct Endpoints<'m> {
-    joins: Vec<Join<'m>>,
+    defining: Vec<DefiningRelationship<'m>>,
     joined: HashSet<AttributeId>,
 }
 
-struct Join<'m> {
+struct DefiningRelationship<'m> {
     relationship: Relationship<'m>,
     cardinality: RelationshipCardinality,
     ends: JoinMetadata<'m, Candidate>,
 }
 
 pub(crate) fn endpoints(candidate: &CandidateDomainModel) -> Endpoints<'_> {
-    let joins: Vec<Join<'_>> = candidate
+    let defining: Vec<DefiningRelationship<'_>> = candidate
         .entities()
         .flat_map(|entity| entity.declared_relationships())
         .filter_map(|relationship| match relationship.kind() {
             RelationshipKind::Defining {
                 cardinality, join, ..
-            } => Some(Join {
+            } => Some(DefiningRelationship {
                 relationship,
                 cardinality,
                 ends: join,
@@ -57,15 +57,15 @@ pub(crate) fn endpoints(candidate: &CandidateDomainModel) -> Endpoints<'_> {
             RelationshipKind::Reverse { .. } => None,
         })
         .collect();
-    let joined = joins
+    let joined = defining
         .iter()
-        .filter_map(|Join { ends, .. }| {
+        .filter_map(|DefiningRelationship { ends, .. }| {
             ends.source()
                 .map(|source| [source.id(), ends.target().id()])
         })
         .flatten()
         .collect();
-    Endpoints { joins, joined }
+    Endpoints { defining, joined }
 }
 
 impl Endpoints<'_> {
@@ -80,7 +80,7 @@ pub(crate) fn validate(
     candidate: &CandidateDomainModel,
     endpoints: &Endpoints<'_>,
 ) -> Vec<RelationshipIssue> {
-    let joins = endpoints.joins.iter().flat_map(join_issues);
+    let joins = endpoints.defining.iter().flat_map(join_issues);
     let relationships: Vec<Relationship<'_>> = candidate
         .entities()
         .flat_map(|entity| entity.declared_relationships())
@@ -107,11 +107,11 @@ fn issue(
 /// The defects of one defining join: a source its entity lacks, then, when
 /// both ends resolve, unequal types and a cardinality the join cannot honour.
 fn join_issues(
-    &Join {
+    &DefiningRelationship {
         relationship,
         cardinality,
         ends: ref join,
-    }: &Join<'_>,
+    }: &DefiningRelationship<'_>,
 ) -> Vec<RelationshipIssue> {
     let ends = || vec![join.source_element(), join.target_element()];
     let Some(source) = join.source() else {

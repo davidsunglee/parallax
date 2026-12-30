@@ -402,6 +402,33 @@ async fn rows_the_attempt_opened_are_revised_and_removed_in_place() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_termination_after_a_pending_amendment_ends_the_flushed_insertion_of_its_object() {
+    let database = database().await;
+    let clock = Counted::default();
+    let db = connect(&database, &clock).await;
+    db.transact(async |tx| {
+        let inserted = tx
+            .insert(Balance {
+                id: 13,
+                account: "M".to_owned(),
+                amount: 0,
+            })
+            .await?;
+        tx.find(Balance::all()).await?;
+        tx.amend(inserted.edit(|b| b.amount.set(1))).await?;
+        tx.terminate(&inserted).await?;
+        assert_eq!(
+            failure(tx.amend(inserted.edit(|b| b.amount.set(2))).await),
+            (ErrorKind::Usage, "write-value-not-stored")
+        );
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(history(&db, 13).await, []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_unique_value_handed_between_rows_the_attempt_opened_moves_in_the_order_written() {
     let database = database().await;
     log_writes(&database, "px.badge").await;

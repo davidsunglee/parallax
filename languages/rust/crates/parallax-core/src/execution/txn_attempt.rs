@@ -33,7 +33,7 @@ use crate::row::EntityRow;
 use crate::sql::{InputSupplier, StatementShape, WriteInput, binds};
 use crate::temporal_read::TemporalBound;
 use crate::unit_work::{
-    AcquisitionSpan, AdmittedInsertion, AuthoredPayload, Buffered, PlanEntry, StoredRow,
+    AcquisitionSpan, AdmittedInsertion, AuthoredPayload, BufferOutcome, PlanEntry, StoredRow,
     UnitOfWork, WriteEvidence, WriteGroup, WriteIntent, WritePlan, enforce,
 };
 use crate::value::{NeutralType, Timestamp, Value};
@@ -496,24 +496,20 @@ impl<X> TransactionAttempt<X> {
             )?;
             Poll::Ready(prepared.map(|prepared| unit.buffer(prepared)).transpose())
         });
-        let Some(mut buffered) = self.in_flight(admitted, |_| false).await? else {
+        let Some(mut outcome) = self.in_flight(admitted, |_| false).await? else {
             return Ok(());
         };
         loop {
-            let acquisition = match buffered {
-                Buffered::Joined => return Ok(()),
-                Buffered::Unproven(acquisition) => *acquisition,
+            let request = match outcome {
+                BufferOutcome::Buffered => return Ok(()),
+                BufferOutcome::NeedsTargetRow(request) => *request,
             };
             let stored = self
-                .acquire_target(
-                    acquisition.entity(),
-                    acquisition.key(),
-                    acquisition.valid_from(),
-                )
+                .acquire_target(request.entity(), request.key(), request.valid_from())
                 .await?;
-            buffered = self
+            outcome = self
                 .healthy_unit_of_work()?
-                .buffer(UnitOfWork::proved(acquisition, stored)?)?;
+                .buffer(UnitOfWork::proved(request, stored)?)?;
         }
     }
 
