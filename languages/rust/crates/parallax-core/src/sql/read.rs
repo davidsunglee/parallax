@@ -9,10 +9,11 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use super::predicate::{ScopeRows, Scoped};
+use super::predicate::{AliasedScope, ScopeRows};
 use super::temporal::temporal_terms;
 use super::text::{
-    FamilyTags, Read, Row, Text, direct, key_columns, key_join, nulls_last, ordering, tag_guard,
+    AliasedRow, FamilyTags, Read, SelectBuilder, direct, key_columns, key_join, nulls_last,
+    ordering, tag_guard,
 };
 use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
@@ -153,37 +154,39 @@ impl<'m> SelectList<'_, 'm> {
     /// column of each captured sort key under its alias.
     fn branch(
         &self,
-        text: &Text<'m>,
-        row: Row<'m>,
+        builder: &SelectBuilder<'m>,
+        row: AliasedRow<'m>,
         table: usize,
         order: &[FieldSortKey],
     ) -> String {
         let cells: Vec<String> = match &self.union {
             None => self
                 .cell_columns()
-                .map(|column| text.qualified(row, column))
+                .map(|column| builder.qualified(row, column))
                 .collect(),
             Some(union) => {
                 let mapped = &self.mapping.tables()[table];
                 let alias = |name: &str| {
-                    let quoted = text.dialect().quote(name).into_owned();
-                    text.verbatim(Cow::Owned(quoted))
+                    let quoted = builder.dialect().quote(name).into_owned();
+                    builder.verbatim(Cow::Owned(quoted))
                 };
                 let variant = union.variants[table].replace('\'', "''");
                 (0..self.mapping.cells())
                     .map(|cell| {
                         let named = &union.aliases[cell];
                         match mapped.column(cell) {
-                            Some(column) if column.name() == named => text.qualified(row, column),
+                            Some(column) if column.name() == named => {
+                                builder.qualified(row, column)
+                            }
                             Some(column) => {
-                                format!("{} {}", text.qualified(row, column), alias(named))
+                                format!("{} {}", builder.qualified(row, column), alias(named))
                             }
                             None => format!("{} {}", union.nulls[cell], alias(named)),
                         }
                     })
                     .chain(std::iter::once(format!(
                         "'{}' {FAMILY_VARIANT}",
-                        text.verbatim(Cow::Owned(variant))
+                        builder.verbatim(Cow::Owned(variant))
                     )))
                     .collect()
             }
@@ -194,7 +197,7 @@ impl<'m> SelectList<'_, 'm> {
                 order
                     .iter()
                     .zip(self.capture_aliases)
-                    .map(|(term, alias)| format!("{} {alias}", text.sort_value(row, term))),
+                    .map(|(term, alias)| format!("{} {alias}", builder.sort_value(row, term))),
             )
             .collect::<Vec<_>>()
             .join(", ")
@@ -276,37 +279,37 @@ impl<'m> SelectList<'_, 'm> {
     /// table also stores is never matched.
     fn union_join_back(
         &self,
-        text: &Text<'m>,
-        row: Row<'m>,
+        builder: &SelectBuilder<'m>,
+        row: AliasedRow<'m>,
         concrete: usize,
         union: &UnionCells<'m>,
     ) -> String {
         let mapped = &self.mapping.concretes()[concrete];
         let quoted = |name: &str| {
-            let name = text.dialect().quote(name).into_owned();
-            text.verbatim(Cow::Owned(name))
+            let name = builder.dialect().quote(name).into_owned();
+            builder.verbatim(Cow::Owned(name))
         };
         let variant = union.variants[mapped.table].replace('\'', "''");
-        let keys = key_join(row.entity, text.dialect(), |_, field, column| {
+        let keys = key_join(row.entity, builder.dialect(), |_, field, column| {
             let cell = &union.aliases[mapped.field_cells[field.index()]];
             format!(
                 "{CANDIDATES}.{} = {}.{}",
                 quoted(cell),
                 row.alias,
-                text.verbatim(column)
+                builder.verbatim(column)
             )
         });
         format!(
             "{keys} and {CANDIDATES}.{FAMILY_VARIANT} = '{}'",
-            text.verbatim(Cow::Owned(variant))
+            builder.verbatim(Cow::Owned(variant))
         )
     }
 
     /// The cells a candidate relation projects over `row`: the identity
     /// cells alone, its key columns.
-    fn identity(text: &Text<'m>, row: Row<'m>) -> String {
+    fn identity(builder: &SelectBuilder<'m>, row: AliasedRow<'m>) -> String {
         key_columns(row.entity)
-            .map(|(_, column)| text.qualified(row, column))
+            .map(|(_, column)| builder.qualified(row, column))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -314,9 +317,9 @@ impl<'m> SelectList<'_, 'm> {
     /// The match of `row` to the candidate relation `candidates` names on
     /// every identity cell, which the relation projects under its column's
     /// own name.
-    fn join_back(text: &Text<'m>, row: Row<'m>, candidates: &str) -> String {
-        key_join(row.entity, text.dialect(), |_, _, column| {
-            let column = text.verbatim(column);
+    fn join_back(builder: &SelectBuilder<'m>, row: AliasedRow<'m>, candidates: &str) -> String {
+        key_join(row.entity, builder.dialect(), |_, _, column| {
+            let column = builder.verbatim(column);
             format!("{candidates}.{column} = {}.{column}", row.alias)
         })
     }
@@ -746,16 +749,16 @@ fn render_union_join_back<'m>(
     concrete: usize,
 ) -> String {
     let mapped = &select.mapping.concretes()[concrete];
-    let text = Text::new(model, binding);
-    let root = text.row(model.entity_by_id(mapped.entity));
+    let builder = SelectBuilder::new(model, binding);
+    let root = builder.row(model.entity_by_id(mapped.entity));
     let sql = format!(
         "select {} from {CANDIDATES} join {} on {} {}",
-        select.branch(&text, root, mapped.table, order),
-        text.source(root),
-        select.union_join_back(&text, root, concrete, union),
+        select.branch(&builder, root, mapped.table, order),
+        builder.source(root),
+        select.union_join_back(&builder, root, concrete, union),
         binding.dialect().shared_lock_clause(root.alias),
     );
-    text.finish(&sql).0
+    builder.finish(&sql).0
 }
 
 /// What a branch's select projects.
@@ -817,26 +820,26 @@ fn render_join_back<'m>(
     binding: &'m ResolvedBinding,
     (candidates, select): (CandidateRelation, &SelectList<'_, 'm>),
 ) -> String {
-    let text = Text::new(model, binding);
-    let root = text.row(entity);
+    let builder = SelectBuilder::new(model, binding);
+    let root = builder.row(entity);
     let CandidateRelation {
         relation,
         alias,
         capped,
     } = candidates;
-    let relation = text.verbatim(Cow::Owned(relation));
+    let relation = builder.verbatim(Cow::Owned(relation));
     let mut sql = format!(
         "select {} from {relation} {alias} join {} on {}{}",
-        select.branch(&text, root, 0, order),
-        text.source(root),
-        SelectList::join_back(&text, root, alias),
-        text.order_by(root, order),
+        select.branch(&builder, root, 0, order),
+        builder.source(root),
+        SelectList::join_back(&builder, root, alias),
+        builder.order_by(root, order),
     );
     if capped {
         sql.push_str(" limit ?");
     }
     let _ = write!(sql, " {}", binding.dialect().shared_lock_clause(root.alias));
-    text.finish(&sql).0
+    builder.finish(&sql).0
 }
 
 /// One `select` of a read, which projects what `branch` says, and the
@@ -855,59 +858,59 @@ fn render_branch<'m>(
         continued,
         tail,
     } = branch;
-    let text = Text::new(model, binding).reading_at(*clauses.temporal);
-    let root = text.row(entity);
-    let (joins, rows) = text.joins(clauses.predicate, root);
+    let builder = SelectBuilder::new(model, binding).reading_at(*clauses.temporal);
+    let root = builder.row(entity);
+    let (joins, rows) = builder.joins(clauses.predicate, root);
     let cells = match projection {
-        Projection::Rows(select) => select.branch(&text, root, table, clauses.sort_keys),
-        Projection::Identity => SelectList::identity(&text, root),
+        Projection::Rows(select) => select.branch(&builder, root, table, clauses.sort_keys),
+        Projection::Identity => SelectList::identity(&builder, root),
     };
-    let mut sql = format!("select {cells} from {}{joins}", text.source(root));
-    let conditions = conditions(&text, (root, &rows), &clauses, guard, continued);
+    let mut sql = format!("select {cells} from {}{joins}", builder.source(root));
+    let conditions = conditions(&builder, (root, &rows), &clauses, guard, continued);
     if !conditions.is_empty() {
         let _ = write!(sql, " where {}", conditions.join(" and "));
     }
     match tail {
         Tail::Own => {}
         Tail::Bounded => {
-            sql.push_str(&text.order_by(root, clauses.sort_keys));
+            sql.push_str(&builder.order_by(root, clauses.sort_keys));
             let _ = write!(
                 sql,
                 " limit {}",
-                text.placeholder(Placeholder::Scalar(ReadInput::Prefix))
+                builder.placeholder(Placeholder::Scalar(ReadInput::Prefix))
             );
-            return text.finish(&sql);
+            return builder.finish(&sql);
         }
         Tail::Enclosed => {
             if clauses.lock == ReadLock::Shared {
                 let _ = write!(sql, " {}", binding.dialect().shared_lock_clause(root.alias));
             }
-            return text.finish(&sql);
+            return builder.finish(&sql);
         }
     }
-    sql.push_str(&text.order_by(root, clauses.sort_keys));
+    sql.push_str(&builder.order_by(root, clauses.sort_keys));
     match clauses.window {
         Window::Whole => {}
         Window::Limit | Window::Stream { .. } => {
             let _ = write!(
                 sql,
                 " limit {}",
-                text.placeholder(Placeholder::Scalar(ReadInput::RowCount))
+                builder.placeholder(Placeholder::Scalar(ReadInput::RowCount))
             );
         }
         Window::LimitOffset => {
             let _ = write!(
                 sql,
                 " limit {} offset {}",
-                text.placeholder(Placeholder::Scalar(ReadInput::RowCount)),
-                text.placeholder(Placeholder::Scalar(ReadInput::Offset))
+                builder.placeholder(Placeholder::Scalar(ReadInput::RowCount)),
+                builder.placeholder(Placeholder::Scalar(ReadInput::Offset))
             );
         }
     }
     if clauses.lock == ReadLock::Shared {
         let _ = write!(sql, " {}", binding.dialect().shared_lock_clause(root.alias));
     }
-    text.finish(&sql)
+    builder.finish(&sql)
 }
 
 /// The conditions of a branch reading `root`, conjoined in order: the user
@@ -915,26 +918,26 @@ fn render_branch<'m>(
 /// matches, the Temporal Selections' terms, the seek past where a stream
 /// `continued`, and the tag test of the concretes a `guard` selects.
 fn conditions<'t>(
-    text: &Text<'t>,
-    (root, rows): (Row<'t>, &ScopeRows<'t>),
+    builder: &SelectBuilder<'t>,
+    (root, rows): (AliasedRow<'t>, &ScopeRows<'t>),
     clauses: &Clauses<'_>,
     guard: Option<&FamilyTags<'t>>,
     continued: Continued<'_>,
 ) -> Vec<String> {
     let predicate = &clauses.predicate.predicate;
     let condition = (*predicate != PredicateShape::Constant(true)).then(|| {
-        let scoped = Scoped {
+        let scope = AliasedScope {
             rows,
             joined: clauses.predicate,
         };
-        text.top(predicate, &scoped)
+        builder.top(predicate, &scope)
     });
     let parent_keys = clauses.parent_keys.map(|field| {
         let element = root.entity.field(field).neutral_type();
         let placeholder = Placeholder::Array(element, ReadInput::ParentKey);
-        text.membership(&text.column(root, field), element, placeholder)
+        builder.membership(&builder.column(root, field), element, placeholder)
     });
-    let temporal = temporal_terms(text, root, *clauses.temporal);
+    let temporal = temporal_terms(builder, root, *clauses.temporal);
     let conjoined = guard.is_some()
         || parent_keys.is_some()
         || !temporal.is_empty()
@@ -949,15 +952,18 @@ fn conditions<'t>(
     let seek = match continued {
         Continued::Start => None,
         Continued::After(nulls) => {
-            let ranged = direct(text.model, &clauses.sort_keys[0]);
-            Some(text.seek(root, clauses.sort_keys, nulls, ranged))
+            let ranged = direct(builder.model, &clauses.sort_keys[0]);
+            Some(builder.seek(root, clauses.sort_keys, nulls, ranged))
         }
         Continued::NullTail => {
             let first = &clauses.sort_keys[0];
-            Some(format!("{} is null", text.sorted(root, first, Read::Text)))
+            Some(format!(
+                "{} is null",
+                builder.sorted(root, first, Read::Text)
+            ))
         }
     };
-    let guard = guard.map(|guard| text.tag_test(root, guard));
+    let guard = guard.map(|guard| builder.tag_test(root, guard));
     condition
         .into_iter()
         .chain(parent_keys)

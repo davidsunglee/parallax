@@ -7,7 +7,7 @@ use crate::model::{
     EntityId, EntityIdentity, EntityMetadata, FieldPosition, NullPlacement, SortDirection,
     TemporalDimension,
 };
-use crate::predicate::{FieldPath, Predicate, PredicateScope, Reading, Resolution};
+use crate::predicate::{FieldPath, Predicate, PredicateScope, Resolution, SubjectRead};
 use crate::wire::ScalarInput;
 
 /// The query a reader states, clause by clause, before it is resolved
@@ -230,7 +230,7 @@ impl SortKey {
         &self,
         position: &PredicateScope<'m>,
     ) -> Result<(FieldSortKey, &'m EntityIdentity), Error> {
-        let subject = self.attribute.subject_at(position, Reading::Value)?;
+        let subject = self.attribute.subject_at(position, SubjectRead::Value)?;
         let refused = |why: &str| {
             Error::new(
                 ErrorKind::Usage,

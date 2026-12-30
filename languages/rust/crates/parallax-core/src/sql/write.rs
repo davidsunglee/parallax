@@ -6,31 +6,13 @@ use std::fmt::Write as _;
 
 use super::temporal::open;
 use super::text::{FamilyTags, family_tags, table_reference};
-use super::{Address, Assigned, Placeholder, Rows, StatementTemplate, WriteInput};
+use super::{Address, Assigned, BindForm, Placeholder, StatementTemplate, WriteInput, WriteShape};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
 use crate::model::{DomainModel, EntityMetadata, FieldPosition, FieldShape, TemporalDimension};
-use crate::row::FieldSet;
 use crate::storage_layout::ColumnType;
 use crate::temporal_read::{axis_fields, is_endpoint};
 use crate::value::{NeutralType, Value};
-
-/// The kind of write a statement makes, the fields it writes, and the rows
-/// it opens or addresses.
-#[derive(Clone, Copy)]
-pub(super) enum Write<'s> {
-    Insert(&'s FieldSet, Rows),
-    Update(&'s Assigned, Address),
-    Delete(Address),
-}
-
-/// How a write binds each column's values: one value, or an array of each
-/// step's.
-#[derive(Clone, Copy)]
-enum Form {
-    Scalar,
-    Array,
-}
 
 /// What a written column holds: a field's value, a field's document, the
 /// shared document an insertion writes whole or an update merges its
@@ -177,48 +159,48 @@ impl<'c> WrittenColumns<'c> {
     fn parameters(
         &self,
         (entity, dialect): (EntityMetadata<'_>, &Dialect),
-        form: Form,
+        form: BindForm,
         input: impl Fn(FieldPosition) -> WriteInput,
         placeholders: &mut Vec<Placeholder<WriteInput>>,
     ) -> Vec<String> {
         self.0
             .iter()
             .map(|(column, cell)| match (form, cell) {
-                (Form::Scalar, Cell::Shared) => {
+                (BindForm::Scalar, Cell::Shared) => {
                     placeholders.push(Placeholder::Json(WriteInput::Shared));
                     "?".to_owned()
                 }
-                (Form::Scalar, Cell::Merged(removed)) => {
+                (BindForm::Scalar, Cell::Merged(removed)) => {
                     let removed = removed_keys(dialect, removed, placeholders);
                     placeholders.push(Placeholder::Json(WriteInput::Shared));
                     dialect.document_merge(column, removed.as_deref(), dialect.document_parameter())
                 }
-                (Form::Array, Cell::Shared | Cell::Merged(_)) => {
+                (BindForm::Array, Cell::Shared | Cell::Merged(_)) => {
                     placeholders.push(Placeholder::JsonArray(WriteInput::Shared));
                     dialect.document_array_parameter()
                 }
-                (Form::Scalar, Cell::Field(field)) => {
+                (BindForm::Scalar, Cell::Field(field)) => {
                     placeholders.push(Placeholder::Scalar(input(*field)));
                     "?".to_owned()
                 }
-                (Form::Scalar, Cell::Document(field)) => {
+                (BindForm::Scalar, Cell::Document(field)) => {
                     placeholders.push(Placeholder::Json(input(*field)));
                     "?".to_owned()
                 }
-                (Form::Array, Cell::Document(field)) => {
+                (BindForm::Array, Cell::Document(field)) => {
                     placeholders.push(Placeholder::JsonArray(input(*field)));
                     dialect.document_array_parameter()
                 }
-                (Form::Scalar, Cell::Tag(tag)) => {
+                (BindForm::Scalar, Cell::Tag(tag)) => {
                     placeholders.push(Placeholder::Fixed((*tag).clone()));
                     "?".to_owned()
                 }
-                (Form::Array, Cell::Field(field)) => {
+                (BindForm::Array, Cell::Field(field)) => {
                     let element = entity.field(*field).neutral_type();
                     placeholders.push(Placeholder::Array(element, input(*field)));
                     dialect.array_parameter(element)
                 }
-                (Form::Array, Cell::Tag(tag)) => {
+                (BindForm::Array, Cell::Tag(tag)) => {
                     #[expect(clippy::expect_used, reason = "an accepted entity has a key")]
                     let key = entity.key_fields().next().expect("an entity has a key");
                     let element = NeutralType::String;
@@ -278,7 +260,7 @@ fn is_key(entity: EntityMetadata<'_>, field: FieldPosition) -> bool {
 /// shared table's tag guard, a milestone's Valid-Time end and open
 /// Transaction-Time end, and then a gated write's gate column.
 pub(super) fn render_write(
-    write: Write<'_>,
+    write: &WriteShape,
     model: &DomainModel,
     entity: EntityMetadata<'_>,
     binding: &ResolvedBinding,
@@ -287,7 +269,7 @@ pub(super) fn render_write(
     let mut placeholders = Vec::new();
     let table = table_reference(model, entity, binding);
     let sql = match write {
-        Write::Insert(stated, rows) => {
+        WriteShape::Insert { stated, form } => {
             let written = WrittenColumns::tagged(
                 entity,
                 dialect,
@@ -296,23 +278,19 @@ pub(super) fn render_write(
                 },
                 (family_tags(entity), SharedWrite::Whole),
             );
-            let form = match rows {
-                Rows::One => Form::Scalar,
-                Rows::Many => Form::Array,
-            };
             let parameters = written.parameters(
                 (entity, dialect),
-                form,
+                *form,
                 WriteInput::Field,
                 &mut placeholders,
             );
-            let source = match rows {
-                Rows::One => format!("values ({})", parameters.join(", ")),
-                Rows::Many => format!("select * from unnest({})", parameters.join(", ")),
+            let source = match form {
+                BindForm::Scalar => format!("values ({})", parameters.join(", ")),
+                BindForm::Array => format!("select * from unnest({})", parameters.join(", ")),
             };
             format!("insert into {table}({}) {source}", written.names())
         }
-        Write::Update(assigned, target) => {
+        WriteShape::Update { assigned, address } => {
             let assignments = match assigned {
                 Assigned::Values(stated) => {
                     let written =
@@ -320,7 +298,7 @@ pub(super) fn render_write(
                             .advance_last(entity);
                     let parameters = written.parameters(
                         (entity, dialect),
-                        Form::Scalar,
+                        BindForm::Scalar,
                         WriteInput::Field,
                         &mut placeholders,
                     );
@@ -330,11 +308,11 @@ pub(super) fn render_write(
                     WrittenColumns::of(entity, dialect, |field| kept.contains(field)).kept("")
                 }
             };
-            let addressed = render_address(target, (entity, dialect), &mut placeholders);
+            let addressed = render_address(*address, (entity, dialect), &mut placeholders);
             format!("update {table} set {assignments} where {addressed}")
         }
-        Write::Delete(target) => {
-            let addressed = render_address(target, (entity, dialect), &mut placeholders);
+        WriteShape::Delete { address } => {
+            let addressed = render_address(*address, (entity, dialect), &mut placeholders);
             format!("delete from {table} where {addressed}")
         }
     };
@@ -354,7 +332,8 @@ fn render_address(
     let scalar = |columns: &WrittenColumns<'_>,
                   input: &dyn Fn(FieldPosition) -> WriteInput,
                   placeholders: &mut Vec<Placeholder<WriteInput>>| {
-        let parameters = columns.parameters((entity, dialect), Form::Scalar, input, placeholders);
+        let parameters =
+            columns.parameters((entity, dialect), BindForm::Scalar, input, placeholders);
         (!parameters.is_empty()).then(|| columns.pairs(&parameters, " and "))
     };
     let gate = match target {
@@ -362,7 +341,7 @@ fn render_address(
         Address::Keys => {
             let arrays = keys.parameters(
                 (entity, dialect),
-                Form::Array,
+                BindForm::Array,
                 WriteInput::Field,
                 placeholders,
             );
@@ -483,7 +462,7 @@ pub(super) fn render_grouped(
     let tag = WrittenColumns::guard(dialect, family_tags(entity));
     let guarded = tag.parameters(
         (entity, dialect),
-        Form::Scalar,
+        BindForm::Scalar,
         WriteInput::Field,
         &mut placeholders,
     );
@@ -531,25 +510,25 @@ fn grouped_source(
     let arrays: Vec<String> = [
         keys.parameters(
             (entity, dialect),
-            Form::Array,
+            BindForm::Array,
             WriteInput::Field,
             placeholders,
         ),
         ends.parameters(
             (entity, dialect),
-            Form::Array,
+            BindForm::Array,
             WriteInput::Field,
             placeholders,
         ),
         gated.parameters(
             (entity, dialect),
-            Form::Array,
+            BindForm::Array,
             |_| WriteInput::Starting,
             placeholders,
         ),
         valued.parameters(
             (entity, dialect),
-            Form::Array,
+            BindForm::Array,
             WriteInput::Field,
             placeholders,
         ),

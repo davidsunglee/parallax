@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 use super::{CandidateRelation, Clauses, Continued, SelectList, conditions, render_join_back};
 use crate::database_binding::ResolvedBinding;
 use crate::model::{DomainModel, EntityId, EntityMetadata, FieldMetadata, FieldPosition};
-use crate::predicate::{Place, PredicateShape, Reach, Source};
-use crate::sql::text::{Alias, Row, Text, tag_guard};
+use crate::predicate::{NavigatedRow, PredicateShape, ReferenceBase, ValueReference};
+use crate::sql::text::{Alias, AliasedRow, SelectBuilder, tag_guard};
 use crate::sql::{Placeholder, ReadInput, ReadLock, Window};
 
 /// Whether a read of `entity` partitions its rows by concrete: it reads a
@@ -49,9 +49,9 @@ pub(super) fn partitioned(entity: EntityMetadata<'_>, clauses: &Clauses<'_>) -> 
 /// the entity indexing it: a navigation's or a quantified relationship's
 /// reads are another row's.
 fn root_fields(shape: &PredicateShape, fields: &mut Vec<(EntityId, FieldPosition)>) {
-    let mut place = |place: &Place| {
-        if let Source::Field(field) = &place.source
-            && field.reach == Reach::Row
+    let mut read = |reference: &ValueReference| {
+        if let ReferenceBase::Field(field) = &reference.base
+            && field.row == NavigatedRow::Scope
         {
             fields.push((field.owner, field.position));
         }
@@ -68,11 +68,9 @@ fn root_fields(shape: &PredicateShape, fields: &mut Vec<(EntityId, FieldPosition
         | PredicateShape::NullCheck { subject, .. }
         | PredicateShape::Match { subject, .. }
         | PredicateShape::Membership { subject, .. }
-        | PredicateShape::EmptyMembership { subject, .. } => place(&subject.place),
-        PredicateShape::Elements { collection, .. } => place(collection),
-        PredicateShape::Occupied {
-            place: occupied, ..
-        } => place(occupied),
+        | PredicateShape::EmptyMembership { subject, .. } => read(&subject.reference),
+        PredicateShape::Elements { collection, .. } => read(collection),
+        PredicateShape::Occupied { reference, .. } => read(reference),
         PredicateShape::Constant(_)
         | PredicateShape::Quantified { .. }
         | PredicateShape::Presence { .. }
@@ -165,7 +163,7 @@ struct Partitions<'s, 'm> {
 }
 
 impl<'m> Partitions<'_, 'm> {
-    /// Each branch written in a text of its own, and its placeholders.
+    /// Each branch, written by a builder of its own, and its placeholders.
     fn branches<'a>(
         &'a self,
         clauses: Clauses<'a>,
@@ -175,9 +173,10 @@ impl<'m> Partitions<'_, 'm> {
             .iter()
             .enumerate()
             .map(move |(index, &concrete)| {
-                let text = Text::new(self.model, self.binding).reading_at(*clauses.temporal);
-                let sql = self.branch(&text, (index, concrete), &clauses, Some(select));
-                text.finish(&sql)
+                let builder =
+                    SelectBuilder::new(self.model, self.binding).reading_at(*clauses.temporal);
+                let sql = self.branch(&builder, (index, concrete), &clauses, Some(select));
+                builder.finish(&sql)
             })
     }
 
@@ -188,31 +187,31 @@ impl<'m> Partitions<'_, 'm> {
     /// has none.
     fn branch(
         &self,
-        text: &Text<'m>,
+        builder: &SelectBuilder<'m>,
         (index, concrete): (usize, EntityId),
         clauses: &Clauses<'_>,
         select: Option<&SelectList<'_, 'm>>,
     ) -> String {
         let concrete = self.entity.entity_by_id(concrete);
-        let row = Row {
+        let row = AliasedRow {
             alias: Alias::Partition(index + 1),
             entity: concrete,
         };
         let cells = select.map_or_else(
-            || SelectList::identity(text, row),
-            |select| select.branch(text, row, 0, &[]),
+            || SelectList::identity(builder, row),
+            |select| select.branch(builder, row, 0, &[]),
         );
-        let table = text.row(concrete);
+        let table = builder.row(concrete);
         let tagged = tag_guard(self.entity, &[concrete.id()], true)
             .map_or_else(String::new, |guard| {
-                format!(" where {}", text.tag_test(table, &guard))
+                format!(" where {}", builder.tag_test(table, &guard))
             });
         let fence = self.binding.dialect().optimizer_fence();
-        let partition = format!("(select * from {}{tagged} {fence})", text.source(table));
+        let partition = format!("(select * from {}{tagged} {fence})", builder.source(table));
         let mut sql = format!("select {cells} from {}", row.alias.introducing(&partition));
-        let (joins, rows) = text.joins(clauses.predicate, row);
+        let (joins, rows) = builder.joins(clauses.predicate, row);
         sql.push_str(&joins);
-        let conditions = conditions(text, (row, &rows), clauses, None, Continued::Start);
+        let conditions = conditions(builder, (row, &rows), clauses, None, Continued::Start);
         if !conditions.is_empty() {
             let _ = write!(sql, " where {}", conditions.join(" and "));
         }
@@ -235,33 +234,29 @@ impl<'m> Partitions<'_, 'm> {
             .collect::<Vec<_>>()
             .join(" union all ");
         let mut placeholders: Vec<_> = branches.into_iter().flat_map(|(_, binds)| binds).collect();
-        let text = Text::new(self.model, self.binding);
-        let row = Row {
+        let builder = SelectBuilder::new(self.model, self.binding);
+        let row = AliasedRow {
             alias: Alias::Union,
             entity: self.entity,
         };
         let dialect = self.binding.dialect();
-        let cells: Vec<String> = match outer {
-            Outer::Rows => select
-                .cell_columns()
-                .map(|column| {
-                    format!(
-                        "{}.{}",
-                        row.alias,
-                        text.verbatim(Cow::Owned(dialect.quote(column.name()).into_owned()))
-                    )
-                })
-                .chain(
-                    clauses
-                        .sort_keys
-                        .iter()
-                        .zip(select.capture_aliases)
-                        .map(|(term, alias)| format!("{} {alias}", text.sort_value(row, term))),
-                )
-                .collect(),
-            Outer::Identity => vec![SelectList::identity(&text, row)],
-        };
-        let union = text.verbatim(Cow::Owned(union));
+        let cells: Vec<String> =
+            match outer {
+                Outer::Rows => {
+                    select
+                        .cell_columns()
+                        .map(|column| {
+                            let quoted = dialect.quote(column.name()).into_owned();
+                            format!("{}.{}", row.alias, builder.verbatim(Cow::Owned(quoted)))
+                        })
+                        .chain(clauses.sort_keys.iter().zip(select.capture_aliases).map(
+                            |(term, alias)| format!("{} {alias}", builder.sort_value(row, term)),
+                        ))
+                        .collect()
+                }
+                Outer::Identity => vec![SelectList::identity(&builder, row)],
+            };
+        let union = builder.verbatim(Cow::Owned(union));
         let mut sql = format!(
             "select {} from {}",
             cells.join(", "),
@@ -271,12 +266,12 @@ impl<'m> Partitions<'_, 'm> {
             let _ = write!(
                 sql,
                 " where {}",
-                text.seek(row, clauses.sort_keys, nulls, false)
+                builder.seek(row, clauses.sort_keys, nulls, false)
             );
         }
-        sql.push_str(&text.order_by(row, clauses.sort_keys));
-        window(&text, &mut sql, clauses.window);
-        let (sql, outer) = text.finish(&sql);
+        sql.push_str(&builder.order_by(row, clauses.sort_keys));
+        window(&builder, &mut sql, clauses.window);
+        let (sql, outer) = builder.finish(&sql);
         placeholders.extend(outer);
         (sql, placeholders)
     }
@@ -290,67 +285,68 @@ impl<'m> Partitions<'_, 'm> {
         clauses: Clauses<'_>,
         select: &SelectList<'_, 'm>,
     ) -> (String, Vec<Placeholder<ReadInput>>) {
-        let text = Text::new(self.model, self.binding).reading_at(*clauses.temporal);
-        let root = text.row(self.entity);
-        let cells = select.branch(&text, root, 0, clauses.sort_keys);
-        let source = text.source(root);
+        let builder = SelectBuilder::new(self.model, self.binding).reading_at(*clauses.temporal);
+        let root = builder.row(self.entity);
+        let cells = select.branch(&builder, root, 0, clauses.sort_keys);
+        let source = builder.source(root);
         let unlocked = Clauses {
             lock: ReadLock::None,
             ..clauses
         };
         // Each branch binds the operands its narrowings keep, from the first.
-        let start = text.operands.get();
+        let start = builder.operands.get();
         let union = self
             .concretes
             .iter()
             .enumerate()
             .map(|(index, &concrete)| {
-                text.operands.set(start);
-                self.branch(&text, (index, concrete), &unlocked, None)
+                builder.operands.set(start);
+                self.branch(&builder, (index, concrete), &unlocked, None)
             })
             .collect::<Vec<_>>()
             .join(" union all ");
-        text.operands
+        builder
+            .operands
             .set(start + clauses.predicate.predicate.operands());
         let mut sql = format!(
             "select {cells} from {source} join ({union}) u on {}",
-            SelectList::join_back(&text, root, "u")
+            SelectList::join_back(&builder, root, "u")
         );
         if let Window::Stream { seek: Some(nulls) } = clauses.window {
             let _ = write!(
                 sql,
                 " where {}",
-                text.seek(root, clauses.sort_keys, nulls, false)
+                builder.seek(root, clauses.sort_keys, nulls, false)
             );
         }
-        sql.push_str(&text.order_by(root, clauses.sort_keys));
-        window(&text, &mut sql, clauses.window);
+        sql.push_str(&builder.order_by(root, clauses.sort_keys));
+        window(&builder, &mut sql, clauses.window);
         let _ = write!(
             sql,
             " {}",
             self.binding.dialect().shared_lock_clause(root.alias)
         );
-        text.finish(&sql)
+        builder.finish(&sql)
     }
 }
 
 /// The cap and offset `window` puts on a select.
-fn window(text: &Text<'_>, sql: &mut String, window: &Window) {
+fn window(builder: &SelectBuilder<'_>, sql: &mut String, window: &Window) {
     match window {
         Window::Whole => {}
         Window::Limit | Window::Stream { .. } => {
             let _ = write!(
                 sql,
                 " limit {}",
-                text.placeholder(Placeholder::Scalar(ReadInput::RowCount))
+                builder.placeholder(Placeholder::Scalar(ReadInput::RowCount))
             );
         }
         Window::LimitOffset => {
             let _ = write!(
                 sql,
                 " limit {} offset {}",
-                text.placeholder(Placeholder::Scalar(ReadInput::RowCount)),
-                text.placeholder(Placeholder::Scalar(ReadInput::Offset))
+                builder.placeholder(Placeholder::Scalar(ReadInput::RowCount)),
+                builder.placeholder(Placeholder::Scalar(ReadInput::Offset))
             );
         }
     }

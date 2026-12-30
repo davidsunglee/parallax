@@ -101,8 +101,9 @@ struct PageRequest {
 /// of the position asks over its own parent keys: the concretes it selects,
 /// the predicate its rows satisfy, for an included position the field
 /// whose value must be among the values its parent's objects hold, and the
-/// order its rows come in.
-#[derive(Debug, Clone, PartialEq)]
+/// order its rows come in. It is part of the key its statement's text is
+/// cached under, so it holds no value the statement binds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct TreePositionFetch {
     pub(crate) selection: ConcreteSelection,
     pub(crate) predicate: JoinedPredicate,
