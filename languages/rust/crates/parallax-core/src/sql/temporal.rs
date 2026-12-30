@@ -2,18 +2,18 @@
 //! put on each row alias that reads a temporal table, and the comparisons
 //! of an axis's endpoints they are written from.
 
-use super::text::{Row, Text};
+use super::text::{AliasedRow, SelectBuilder};
 use super::{Placeholder, ReadInput, WindowBound};
 use crate::model::TemporalDimension;
 use crate::object_query::{TemporalSelection, TemporalSelections};
 
 /// The terms `selections` put on `row`, Valid Time before Transaction Time,
-/// each placeholder pushed onto `text`'s stream as it is written: none for
+/// each placeholder pushed onto `builder`'s stream as it is written: none for
 /// a dimension the row's entity does not declare, or that a selection
 /// leaves unconditioned.
 pub(super) fn temporal_terms<'t>(
-    text: &Text<'t>,
-    row: Row<'t>,
+    builder: &SelectBuilder<'t>,
+    row: AliasedRow<'t>,
     selections: TemporalSelections<()>,
 ) -> Vec<String> {
     row.entity
@@ -22,17 +22,17 @@ pub(super) fn temporal_terms<'t>(
             let dimension = axis.dimension();
             let column = |name: &str| {
                 let field = row.entity.field_named(name);
-                field.map(|field| text.column(row, field))
+                field.map(|field| builder.column(row, field))
             };
             let start = column(axis.start().name())?;
             let end = column(axis.end().name())?;
             match selections.get(dimension)? {
                 TemporalSelection::Latest => {
-                    Some(open(&end, |placeholder| text.placeholder(placeholder)))
+                    Some(open(&end, |placeholder| builder.placeholder(placeholder)))
                 }
-                TemporalSelection::AsOf(()) => Some(containing(text, (&start, &end), dimension)),
+                TemporalSelection::AsOf(()) => Some(containing(builder, (&start, &end), dimension)),
                 TemporalSelection::Range((), ()) => {
-                    Some(overlapping(text, (&start, &end), dimension))
+                    Some(overlapping(builder, (&start, &end), dimension))
                 }
                 TemporalSelection::History => None,
             }
@@ -51,8 +51,12 @@ pub(super) fn open<Input>(
 
 /// The term of a row whose half-open interval on `dimension` holds the
 /// selection's instant: its start at or before it, its end after it.
-fn containing(text: &Text<'_>, (start, end): (&str, &str), dimension: TemporalDimension) -> String {
-    let instant = || text.placeholder(Placeholder::Scalar(ReadInput::Coordinate(dimension)));
+fn containing(
+    builder: &SelectBuilder<'_>,
+    (start, end): (&str, &str),
+    dimension: TemporalDimension,
+) -> String {
+    let instant = || builder.placeholder(Placeholder::Scalar(ReadInput::Coordinate(dimension)));
     format!("{start} <= {} and {end} > {}", instant(), instant())
 }
 
@@ -60,11 +64,12 @@ fn containing(text: &Text<'_>, (start, end): (&str, &str), dimension: TemporalDi
 /// range selection's window: its start before the window's end, its end
 /// after the window's start, binding the window's end first.
 fn overlapping(
-    text: &Text<'_>,
+    builder: &SelectBuilder<'_>,
     (start, end): (&str, &str),
     dimension: TemporalDimension,
 ) -> String {
-    let bound = |bound| text.placeholder(Placeholder::Scalar(ReadInput::Window(dimension, bound)));
+    let bound =
+        |bound| builder.placeholder(Placeholder::Scalar(ReadInput::Window(dimension, bound)));
     format!(
         "{start} < {} and {end} > {}",
         bound(WindowBound::End),

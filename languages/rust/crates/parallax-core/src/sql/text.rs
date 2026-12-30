@@ -64,7 +64,7 @@ impl std::fmt::Display for Alias {
     }
 }
 
-/// How an expression reads the value at a place.
+/// How an expression reads the value a reference names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Read {
     /// A document: a value object or a collection.
@@ -90,10 +90,13 @@ impl std::fmt::Display for Verbatim {
 }
 
 /// A piece of a statement's text while its aliases are numbered.
-enum Piece<'s> {
-    Text(&'s str),
-    Source(&'s str),
-    Reference(&'s str),
+enum TextPiece<'s> {
+    /// Text written as it is.
+    Literal(&'s str),
+    /// The alias a table source introduces.
+    AliasSource(&'s str),
+    /// The alias a column or a lock names.
+    AliasReference(&'s str),
 }
 
 /// `sql` with each alias marker replaced by its number in source order, and
@@ -102,35 +105,35 @@ fn numbered(sql: &str, verbatim: &[Cow<'_, str>]) -> String {
     let mut pieces = Vec::new();
     let mut rest = sql;
     while let Some(start) = rest.find([SOURCE, REFERENCE, VERBATIM]) {
-        pieces.push(Piece::Text(&rest[..start]));
+        pieces.push(TextPiece::Literal(&rest[..start]));
         let (marker, after) = rest[start..].split_at(1);
         let (held, tail) = after.split_once(CLOSE).unwrap_or_else(|| unreachable!());
         pieces.push(match marker.chars().next() {
-            Some(SOURCE) => Piece::Source(held),
-            Some(REFERENCE) => Piece::Reference(held),
+            Some(SOURCE) => TextPiece::AliasSource(held),
+            Some(REFERENCE) => TextPiece::AliasReference(held),
             _ => {
                 let text = held
                     .parse()
                     .ok()
                     .and_then(|index: usize| verbatim.get(index));
-                Piece::Text(text.unwrap_or_else(|| unreachable!()))
+                TextPiece::Literal(text.unwrap_or_else(|| unreachable!()))
             }
         });
         rest = tail;
     }
-    pieces.push(Piece::Text(rest));
+    pieces.push(TextPiece::Literal(rest));
     let order: Vec<&str> = pieces
         .iter()
         .filter_map(|piece| match piece {
-            Piece::Source(alias) => Some(*alias),
-            Piece::Text(_) | Piece::Reference(_) => None,
+            TextPiece::AliasSource(alias) => Some(*alias),
+            TextPiece::Literal(_) | TextPiece::AliasReference(_) => None,
         })
         .collect();
     let mut numbered = String::with_capacity(sql.len());
     for piece in pieces {
         match piece {
-            Piece::Text(text) => numbered.push_str(text),
-            Piece::Source(alias) | Piece::Reference(alias) => {
+            TextPiece::Literal(text) => numbered.push_str(text),
+            TextPiece::AliasSource(alias) | TextPiece::AliasReference(alias) => {
                 let number = order.iter().position(|source| *source == alias);
                 let _ = write!(numbered, "t{}", number.unwrap_or_else(|| unreachable!()));
             }
@@ -275,12 +278,12 @@ pub(super) fn key_join<'c>(
 
 /// A row a statement reads: the alias of its table source, and its entity.
 #[derive(Clone, Copy)]
-pub(super) struct Row<'m> {
+pub(super) struct AliasedRow<'m> {
     pub(super) alias: Alias,
     pub(super) entity: EntityMetadata<'m>,
 }
 
-impl Row<'_> {
+impl AliasedRow<'_> {
     /// Whether its concrete is known from where it is read, a partition of
     /// one variant's rows, rather than from its tag.
     pub(super) fn partitioned(&self) -> bool {
@@ -288,11 +291,12 @@ impl Row<'_> {
     }
 }
 
-/// What a read's text is written from: the model, its binding, the
-/// Temporal Selections of the row whose predicate it writes, the aliases
-/// handed out so far, the text it joins verbatim, and the placeholder of
-/// each `?` written so far, the predicate's operands counted among them.
-pub(super) struct Text<'t> {
+/// What one `select` of a read, and each nested one numbering its aliases
+/// with it, is written from: the model, its binding, the Temporal Selections
+/// of the row whose predicate it writes, the aliases handed out so far, the
+/// text it joins verbatim, and the placeholder of each `?` written so far,
+/// the predicate's operands counted among them.
+pub(super) struct SelectBuilder<'t> {
     pub(super) model: &'t DomainModel,
     pub(super) binding: &'t ResolvedBinding,
     temporal: TemporalSelections<()>,
@@ -308,7 +312,7 @@ pub(super) struct Text<'t> {
     pub(super) relations: Cell<usize>,
 }
 
-impl<'t> Text<'t> {
+impl<'t> SelectBuilder<'t> {
     pub(super) fn new(model: &'t DomainModel, binding: &'t ResolvedBinding) -> Self {
         Self {
             model,
@@ -323,7 +327,7 @@ impl<'t> Text<'t> {
         }
     }
 
-    /// This text writing the predicate of a row read at `temporal`, from
+    /// This builder writing the predicate of a row read at `temporal`, from
     /// which every row the predicate reaches derives its own selections.
     pub(super) fn reading_at(self, temporal: TemporalSelections<()>) -> Self {
         Self { temporal, ..self }
@@ -331,11 +335,11 @@ impl<'t> Text<'t> {
 
     /// The temporal terms of `row`, a row the predicate reaches, at the
     /// selections the read reaches its entity at.
-    pub(super) fn reached_terms(&self, row: Row<'t>) -> Vec<String> {
+    pub(super) fn reached_terms(&self, row: AliasedRow<'t>) -> Vec<String> {
         temporal_terms(self, row, self.temporal.reached(row.entity))
     }
 
-    /// The `?` of `placeholder`, which this text binds next.
+    /// The `?` of `placeholder`, which the text binds next.
     pub(super) fn placeholder(&self, placeholder: Placeholder<ReadInput>) -> &'static str {
         self.placeholders.borrow_mut().push(placeholder);
         "?"
@@ -362,8 +366,8 @@ impl<'t> Text<'t> {
         )
     }
 
-    pub(super) fn row(&self, entity: EntityMetadata<'t>) -> Row<'t> {
-        Row {
+    pub(super) fn row(&self, entity: EntityMetadata<'t>) -> AliasedRow<'t> {
+        AliasedRow {
             alias: self.alias(),
             entity,
         }
@@ -384,19 +388,19 @@ impl<'t> Text<'t> {
     }
 
     /// The table source introducing `row`.
-    pub(super) fn source(&self, row: Row<'_>) -> String {
+    pub(super) fn source(&self, row: AliasedRow<'_>) -> String {
         let table = table_reference(self.model, row.entity, self.binding);
         let table = self.verbatim(Cow::Borrowed(table));
         row.alias.introducing(&table.to_string())
     }
 
     /// `column` of `row`'s table, qualified by its alias.
-    pub(super) fn qualified(&self, row: Row<'t>, column: &'t Column) -> String {
+    pub(super) fn qualified(&self, row: AliasedRow<'t>, column: &'t Column) -> String {
         let column = self.binding.dialect().quote(column.name());
         format!("{}.{}", row.alias, self.verbatim(column))
     }
 
-    pub(super) fn column(&self, row: Row<'t>, field: FieldPosition) -> String {
+    pub(super) fn column(&self, row: AliasedRow<'t>, field: FieldPosition) -> String {
         field_column(row.entity, field)
             .map_or_else(String::new, |column| self.qualified(row, column))
     }
@@ -407,7 +411,7 @@ impl<'t> Text<'t> {
     /// every concrete at or below it stores in one column.
     pub(super) fn owned_column(
         &self,
-        row: Row<'t>,
+        row: AliasedRow<'t>,
         owner: EntityId,
         field: FieldPosition,
     ) -> String {
@@ -425,7 +429,7 @@ impl<'t> Text<'t> {
     /// their fields apart.
     fn placement(
         &self,
-        row: Row<'t>,
+        row: AliasedRow<'t>,
         owner: EntityId,
         field: FieldPosition,
     ) -> Option<FieldPlacement<'t>> {
@@ -445,7 +449,7 @@ impl<'t> Text<'t> {
     /// `path` into the document it holds, as `read` says.
     pub(super) fn field_value(
         &self,
-        row: Row<'t>,
+        row: AliasedRow<'t>,
         (owner, field): (EntityId, FieldPosition),
         path: &[Box<str>],
         read: Read,
@@ -502,12 +506,12 @@ impl<'t> Text<'t> {
     }
 
     /// The value `term` orders `row` by, as `read` says.
-    pub(super) fn sorted(&self, row: Row<'t>, term: &FieldSortKey, read: Read) -> String {
+    pub(super) fn sorted(&self, row: AliasedRow<'t>, term: &FieldSortKey, read: Read) -> String {
         self.field_value(row, (term.entity, term.field), &[], read)
     }
 
     /// The value `term` orders by, as an ordering and a seek compare it.
-    pub(super) fn sort_value(&self, row: Row<'t>, term: &FieldSortKey) -> String {
+    pub(super) fn sort_value(&self, row: AliasedRow<'t>, term: &FieldSortKey) -> String {
         let neutral_type = self
             .model
             .entity_by_id(term.entity)
@@ -517,7 +521,7 @@ impl<'t> Text<'t> {
     }
 
     /// The test of `row`'s tag against `guard`'s tags.
-    pub(super) fn tag_test(&self, row: Row<'t>, guard: &FamilyTags<'t>) -> String {
+    pub(super) fn tag_test(&self, row: AliasedRow<'t>, guard: &FamilyTags<'t>) -> String {
         let column = self.qualified(row, guard.column);
         let tags: Vec<&str> = guard
             .tags
@@ -537,7 +541,7 @@ impl<'t> Text<'t> {
 
     /// The `order by` clause sorting `row` by `order`, with its leading
     /// space, or nothing for no term.
-    pub(super) fn order_by(&self, row: Row<'t>, order: &[FieldSortKey]) -> String {
+    pub(super) fn order_by(&self, row: AliasedRow<'t>, order: &[FieldSortKey]) -> String {
         if order.is_empty() {
             return String::new();
         }
@@ -573,7 +577,7 @@ impl<'t> Text<'t> {
     /// it compares binds where it is written.
     pub(super) fn seek(
         &self,
-        row: Row<'t>,
+        row: AliasedRow<'t>,
         order: &[FieldSortKey],
         nulls: &[bool],
         ranged: bool,

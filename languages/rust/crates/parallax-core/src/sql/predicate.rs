@@ -3,12 +3,15 @@
 
 use std::fmt::Write as _;
 
-use super::text::{Alias, FamilyTags, Read, Row, Text, key_columns, shares_table, tag_guard};
+use super::text::{
+    Alias, AliasedRow, FamilyTags, Read, SelectBuilder, key_columns, shares_table, tag_guard,
+};
 use super::{Placeholder, ReadInput};
 use crate::document_codec::extracted_type;
 use crate::model::{EntityId, EntityMetadata};
 use crate::predicate::{
-    Comparison, JoinedPredicate, Place, PredicateShape, Quantifier, Reach, Source, Subject,
+    Comparison, JoinedPredicate, NavigatedRow, PredicateShape, Quantifier, ReferenceBase, Subject,
+    ValueReference,
 };
 use crate::relationship::RelationshipNavigation;
 use crate::value::{NeutralType, Value};
@@ -43,7 +46,7 @@ enum Membership<'m> {
 
 /// What `row` is of `concretes`: by its tag in a table its family shares,
 /// and otherwise by the one concrete whose table it is read from.
-fn membership<'m>(row: Row<'m>, concretes: &[EntityId]) -> Membership<'m> {
+fn membership<'m>(row: AliasedRow<'m>, concretes: &[EntityId]) -> Membership<'m> {
     let held = |concrete: EntityMetadata<'_>| concretes.contains(&concrete.id());
     if row.partitioned() {
         return if held(row.entity) {
@@ -63,20 +66,20 @@ fn membership<'m>(row: Row<'m>, concretes: &[EntityId]) -> Membership<'m> {
 /// reach, the derived relation of each of its owner results, and the
 /// element its quantifier binds, where it binds one.
 pub(super) struct ScopeRows<'m> {
-    row: Row<'m>,
-    joins: Vec<Row<'m>>,
+    row: AliasedRow<'m>,
+    joins: Vec<AliasedRow<'m>>,
     results: Vec<(String, Vec<String>)>,
     element: Option<Alias>,
 }
 
 impl<'m> ScopeRows<'m> {
-    fn reached(&self, from: Option<usize>) -> Row<'m> {
+    fn reached(&self, from: Option<usize>) -> AliasedRow<'m> {
         from.map_or(self.row, |join| self.joins[join])
     }
 }
 
-impl<'t> Text<'t> {
-    fn target(&self, navigation: RelationshipNavigation) -> Row<'t> {
+impl<'t> SelectBuilder<'t> {
+    fn target(&self, navigation: RelationshipNavigation) -> AliasedRow<'t> {
         self.row(self.model.entity_by_id(navigation.target_entity()))
     }
 
@@ -89,7 +92,7 @@ impl<'t> Text<'t> {
         &self,
         navigation: RelationshipNavigation,
         candidates: Option<&[EntityId]>,
-    ) -> Vec<(Row<'t>, Option<FamilyTags<'t>>)> {
+    ) -> Vec<(AliasedRow<'t>, Option<FamilyTags<'t>>)> {
         let target = self.model.entity_by_id(navigation.target_entity());
         let whole: Vec<EntityId>;
         let concretes = if let Some(candidates) = candidates {
@@ -116,8 +119,8 @@ impl<'t> Text<'t> {
     fn correlation(
         &self,
         navigation: RelationshipNavigation,
-        target: Row<'t>,
-        from: Row<'t>,
+        target: AliasedRow<'t>,
+        from: AliasedRow<'t>,
     ) -> String {
         format!(
             "{} = {}",
@@ -132,7 +135,11 @@ impl<'t> Text<'t> {
     /// every join continuing from it and the owner results of each, which
     /// name no relation: only a narrowing this branch answers false reads
     /// them.
-    pub(super) fn joins(&self, joined: &JoinedPredicate, row: Row<'t>) -> (String, ScopeRows<'t>) {
+    pub(super) fn joins(
+        &self,
+        joined: &JoinedPredicate,
+        row: AliasedRow<'t>,
+    ) -> (String, ScopeRows<'t>) {
         let mut rows = ScopeRows {
             row,
             joins: Vec::with_capacity(joined.joins.len()),
@@ -203,7 +210,7 @@ impl<'t> Text<'t> {
     /// takes among the scope's.
     fn owner_results(
         &self,
-        owner: Row<'t>,
+        owner: AliasedRow<'t>,
         results: &crate::predicate::OwnerResults,
     ) -> ((String, Vec<String>), String) {
         let row = self.row(owner.entity);
@@ -215,7 +222,7 @@ impl<'t> Text<'t> {
                 .collect::<Vec<_>>(),
             results.cells.len(),
         );
-        let scope = ScopeRows {
+        let rows = ScopeRows {
             row,
             joins: Vec::new(),
             results: Vec::new(),
@@ -229,11 +236,11 @@ impl<'t> Text<'t> {
                 let name = self.verbatim(name.clone().into());
                 self.operands.set(base + cell.operand);
                 let joined = JoinedPredicate::unjoined(cell.quantifier.clone());
-                let scoped = Scoped {
-                    rows: &scope,
+                let scope = AliasedScope {
+                    rows: &rows,
                     joined: &joined,
                 };
-                let value = self.unknown_as_false(|| self.term(&cell.quantifier, &scoped));
+                let value = self.unknown_as_false(|| self.term(&cell.quantifier, &scope));
                 format!("{value} {name}")
             }))
             .collect();
@@ -258,23 +265,23 @@ impl<'t> Text<'t> {
 
     /// The `on` terms of the join `join` and every join it continues from,
     /// in join order: each one's correlation and its temporal terms.
-    fn joined_through(&self, scoped: &Scoped<'_, 't>, join: usize) -> String {
+    fn joined_through(&self, scope: &AliasedScope<'_, 't>, join: usize) -> String {
         let mut chain = Vec::new();
         let mut next = Some(join);
         while let Some(index) = next {
             chain.push(index);
-            next = scoped.joined.joins[index].from;
+            next = scope.joined.joins[index].from;
         }
         chain
             .into_iter()
             .rev()
             .flat_map(|index| {
-                let join = scoped.joined.joins[index];
-                let target = scoped.rows.joins[index];
+                let join = scope.joined.joins[index];
+                let target = scope.rows.joins[index];
                 std::iter::once(self.correlation(
                     join.navigation,
                     target,
-                    scoped.rows.reached(join.from),
+                    scope.rows.reached(join.from),
                 ))
                 .chain(self.reached_terms(target))
             })
@@ -284,24 +291,24 @@ impl<'t> Text<'t> {
 
     /// `shape` as one term of a junction, where a constant reads as a
     /// comparison that is always or never true.
-    pub(super) fn term(&self, shape: &PredicateShape, rows: &Scoped<'_, 't>) -> String {
+    pub(super) fn term(&self, shape: &PredicateShape, scope: &AliasedScope<'_, 't>) -> String {
         match shape {
             PredicateShape::Constant(true) => "1 = 1".to_owned(),
             PredicateShape::Constant(false) => "1 = 0".to_owned(),
-            PredicateShape::Compare(operator, subject) => self.compare(*operator, subject, rows),
-            PredicateShape::Between(subject) => self.between(subject, rows),
+            PredicateShape::Compare(operator, subject) => self.compare(*operator, subject, scope),
+            PredicateShape::Between(subject) => self.between(subject, scope),
             PredicateShape::NullCheck { subject, is_null } => {
-                self.null_check(subject, *is_null, rows)
+                self.null_check(subject, *is_null, scope)
             }
             PredicateShape::Match {
                 subject,
                 negated,
                 case_insensitive,
                 escaped,
-            } => self.matched(subject, *negated, *case_insensitive, *escaped, rows),
-            PredicateShape::Membership { subject, negated } => self.is_in(subject, *negated, rows),
+            } => self.matched(subject, *negated, *case_insensitive, *escaped, scope),
+            PredicateShape::Membership { subject, negated } => self.is_in(subject, *negated, scope),
             PredicateShape::EmptyMembership { subject, negated } => {
-                self.is_in_none(subject, *negated, rows)
+                self.is_in_none(subject, *negated, scope)
             }
             PredicateShape::Elements {
                 quantifier,
@@ -312,9 +319,11 @@ impl<'t> Text<'t> {
                 *quantifier,
                 collection,
                 (condition.as_deref(), *contained),
-                rows,
+                scope,
             ),
-            PredicateShape::Occupied { place, negated } => self.occupied(place, *negated, rows),
+            PredicateShape::Occupied { reference, negated } => {
+                self.occupied(reference, *negated, scope)
+            }
             PredicateShape::OwnerResult {
                 results,
                 cell,
@@ -322,7 +331,7 @@ impl<'t> Text<'t> {
                 operands,
             } => {
                 self.skip(*operands);
-                let (relation, columns) = &rows.rows.results[*results];
+                let (relation, columns) = &scope.rows.results[*results];
                 format!(
                     "coalesce({relation}.{}, {})",
                     columns[*cell],
@@ -331,68 +340,70 @@ impl<'t> Text<'t> {
             }
             PredicateShape::And(operands) => operands
                 .iter()
-                .map(|operand| self.term(operand, rows))
+                .map(|operand| self.term(operand, scope))
                 .collect::<Vec<_>>()
                 .join(" and "),
             PredicateShape::Or(operands) => operands
                 .iter()
-                .map(|operand| self.term(operand, rows))
+                .map(|operand| self.term(operand, scope))
                 .collect::<Vec<_>>()
                 .join(" or "),
             PredicateShape::Not(operand) => {
                 self.negations.set(self.negations.get() + 1);
-                let negated = format!("not {}", self.whole(operand, rows));
+                let negated = format!("not {}", self.whole(operand, scope));
                 self.negations.set(self.negations.get() - 1);
                 negated
             }
-            PredicateShape::Group(operand) => format!("({})", self.term(operand, rows)),
+            PredicateShape::Group(operand) => format!("({})", self.term(operand, scope)),
             PredicateShape::Quantified {
                 quantifier,
-                reach,
+                row: navigated,
                 navigation,
                 candidates,
                 condition,
             } => self.quantified(
                 *quantifier,
-                reach,
+                navigated,
                 (*navigation, candidates.as_deref()),
                 condition.as_deref(),
-                rows,
+                scope,
             ),
             PredicateShape::Narrow { concretes, operand } => {
-                self.narrow(concretes, operand, rows, true)
+                self.narrow(concretes, operand, scope, true)
             }
             PredicateShape::TargetNarrow {
-                reach,
+                row: navigated,
                 concretes,
                 condition,
                 ..
-            } => self.target_narrow(reach, concretes, condition.as_deref(), rows),
+            } => self.target_narrow(navigated, concretes, condition.as_deref(), scope),
             PredicateShape::Presence {
-                reach,
+                row: navigated,
                 navigation,
                 condition,
                 negated,
                 joined,
             } => {
+                let condition = condition.as_deref();
                 if let Some(join) = joined {
-                    return self.joined_presence(
-                        rows.rows.joins[*join],
-                        condition.as_deref(),
-                        *negated,
-                    );
+                    return self.joined_presence(scope.rows.joins[*join], condition, *negated);
                 }
-                self.presence(reach, *navigation, condition.as_deref(), *negated, rows)
+                self.presence(navigated, *navigation, condition, *negated, scope)
             }
         }
     }
 
-    /// Whether a single value object is present at `place`, or where
+    /// Whether the single value object `reference` names is present, or where
     /// `negated` absent: an object there, never unknown.
-    fn occupied(&self, place: &Place, negated: bool, rows: &Scoped<'_, 't>) -> String {
-        let present = self.placed(
-            place,
-            rows,
+    fn occupied(
+        &self,
+        reference: &ValueReference,
+        negated: bool,
+        scope: &AliasedScope<'_, 't>,
+    ) -> String {
+        let present = self.referenced(
+            reference,
+            scope,
             Absence::Default("false"),
             0,
             &|value| {
@@ -409,13 +420,18 @@ impl<'t> Text<'t> {
         }
     }
     /// `subject` compared to its operand by `operator`.
-    fn compare(&self, operator: Comparison, subject: &Subject, rows: &Scoped<'_, 't>) -> String {
-        let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+    fn compare(
+        &self,
+        operator: Comparison,
+        subject: &Subject,
+        scope: &AliasedScope<'_, 't>,
+    ) -> String {
+        let value = self.subject(subject, Read::Compared(subject.neutral_type), scope);
         let operand = self.compared_operand(subject);
         // A value object's field keeps the negated equality an inequality of
         // its value is.
         match operator {
-            Comparison::NotEq if !subject.place.path.is_empty() => {
+            Comparison::NotEq if !subject.reference.path.is_empty() => {
                 format!("not {value} = {operand}")
             }
             _ => format!("{value} {} {operand}", comparator(operator)),
@@ -423,8 +439,8 @@ impl<'t> Text<'t> {
     }
 
     /// `subject` between its two operands.
-    fn between(&self, subject: &Subject, rows: &Scoped<'_, 't>) -> String {
-        let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+    fn between(&self, subject: &Subject, scope: &AliasedScope<'_, 't>) -> String {
+        let value = self.subject(subject, Read::Compared(subject.neutral_type), scope);
         let lower = self.compared_operand(subject);
         format!(
             "{value} between {lower} and {}",
@@ -433,8 +449,8 @@ impl<'t> Text<'t> {
     }
 
     /// Whether `subject` is null, or where `is_null` is false not null.
-    fn null_check(&self, subject: &Subject, is_null: bool, rows: &Scoped<'_, 't>) -> String {
-        let check = format!("{} is null", self.subject(subject, Read::Text, rows));
+    fn null_check(&self, subject: &Subject, is_null: bool, scope: &AliasedScope<'_, 't>) -> String {
+        let check = format!("{} is null", self.subject(subject, Read::Text, scope));
         if is_null {
             check
         } else {
@@ -444,8 +460,8 @@ impl<'t> Text<'t> {
 
     /// Whether `subject` is one of its operand's values, or where `negated`
     /// none of them.
-    fn is_in(&self, subject: &Subject, negated: bool, rows: &Scoped<'_, 't>) -> String {
-        let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+    fn is_in(&self, subject: &Subject, negated: bool, scope: &AliasedScope<'_, 't>) -> String {
+        let value = self.subject(subject, Read::Compared(subject.neutral_type), scope);
         let (element, operand) = self.compared(subject);
         let membership = self.membership(&value, element, Placeholder::Array(element, operand));
         if negated {
@@ -458,8 +474,8 @@ impl<'t> Text<'t> {
     /// Membership of `subject` in no value, or where `negated` its negation.
     /// An empty array would be false for a null subject too, and its
     /// negation would select that row.
-    fn is_in_none(&self, subject: &Subject, negated: bool, rows: &Scoped<'_, 't>) -> String {
-        let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+    fn is_in_none(&self, subject: &Subject, negated: bool, scope: &AliasedScope<'_, 't>) -> String {
+        let value = self.subject(subject, Read::Compared(subject.neutral_type), scope);
         let membership = format!("({value} is null and null)");
         if negated {
             format!("not {membership}")
@@ -476,9 +492,9 @@ impl<'t> Text<'t> {
         negated: bool,
         case_insensitive: bool,
         escaped: bool,
-        rows: &Scoped<'_, 't>,
+        scope: &AliasedScope<'_, 't>,
     ) -> String {
-        let subject = self.subject(subject, Read::Text, rows);
+        let subject = self.subject(subject, Read::Text, scope);
         let pattern = self.operand();
         let (subject, pattern) = if case_insensitive {
             (format!("lower({subject})"), format!("lower({pattern})"))
@@ -491,22 +507,22 @@ impl<'t> Text<'t> {
     }
 
     /// The test that the relationship `navigation` reaches a row from the
-    /// row `reach` leads to, making `condition` true where it states one,
+    /// row `navigated` names, making `condition` true where it states one,
     /// or, `negated`, that it reaches none.
     fn presence(
         &self,
-        reach: &Reach,
+        navigated: &NavigatedRow,
         navigation: RelationshipNavigation,
         condition: Option<&JoinedPredicate>,
         negated: bool,
-        rows: &Scoped<'_, 't>,
+        scope: &AliasedScope<'_, 't>,
     ) -> String {
-        let present = |row: Row<'t>| {
+        let present = |row: AliasedRow<'t>| {
             let exists = self.exists(navigation, row, None, condition, false);
             exists.unwrap_or_else(|| "1 = 0".to_owned())
         };
         let binds = condition.map_or(0, |condition| condition.predicate.operands());
-        let present = self.reaching(reach, rows, &present, Absence::Default("false"), binds);
+        let present = self.reaching(navigated, scope, &present, Absence::Default("false"), binds);
         match (negated, present.as_str()) {
             (true, "1 = 0") => "1 = 1".to_owned(),
             (true, _) => format!("not {present}"),
@@ -520,12 +536,12 @@ impl<'t> Text<'t> {
     fn quantified(
         &self,
         quantifier: Quantifier,
-        reach: &Reach,
+        navigated: &NavigatedRow,
         (navigation, candidates): (RelationshipNavigation, Option<&[EntityId]>),
         condition: Option<&JoinedPredicate>,
-        rows: &Scoped<'_, 't>,
+        scope: &AliasedScope<'_, 't>,
     ) -> String {
-        let quantify = |row: Row<'t>| {
+        let quantify = |row: AliasedRow<'t>| {
             let exists = self.exists(
                 navigation,
                 row,
@@ -546,7 +562,7 @@ impl<'t> Text<'t> {
             "true"
         };
         let binds = condition.map_or(0, |condition| condition.predicate.operands());
-        self.reaching(reach, rows, &quantify, Absence::Default(empty), binds)
+        self.reaching(navigated, scope, &quantify, Absence::Default(empty), binds)
     }
 
     /// The narrowing of the scope's row to `concretes` where `operand`
@@ -558,24 +574,24 @@ impl<'t> Text<'t> {
         &self,
         concretes: &[EntityId],
         operand: &PredicateShape,
-        rows: &Scoped<'_, 't>,
+        scope: &AliasedScope<'_, 't>,
         grouped: bool,
     ) -> String {
         let unconditional = *operand == PredicateShape::Constant(true);
-        match membership(rows.rows.row, concretes) {
+        match membership(scope.rows.row, concretes) {
             Membership::Tested(guard) if !unconditional => {
-                let operand = self.conjunct(operand, rows);
-                let narrowed = format!("{operand} and {}", self.tag_test(rows.rows.row, &guard));
+                let operand = self.conjunct(operand, scope);
+                let narrowed = format!("{operand} and {}", self.tag_test(scope.rows.row, &guard));
                 if grouped {
                     format!("({narrowed})")
                 } else {
                     narrowed
                 }
             }
-            Membership::Tested(guard) => self.tag_test(rows.rows.row, &guard),
+            Membership::Tested(guard) => self.tag_test(scope.rows.row, &guard),
             Membership::Always if unconditional => "1 = 1".to_owned(),
-            Membership::Always if grouped => self.whole(operand, rows),
-            Membership::Always => self.term(operand, rows),
+            Membership::Always if grouped => self.whole(operand, scope),
+            Membership::Always => self.term(operand, scope),
             Membership::Never => {
                 self.skip(operand.operands());
                 "1 = 0".to_owned()
@@ -583,7 +599,7 @@ impl<'t> Text<'t> {
         }
     }
 
-    /// The narrowing of the to-one target `reach` leads to: present, one of
+    /// The narrowing of the to-one target `navigated` names: present, one of
     /// `concretes`, and making `condition` true where it states one. A
     /// joined target is tested at its row; otherwise each navigation's subquery
     /// selects the test, which an absent target answers false, and with a
@@ -591,27 +607,27 @@ impl<'t> Text<'t> {
     /// target's unknown stays apart from an absent one.
     fn target_narrow(
         &self,
-        reach: &Reach,
+        navigated: &NavigatedRow,
         concretes: &[EntityId],
         condition: Option<&JoinedPredicate>,
-        rows: &Scoped<'_, 't>,
+        scope: &AliasedScope<'_, 't>,
     ) -> String {
         let dialect = self.binding.dialect();
-        let operand = |row: Row<'t>, condition: &JoinedPredicate| {
-            let scope = ScopeRows {
+        let operand = |row: AliasedRow<'t>, condition: &JoinedPredicate| {
+            let rows = ScopeRows {
                 row,
                 joins: Vec::new(),
                 results: Vec::new(),
                 element: None,
             };
-            let scoped = Scoped {
-                rows: &scope,
+            let scope = AliasedScope {
+                rows: &rows,
                 joined: condition,
             };
-            self.term(&condition.predicate, &scoped)
+            self.term(&condition.predicate, &scope)
         };
-        if let Reach::Joined(join) = reach {
-            let row = rows.rows.joins[*join];
+        if let NavigatedRow::Joined(join) = navigated {
+            let row = scope.rows.joins[*join];
             let key = row.entity.key_fields().next();
             let key = key.unwrap_or_else(|| unreachable!());
             let present = format!("not {} is null", self.column(row, key));
@@ -631,7 +647,7 @@ impl<'t> Text<'t> {
                 ),
             };
         }
-        let at = |row: Row<'t>| {
+        let at = |row: AliasedRow<'t>| {
             let membership = membership(row, concretes);
             let Some(condition) = condition else {
                 return match membership {
@@ -655,12 +671,12 @@ impl<'t> Text<'t> {
             dialect.boolean_envelope(&answer)
         };
         let Some(binds) = condition.map(|condition| condition.predicate.operands()) else {
-            return self.reaching(reach, rows, &at, Absence::Default("false"), 0);
+            return self.reaching(navigated, scope, &at, Absence::Default("false"), 0);
         };
         let absent = dialect.boolean_envelope("false");
         dialect.boolean_unenveloped(&self.reaching(
-            reach,
-            rows,
+            navigated,
+            scope,
             &at,
             Absence::Default(&absent),
             binds,
@@ -669,42 +685,42 @@ impl<'t> Text<'t> {
 
     /// `shape` as the whole condition of a select, where a narrowing needs
     /// no parentheses of its own.
-    pub(super) fn top(&self, shape: &PredicateShape, rows: &Scoped<'_, 't>) -> String {
+    pub(super) fn top(&self, shape: &PredicateShape, scope: &AliasedScope<'_, 't>) -> String {
         match shape {
             PredicateShape::Narrow { concretes, operand } => {
-                self.narrow(concretes, operand, rows, false)
+                self.narrow(concretes, operand, scope, false)
             }
-            shape => self.term(shape, rows),
+            shape => self.term(shape, scope),
         }
     }
 
     /// `shape` as one term that no neighbouring operator re-associates: a
     /// junction in parentheses.
-    fn whole(&self, shape: &PredicateShape, rows: &Scoped<'_, 't>) -> String {
+    fn whole(&self, shape: &PredicateShape, scope: &AliasedScope<'_, 't>) -> String {
         match shape {
             PredicateShape::And(_) | PredicateShape::Or(_) => {
-                format!("({})", self.term(shape, rows))
+                format!("({})", self.term(shape, scope))
             }
-            shape => self.term(shape, rows),
+            shape => self.term(shape, scope),
         }
     }
 
     /// `shape` conjoined beside another term: a disjunction in parentheses,
     /// so the conjunction cannot re-associate into its last branch.
-    fn conjunct(&self, shape: &PredicateShape, rows: &Scoped<'_, 't>) -> String {
+    fn conjunct(&self, shape: &PredicateShape, scope: &AliasedScope<'_, 't>) -> String {
         match shape {
-            PredicateShape::Or(_) => format!("({})", self.term(shape, rows)),
-            shape => self.term(shape, rows),
+            PredicateShape::Or(_) => format!("({})", self.term(shape, scope)),
+            shape => self.term(shape, scope),
         }
     }
 
-    /// The value an operation reads at `subject`'s place as `read` says:
-    /// of the row it reaches, and past a navigation without candidates a
-    /// null of its type; or of the element its quantifier binds.
-    fn subject(&self, subject: &Subject, read: Read, rows: &Scoped<'_, 't>) -> String {
-        let unknown = match (&subject.place.source, read) {
-            (Source::Field(field), _)
-                if subject.place.path.is_empty() && !self.resident(&subject.place) =>
+    /// The value `subject`'s reference names, read as `read` says: of the
+    /// row it reaches, and past a navigation without candidates a null of its
+    /// type; or of the element its quantifier binds.
+    fn subject(&self, subject: &Subject, read: Read, scope: &AliasedScope<'_, 't>) -> String {
+        let unknown = match (&subject.reference.base, read) {
+            (ReferenceBase::Field(field), _)
+                if subject.reference.path.is_empty() && !self.resident(&subject.reference) =>
             {
                 let attribute = self.model.entity_by_id(field.owner).field(field.position);
                 self.dialect()
@@ -715,13 +731,13 @@ impl<'t> Text<'t> {
             }
             _ => self.dialect().typed_null(NeutralType::String, None),
         };
-        if subject.place.source == Source::Element && subject.place.path.is_empty() {
-            let element = rows.rows.element.unwrap_or_else(|| unreachable!());
+        if subject.reference.base == ReferenceBase::Element && subject.reference.path.is_empty() {
+            let element = scope.rows.element.unwrap_or_else(|| unreachable!());
             return self.scalar_element(element, subject.neutral_type, read);
         }
-        self.placed(
-            &subject.place,
-            rows,
+        self.referenced(
+            &subject.reference,
+            scope,
             Absence::Unknown(&unknown),
             0,
             &|value| value.to_owned(),
@@ -729,40 +745,48 @@ impl<'t> Text<'t> {
         )
     }
 
-    /// What `at` answers of the value at `place`, read as `read` says: at
-    /// the row its field's reach reaches, as [`reaching`](Self::reaching)
-    /// says, answering as `absence` says past a navigation reaching no
-    /// row, or at the element its quantifier binds. `at` binds `binds`
-    /// operands.
-    fn placed(
+    /// What `at` answers of the value `reference` names, read as `read` says:
+    /// at its field's row, as [`reaching`](Self::reaching) says, answering as
+    /// `absence` says past a navigation reaching no row, or at the element its
+    /// quantifier binds. `at` binds `binds` operands.
+    fn referenced(
         &self,
-        place: &Place,
-        rows: &Scoped<'_, 't>,
+        reference: &ValueReference,
+        scope: &AliasedScope<'_, 't>,
         absence: Absence<'_>,
         binds: usize,
         at: &dyn Fn(&str) -> String,
         read: Read,
     ) -> String {
-        match &place.source {
-            Source::Element => {
-                let element = rows.rows.element.unwrap_or_else(|| unreachable!());
+        match &reference.base {
+            ReferenceBase::Element => {
+                let element = scope.rows.element.unwrap_or_else(|| unreachable!());
                 let value = format!("{element}.value");
-                let segments: Vec<&str> = place.path.iter().map(AsRef::as_ref).collect();
+                let segments: Vec<&str> = reference.path.iter().map(AsRef::as_ref).collect();
                 at(&self.document_value(&value, &segments, read))
             }
-            Source::Field(field) => self.reaching(
-                &field.reach,
-                rows,
-                &|row| at(&self.field_value(row, (field.owner, field.position), &place.path, read)),
-                absence,
-                binds,
-            ),
+            ReferenceBase::Field(field) => {
+                self.reaching(
+                    &field.row,
+                    scope,
+                    &|row| {
+                        at(&self.field_value(
+                            row,
+                            (field.owner, field.position),
+                            &reference.path,
+                            read,
+                        ))
+                    },
+                    absence,
+                    binds,
+                )
+            }
         }
     }
 
-    /// Whether `place` reads a value a document holds.
-    fn resident(&self, place: &Place) -> bool {
-        place.resident(|owner| self.model.entity_by_id(owner))
+    /// Whether `reference` names a value a document holds.
+    fn resident(&self, reference: &ValueReference) -> bool {
+        reference.resident(|owner| self.model.entity_by_id(owner))
     }
 
     /// The type the next operand, compared with `subject`, binds in, and
@@ -770,7 +794,7 @@ impl<'t> Text<'t> {
     /// `subject` reads one, its declared type otherwise.
     fn compared(&self, subject: &Subject) -> (NeutralType, ReadInput) {
         match self.next_operand() {
-            ReadInput::Operand(operand) if self.resident(&subject.place) => (
+            ReadInput::Operand(operand) if self.resident(&subject.reference) => (
                 extracted_type(subject.neutral_type),
                 ReadInput::Extracted(operand),
             ),
@@ -795,9 +819,9 @@ impl<'t> Text<'t> {
     fn elements(
         &self,
         quantifier: Quantifier,
-        collection: &Place,
+        collection: &ValueReference,
         (condition, contained): (Option<&PredicateShape>, bool),
-        rows: &Scoped<'_, 't>,
+        scope: &AliasedScope<'_, 't>,
     ) -> String {
         let dialect = self.dialect();
         let quantify = |document: &str| {
@@ -816,18 +840,18 @@ impl<'t> Text<'t> {
             let element = self.alias();
             let source = element.introducing(&dialect.array_elements(&guard));
             let interior = condition.map(|condition| {
-                let scope = ScopeRows {
-                    row: rows.rows.row,
+                let rows = ScopeRows {
+                    row: scope.rows.row,
                     joins: Vec::new(),
                     results: Vec::new(),
                     element: Some(element),
                 };
                 let joined = JoinedPredicate::unjoined(condition.clone());
-                let scoped = Scoped {
-                    rows: &scope,
+                let scope = AliasedScope {
+                    rows: &rows,
                     joined: &joined,
                 };
-                self.unknown_as_false(|| self.term(condition, &scoped))
+                self.unknown_as_false(|| self.term(condition, &scope))
             });
             match (quantifier, interior) {
                 (Quantifier::All, Some(interior)) => {
@@ -850,9 +874,9 @@ impl<'t> Text<'t> {
             condition.map_or(0, PredicateShape::operands)
         };
         let start = self.operands.get();
-        let answer = self.placed(
+        let answer = self.referenced(
             collection,
-            rows,
+            scope,
             Absence::Default(default),
             binds,
             &|document| {
@@ -865,7 +889,7 @@ impl<'t> Text<'t> {
         answer
     }
 
-    /// What `at` answers at the row `reach` reaches. Through navigations each
+    /// What `at` answers at the row `navigated` names. Through navigations each
     /// is a correlated scalar subquery selecting the next, so it asserts its
     /// own cardinality where it is evaluated, and answers as `absence` says
     /// where a navigation reaches no row. The text then continues past the
@@ -873,20 +897,20 @@ impl<'t> Text<'t> {
     /// leaves unwritten.
     fn reaching(
         &self,
-        reach: &Reach,
-        rows: &Scoped<'_, 't>,
-        at: &dyn Fn(Row<'t>) -> String,
+        navigated: &NavigatedRow,
+        scope: &AliasedScope<'_, 't>,
+        at: &dyn Fn(AliasedRow<'t>) -> String,
         absence: Absence<'_>,
         binds: usize,
     ) -> String {
         let start = self.operands.get();
-        let answer = match reach {
-            Reach::Row => at(rows.rows.row),
-            Reach::Joined(join) => at(rows.rows.joins[*join]),
-            Reach::Navigations { from, navigations } => {
-                let confined = from.map(|join| move || self.joined_through(rows, join));
+        let answer = match navigated {
+            NavigatedRow::Scope => at(scope.rows.row),
+            NavigatedRow::Joined(join) => at(scope.rows.joins[*join]),
+            NavigatedRow::Navigations { from, navigations } => {
+                let confined = from.map(|join| move || self.joined_through(scope, join));
                 let confined = confined.as_ref().map(|terms| terms as &dyn Fn() -> String);
-                let from = rows.rows.reached(*from);
+                let from = scope.rows.reached(*from);
                 self.scalar(from, navigations, confined, at, absence)
             }
         };
@@ -901,10 +925,10 @@ impl<'t> Text<'t> {
     /// written where each candidate binds them.
     fn scalar(
         &self,
-        from: Row<'t>,
+        from: AliasedRow<'t>,
         navigations: &[RelationshipNavigation],
         confined: Option<&dyn Fn() -> String>,
-        at: &dyn Fn(Row<'t>) -> String,
+        at: &dyn Fn(AliasedRow<'t>) -> String,
         absence: Absence<'_>,
     ) -> String {
         let (navigation, rest) = navigations.split_first().unwrap_or_else(|| unreachable!());
@@ -954,7 +978,7 @@ impl<'t> Text<'t> {
     fn exists(
         &self,
         navigation: RelationshipNavigation,
-        from: Row<'t>,
+        from: AliasedRow<'t>,
         candidates: Option<&[EntityId]>,
         condition: Option<&JoinedPredicate>,
         counterexample: bool,
@@ -969,16 +993,16 @@ impl<'t> Text<'t> {
                 let correlation = self.correlation(navigation, target, from);
                 let interior = |condition: &JoinedPredicate| {
                     let (joins, rows) = self.joins(condition, target);
-                    let scoped = Scoped {
+                    let scope = AliasedScope {
                         rows: &rows,
                         joined: condition,
                     };
                     let interior = if counterexample {
-                        format!("not ({}) is true", self.top(&condition.predicate, &scoped))
+                        format!("not ({}) is true", self.top(&condition.predicate, &scope))
                     } else if let PredicateShape::Narrow { .. } = condition.predicate {
-                        self.top(&condition.predicate, &scoped)
+                        self.top(&condition.predicate, &scope)
                     } else {
-                        self.conjunct(&condition.predicate, &scoped)
+                        self.conjunct(&condition.predicate, &scope)
                     };
                     (joins, Some(interior))
                 };
@@ -1010,7 +1034,7 @@ impl<'t> Text<'t> {
     /// is not null, and a match is tested for truth beneath that presence.
     fn joined_presence(
         &self,
-        target: Row<'t>,
+        target: AliasedRow<'t>,
         condition: Option<&JoinedPredicate>,
         negated: bool,
     ) -> String {
@@ -1030,13 +1054,13 @@ impl<'t> Text<'t> {
             results: Vec::new(),
             element: None,
         };
-        let scoped = Scoped {
+        let scope = AliasedScope {
             rows: &rows,
             joined: condition,
         };
         let present = format!(
             "case when {absent} then false else ({}) is true end",
-            self.term(&condition.predicate, &scoped)
+            self.term(&condition.predicate, &scope)
         );
         if negated {
             format!("not {present}")
@@ -1066,7 +1090,7 @@ fn result_columns(keys: &[&str], count: usize) -> Vec<String> {
 }
 
 /// A scope's rows beside the joined predicate whose joins reach them.
-pub(super) struct Scoped<'r, 'm> {
+pub(super) struct AliasedScope<'r, 'm> {
     pub(super) rows: &'r ScopeRows<'m>,
     pub(super) joined: &'r JoinedPredicate,
 }

@@ -13,11 +13,8 @@ use std::sync::Arc;
 
 use crate::cache::LruCache;
 use crate::database_binding::ResolvedBinding;
-use crate::inheritance::ConcreteSelection;
 use crate::model::{DomainModel, EntityId, FieldPosition};
-use crate::object_query::{FieldSortKey, TemporalSelections};
 use crate::planned_step::{PlannedStep, StepKind};
-use crate::predicate::JoinedPredicate;
 use crate::read_planning::{ReadPlan, TreePositionFetch};
 use crate::row::{FetchedCell, FieldSet};
 pub(crate) use crate::storage_layout::MappedConcrete;
@@ -26,39 +23,24 @@ pub(crate) use placeholder::{
     InputSupplier, Placeholder, ReadInput, ReadInputs, WindowBound, WriteInput, binds,
 };
 use read::{Clauses, render_read};
-use write::{Write, render_grouped, render_write};
+use write::{render_grouped, render_write};
 
 /// Everything a statement's text depends on, and nothing else: a read's
 /// lock is resolved before its shape exists.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "each read's statement builds one, and a boxed fetch would allocate for it"
+)]
 pub(crate) enum StatementShape {
+    /// Takes `fetch`, returning `window` of its rows.
     Read {
-        selection: ConcreteSelection,
-        predicate: JoinedPredicate,
-        /// The field an included position's rows are matched on against
-        /// its parent's keys.
-        parent_keys: Option<FieldPosition>,
-        sort_keys: Arc<[FieldSortKey]>,
-        /// The Temporal Selections its rows are read at, instants left out,
-        /// so one template serves every instant.
-        temporal: TemporalSelections<()>,
+        fetch: TreePositionFetch,
         window: Window,
         lock: ReadLock,
     },
-    /// Opens rows holding their keys and these fields.
-    Insert {
-        entity: EntityId,
-        stated: FieldSet,
-        rows: Rows,
-    },
-    /// Assigns fields of the rows it addresses.
-    Update {
-        entity: EntityId,
-        assigned: Assigned,
-        address: Address,
-    },
-    /// Removes the rows it addresses.
-    Delete { entity: EntityId, address: Address },
+    /// Makes `write` on rows of `entity`, and answers how many it wrote.
+    Write { entity: EntityId, write: WriteShape },
     /// Applies like keyed effects with one source row each, joined to the
     /// rows they address on the whole key, on a milestone's axis ends where
     /// they address `milestone`s, and where they gate, on the gate field:
@@ -70,6 +52,30 @@ pub(crate) enum StatementShape {
         gate: Option<FieldPosition>,
         milestone: bool,
     },
+}
+
+/// What a write does to its entity's rows: those it opens or addresses, and
+/// the fields it states of them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum WriteShape {
+    /// Opens rows holding their keys and the `stated` fields: one row where
+    /// `form` binds values, and any number where it binds arrays.
+    Insert { stated: FieldSet, form: BindForm },
+    /// Assigns fields of the rows it addresses.
+    Update {
+        assigned: Assigned,
+        address: Address,
+    },
+    /// Removes the rows it addresses.
+    Delete { address: Address },
+}
+
+/// How a write binds each column's values: one value, or an array of each
+/// step's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum BindForm {
+    Scalar,
+    Array,
 }
 
 /// What an update assigns: each of these fields a value, or each its own
@@ -102,15 +108,6 @@ pub(crate) enum Window {
     /// ordering evaluated, and after the first page only those past a
     /// coordinate whose carriers are null where `seek` says.
     Stream { seek: Option<Box<[bool]>> },
-}
-
-/// How many rows an insert opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Rows {
-    /// One, from a value for each column.
-    One,
-    /// Any number, from an array of each column's values.
-    Many,
 }
 
 /// The rows an update or a delete addresses.
@@ -151,11 +148,7 @@ impl StatementShape {
     /// rows and taking the lock `lock`.
     pub(crate) fn fetch(fetch: &TreePositionFetch, window: Window, lock: ReadLock) -> Self {
         Self::Read {
-            selection: fetch.selection.clone(),
-            predicate: fetch.predicate.clone(),
-            parent_keys: fetch.parent_keys,
-            sort_keys: Arc::clone(&fetch.sort_keys),
-            temporal: fetch.temporal,
+            fetch: fetch.clone(),
             window,
             lock,
         }
@@ -179,10 +172,16 @@ impl StatementShape {
             _ => Assigned::Values(shape.stated.clone()),
         };
         match shape.kind {
-            StepKind::Insert => Self::Insert {
+            StepKind::Insert => Self::Write {
                 entity,
-                stated: shape.stated.clone(),
-                rows: if lone { Rows::One } else { Rows::Many },
+                write: WriteShape::Insert {
+                    stated: shape.stated.clone(),
+                    form: if lone {
+                        BindForm::Scalar
+                    } else {
+                        BindForm::Array
+                    },
+                },
             },
             kind if !lone && !collapsed => Self::GroupedEffect {
                 entity,
@@ -190,11 +189,16 @@ impl StatementShape {
                 gate: shape.gate,
                 milestone,
             },
-            kind if kind.removes() => Self::Delete { entity, address },
-            _ => Self::Update {
+            kind if kind.removes() => Self::Write {
                 entity,
-                assigned: assigned(),
-                address,
+                write: WriteShape::Delete { address },
+            },
+            _ => Self::Write {
+                entity,
+                write: WriteShape::Update {
+                    assigned: assigned(),
+                    address,
+                },
             },
         }
     }
@@ -295,52 +299,25 @@ fn render(
 ) -> StatementTemplate {
     match shape {
         StatementShape::Read {
-            selection,
-            predicate,
-            parent_keys,
-            sort_keys,
-            temporal,
+            fetch,
             window,
             lock,
         } => render_read(
             model,
-            selection,
+            &fetch.selection,
             Clauses {
-                predicate,
-                parent_keys: *parent_keys,
-                sort_keys,
-                temporal,
+                predicate: &fetch.predicate,
+                parent_keys: fetch.parent_keys,
+                sort_keys: &fetch.sort_keys,
+                temporal: &fetch.temporal,
                 window,
                 lock: *lock,
             },
             binding,
         ),
-        StatementShape::Insert {
-            entity,
-            stated,
-            rows,
-        } => render_write(
-            Write::Insert(stated, *rows),
-            model,
-            model.entity_by_id(*entity),
-            binding,
-        ),
-        StatementShape::Update {
-            entity,
-            assigned,
-            address,
-        } => render_write(
-            Write::Update(assigned, *address),
-            model,
-            model.entity_by_id(*entity),
-            binding,
-        ),
-        StatementShape::Delete { entity, address } => render_write(
-            Write::Delete(*address),
-            model,
-            model.entity_by_id(*entity),
-            binding,
-        ),
+        StatementShape::Write { entity, write } => {
+            render_write(write, model, model.entity_by_id(*entity), binding)
+        }
         StatementShape::GroupedEffect {
             entity,
             assigned,
