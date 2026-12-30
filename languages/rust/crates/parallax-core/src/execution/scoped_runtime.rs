@@ -2,7 +2,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::{
-    OperationRouting, Runtime, TransactionError, TransactionOptions, TxnAttempt, txn_attempt,
+    DatabaseRuntime, OperationRouting, TransactionAttempt, TransactionError, TransactionOptions,
+    txn_attempt,
 };
 use crate::auto_retry::{Attempted, run_with_retry};
 use crate::execution_authority::ExecutionAuthority;
@@ -14,47 +15,49 @@ use crate::port::{AccessMode, ReadPolicy};
 ///
 /// `attempt_of` gives back the very attempt the context was made of, and
 /// dropping a context drops its attempt, which rolls back.
-/// [`ScopedRuntime::run_txn`] relies on both and checks neither.
+/// [`ScopedDatabaseRuntime::run_transaction`] relies on both and checks
+/// neither.
 pub trait ContextSource<X> {
     type Context;
 
-    fn context_for(attempt: TxnAttempt<X>) -> Self::Context;
+    fn context_for(attempt: TransactionAttempt<X>) -> Self::Context;
 
-    fn attempt_of(context: Self::Context) -> TxnAttempt<X>;
+    fn attempt_of(context: Self::Context) -> TransactionAttempt<X>;
 }
 
 /// A runtime and the authority its work runs under, which every operation
 /// starts from. Only the runtime that captured the authority makes one, by
-/// [`Runtime::using_database_login`] or [`Runtime::using_principal`]. It
-/// shares in keeping that runtime open.
-pub struct ScopedRuntime<X> {
-    runtime: Arc<Runtime<X>>,
+/// [`DatabaseRuntime::using_database_login`] or
+/// [`DatabaseRuntime::using_principal`]. It shares in keeping that runtime
+/// open.
+pub struct ScopedDatabaseRuntime<X> {
+    runtime: Arc<DatabaseRuntime<X>>,
     authority: ExecutionAuthority,
 }
 
-impl<X> Clone for ScopedRuntime<X> {
+impl<X> Clone for ScopedDatabaseRuntime<X> {
     fn clone(&self) -> Self {
         Self::new(Arc::clone(&self.runtime), self.authority.clone())
     }
 }
 
-impl<X> fmt::Debug for ScopedRuntime<X> {
+impl<X> fmt::Debug for ScopedDatabaseRuntime<X> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ScopedRuntime")
+            .debug_struct("ScopedDatabaseRuntime")
             .field("authority", &self.authority)
             .field("runtime", &self.runtime)
             .finish()
     }
 }
 
-impl<X> ScopedRuntime<X> {
-    pub(super) fn new(runtime: Arc<Runtime<X>>, authority: ExecutionAuthority) -> Self {
+impl<X> ScopedDatabaseRuntime<X> {
+    pub(super) fn new(runtime: Arc<DatabaseRuntime<X>>, authority: ExecutionAuthority) -> Self {
         Self { runtime, authority }
     }
 
     #[must_use]
-    pub fn runtime(&self) -> &Arc<Runtime<X>> {
+    pub fn runtime(&self) -> &Arc<DatabaseRuntime<X>> {
         &self.runtime
     }
 
@@ -87,13 +90,14 @@ impl<X> ScopedRuntime<X> {
     /// many attempts ran. An operation `body` dropped in flight ends the
     /// attempt with a [`ErrorKind::Usage`] error coded `attempt-rollback-only`,
     /// unless an earlier failure doomed it, which then decides. Before any
-    /// attempt, as [`Runtime::refuse_reentry`], then a [`ErrorKind::Usage`]
-    /// error coded `reader-isolation-unsupported` where `read_policy` requests
-    /// a reader that begins no read-only transaction at the options'
-    /// isolation, and then where a lifecycle provider refuses the root.
+    /// attempt, as [`DatabaseRuntime::refuse_reentry`], then a
+    /// [`ErrorKind::Usage`] error coded `reader-isolation-unsupported` where
+    /// `read_policy` requests a reader that begins no read-only transaction at
+    /// the options' isolation, and then where a lifecycle provider refuses the
+    /// root.
     ///
     /// [`ErrorKind::Usage`]: crate::error::ErrorKind::Usage
-    pub async fn run_txn<C: ContextSource<X>, T, E: TransactionError>(
+    pub async fn run_transaction<C: ContextSource<X>, T, E: TransactionError>(
         &self,
         access: AccessMode,
         read_policy: ReadPolicy,
@@ -139,7 +143,7 @@ impl<X> ScopedRuntime<X> {
     ) -> Attempted<T, E> {
         let adopted = self.runtime.adopt();
         let activity = invocation.attempt(adopted.edition());
-        let begun = TxnAttempt::begin(
+        let begun = TransactionAttempt::begin(
             Arc::clone(&self.runtime),
             routing,
             adopted,

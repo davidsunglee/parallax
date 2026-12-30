@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use super::{
-    AdoptedSelection, OperationRouting, ReadConnection, Runtime, ScopedRuntime, StreamRead,
+    AdoptedSelection, DatabaseRuntime, OperationRouting, ReadConnection, ScopedDatabaseRuntime,
+    StreamRead,
 };
 use crate::error::Error;
 use crate::execution_lifecycle::{FetchActivity, ReadPurpose, StreamActivity};
 use crate::port::ReadPolicy;
-use crate::provenance::{Origin, RootId};
+use crate::provenance::{ObjectOrigin, RootId};
 use crate::read_delivery::FetchedGraph;
 use crate::read_planning::ReadPlan;
 
@@ -14,7 +15,7 @@ use crate::read_planning::ReadPlan;
 /// of a stream. Each plan it reads runs under the one selection it adopted,
 /// on a connection leased for that plan alone.
 pub struct StandaloneRead<X> {
-    runtime: Arc<Runtime<X>>,
+    runtime: Arc<DatabaseRuntime<X>>,
     routing: OperationRouting,
     adopted: Arc<AdoptedSelection<X>>,
 }
@@ -28,8 +29,8 @@ impl<X> StandaloneRead<X> {
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`], before anything is adopted.
-    pub fn begin(scope: &ScopedRuntime<X>, policy: ReadPolicy) -> Result<Self, Error> {
+    /// As [`DatabaseRuntime::refuse_reentry`], before anything is adopted.
+    pub fn begin(scope: &ScopedDatabaseRuntime<X>, policy: ReadPolicy) -> Result<Self, Error> {
         let runtime = scope.runtime();
         runtime.refuse_reentry()?;
         Ok(Self {
@@ -46,7 +47,7 @@ impl<X> StandaloneRead<X> {
     }
 
     /// The runtime the read runs on.
-    pub(super) fn runtime(&self) -> &Arc<Runtime<X>> {
+    pub(super) fn runtime(&self) -> &Arc<DatabaseRuntime<X>> {
         &self.runtime
     }
 
@@ -62,14 +63,14 @@ impl<X> StandaloneRead<X> {
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`], when a lifecycle provider refuses the
-    /// root, no connection could be acquired, or a statement fails, and as
-    /// `publish` does.
+    /// As [`DatabaseRuntime::refuse_reentry`], when a lifecycle provider
+    /// refuses the root, no connection could be acquired, or a statement fails,
+    /// and as `publish` does.
     pub async fn read<T>(
         &self,
         plan: &ReadPlan,
         purpose: ReadPurpose,
-        publish: impl FnOnce(FetchedGraph, Origin) -> Result<T, Error>,
+        publish: impl FnOnce(FetchedGraph, ObjectOrigin) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.runtime.refuse_reentry()?;
         let read = self.runtime.lifecycle.open_read(
@@ -77,8 +78,10 @@ impl<X> StandaloneRead<X> {
             purpose,
             self.adopted.edition(),
         )?;
-        self.run(read, plan, |fetched| publish(fetched, Origin::Standalone))
-            .await
+        self.run(read, plan, |fetched| {
+            publish(fetched, ObjectOrigin::Standalone)
+        })
+        .await
     }
 
     /// Opens the stream of what `plan` reads in pages of `page_size` roots, for
@@ -87,8 +90,8 @@ impl<X> StandaloneRead<X> {
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`] and [`ReadPlan::streamed`], and when a
-    /// lifecycle provider refuses the root.
+    /// As [`DatabaseRuntime::refuse_reentry`] and [`ReadPlan::streamed`], and
+    /// when a lifecycle provider refuses the root.
     pub fn stream(
         self,
         plan: ReadPlan,
@@ -113,10 +116,10 @@ impl<X> StandaloneRead<X> {
         &self,
         stream: &StreamActivity,
         plan: &ReadPlan,
-    ) -> Result<(FetchedGraph, Origin), Error> {
+    ) -> Result<(FetchedGraph, ObjectOrigin), Error> {
         self.runtime.refuse_reentry()?;
         self.run(stream.page(), plan, |fetched| {
-            Ok((fetched, Origin::Standalone))
+            Ok((fetched, ObjectOrigin::Standalone))
         })
         .await
     }

@@ -18,9 +18,9 @@ use std::sync::Arc;
 use parallax_core::{
     AuthoredPayload, DomainModel, EntityId, EntityIdentity, EntityMetadata, EntityRow, Error,
     ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree, ModelEdition,
-    ModelSelection, ObjectLocation, Origin, ReadPurpose, RootId, RootOutcomes, TemporalBound,
-    TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries,
-    TxnAttempt, Version, WireInputs,
+    ModelSelection, ObjectLocation, ObjectOrigin, ReadPurpose, RootId, RootOutcomes, TemporalBound,
+    TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Timestamp, TransactionAttempt,
+    TreePositionEntries, Version, WireInputs,
 };
 
 use crate::edited::Edited;
@@ -265,7 +265,7 @@ pub(crate) struct Publisher<'a> {
 }
 
 impl<'a> Publisher<'a> {
-    pub(crate) fn of_attempt(attempt: &'a TxnAttempt<StructIndex>) -> Self {
+    pub(crate) fn of_attempt(attempt: &'a TransactionAttempt<StructIndex>) -> Self {
         Self {
             root: attempt.root(),
             selection: attempt.adopted_selection().selection(),
@@ -283,7 +283,7 @@ struct SnapshotGraph {
     position_entries: Box<[TreePositionEntries]>,
     selection: ModelSelection<StructIndex>,
     root: RootId,
-    origin: Origin,
+    origin: ObjectOrigin,
 }
 
 impl SnapshotGraph {
@@ -291,7 +291,7 @@ impl SnapshotGraph {
         publisher: Publisher<'_>,
         includes: Arc<IncludeTree>,
         (arenas, position_entries): (Box<[AnyObjectArena]>, Box<[TreePositionEntries]>),
-        origin: Origin,
+        origin: ObjectOrigin,
     ) -> Self {
         Self {
             includes,
@@ -316,7 +316,7 @@ impl SnapshotGraph {
     fn publish<R: Representation>(
         publisher: Publisher<'_>,
         mut fetched: FetchedGraph,
-        origin: Origin,
+        origin: ObjectOrigin,
     ) -> (Self, RootOutcomes) {
         let (arenas, undecoded): (Vec<_>, Vec<_>) = fetched
             .concrete_rows()
@@ -436,7 +436,7 @@ impl<R: Representation> Snapshot<R> {
     pub(crate) fn publish(
         publisher: Publisher<'_>,
         fetched: FetchedGraph,
-        origin: Origin,
+        origin: ObjectOrigin,
     ) -> Result<Self, Error> {
         let (snapshot, outcomes) = Self::classified(publisher, fetched, origin);
         match (outcomes.classified.first(), outcomes.failure) {
@@ -452,7 +452,7 @@ impl<R: Representation> Snapshot<R> {
     pub(crate) fn classified(
         publisher: Publisher<'_>,
         fetched: FetchedGraph,
-        origin: Origin,
+        origin: ObjectOrigin,
     ) -> (Self, RootOutcomes) {
         let (graph, outcomes) = SnapshotGraph::publish::<R>(publisher, fetched, origin);
         let end = graph.position_entries[0].len();
@@ -538,7 +538,7 @@ impl<R: Representation> SnapshotPage<R> {
     pub(crate) fn publish(
         publisher: Publisher<'_>,
         fetched: FetchedGraph,
-        origin: Origin,
+        origin: ObjectOrigin,
     ) -> Result<Self, Error> {
         let has_next = fetched.has_next();
         Ok(Self {
@@ -793,7 +793,7 @@ impl<R: Representation> Node<R> {
         publisher: Publisher<'_>,
         entity: EntityId,
         object: R::SnapshotObject,
-        origin: Origin,
+        origin: ObjectOrigin,
     ) -> Self {
         Self::sole(
             publisher,
@@ -803,7 +803,7 @@ impl<R: Representation> Node<R> {
     }
 
     /// The node of the one object `arena` holds.
-    fn sole(publisher: Publisher<'_>, arena: AnyObjectArena, origin: Origin) -> Self {
+    fn sole(publisher: Publisher<'_>, arena: AnyObjectArena, origin: ObjectOrigin) -> Self {
         let model = publisher.selection.model();
         let includes = Arc::new(IncludeTree::flat(model.entity_by_id(arena.entity)));
         let arenas = Box::new([arena]);
@@ -830,7 +830,7 @@ impl<R: Representation> Node<R> {
         self.snapshot.root
     }
 
-    pub(crate) fn origin(&self) -> Origin {
+    pub(crate) fn origin(&self) -> ObjectOrigin {
         self.snapshot.origin
     }
 

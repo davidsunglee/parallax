@@ -210,7 +210,7 @@ impl CleanupCode {
 #[must_use]
 pub struct EndedTransaction {
     pub result: Result<(), PortError>,
-    pub release: PendingRelease,
+    pub release: PendingConnectionRelease,
 }
 
 /// The future of a transaction's ending, which reports a failure beside the
@@ -220,7 +220,7 @@ pub type EndingFuture = Pin<Box<dyn Future<Output = EndedTransaction> + Send>>;
 /// The outcome of a release under way, which awaiting it answers. Dropping it
 /// unanswered leaves the release running and has the issues it meets reported
 /// to the sink it was made with, at once where it has already settled.
-pub struct PendingRelease(Progress);
+pub struct PendingConnectionRelease(Progress);
 
 enum Progress {
     Settled(ConnectionReleaseOutcome, ResourceReportSink),
@@ -228,7 +228,7 @@ enum Progress {
     Answered,
 }
 
-impl PendingRelease {
+impl PendingConnectionRelease {
     /// A release already complete.
     #[must_use]
     pub fn settled(outcome: ConnectionReleaseOutcome, sink: &ResourceReportSink) -> Self {
@@ -237,13 +237,13 @@ impl PendingRelease {
 
     /// A release still to complete, and the end that settles it.
     #[must_use]
-    pub fn running(sink: &ResourceReportSink) -> (ReleaseSettlement, Self) {
+    pub fn running(sink: &ResourceReportSink) -> (ConnectionReleaseSettlement, Self) {
         let slot = Arc::new(SettlementSlot {
             state: Mutex::new(SlotState::Awaited(None)),
             sink: sink.clone(),
         });
         (
-            ReleaseSettlement {
+            ConnectionReleaseSettlement {
                 slot: Arc::clone(&slot),
                 outcome: None,
             },
@@ -252,7 +252,7 @@ impl PendingRelease {
     }
 }
 
-impl Future for PendingRelease {
+impl Future for PendingConnectionRelease {
     type Output = ConnectionReleaseOutcome;
 
     /// # Panics
@@ -274,7 +274,7 @@ impl Future for PendingRelease {
     }
 }
 
-impl Drop for PendingRelease {
+impl Drop for PendingConnectionRelease {
     fn drop(&mut self) {
         match &self.0 {
             Progress::Settled(outcome, sink) => {
@@ -286,9 +286,9 @@ impl Drop for PendingRelease {
     }
 }
 
-impl fmt::Debug for PendingRelease {
+impl fmt::Debug for PendingConnectionRelease {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("PendingRelease(..)")
+        formatter.write_str("PendingConnectionRelease(..)")
     }
 }
 
@@ -297,18 +297,18 @@ impl fmt::Debug for PendingRelease {
 ///
 /// Settling may call an application's observer, so an adapter settles once it
 /// has let go of every lock of its own.
-pub struct ReleaseSettlement {
+pub struct ConnectionReleaseSettlement {
     slot: Arc<SettlementSlot>,
     outcome: Option<ConnectionReleaseOutcome>,
 }
 
-impl ReleaseSettlement {
+impl ConnectionReleaseSettlement {
     pub fn settle(mut self, outcome: ConnectionReleaseOutcome) {
         self.outcome = Some(outcome);
     }
 }
 
-impl Drop for ReleaseSettlement {
+impl Drop for ConnectionReleaseSettlement {
     fn drop(&mut self) {
         let outcome = self.outcome.take();
         self.slot.settle(outcome.unwrap_or_else(|| {
@@ -317,9 +317,9 @@ impl Drop for ReleaseSettlement {
     }
 }
 
-impl fmt::Debug for ReleaseSettlement {
+impl fmt::Debug for ConnectionReleaseSettlement {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("ReleaseSettlement(..)")
+        formatter.write_str("ConnectionReleaseSettlement(..)")
     }
 }
 

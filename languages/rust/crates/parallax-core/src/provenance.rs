@@ -79,13 +79,13 @@ impl AttemptId {
 /// Which read produced a value, or which insertion answered it, and so which
 /// writes it may back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Origin {
+pub enum ObjectOrigin {
     /// A read outside any transaction.
     Standalone,
     /// A read inside a read-only transaction.
-    ReadOnlyTxn,
+    ReadOnlyTransaction,
     /// A read inside an attempt of a writable transaction.
-    TxnAttempt(ReadEvidence),
+    TransactionAttempt(ReadEvidence),
     /// An insertion an attempt admitted.
     Inserted(InsertionAuthority),
 }

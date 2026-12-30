@@ -39,12 +39,12 @@ use key_allocation::KeyAllocator;
 use leased_connection::LeasedConnection;
 use operation_routing::OperationRouting;
 
-pub use scoped_runtime::{ContextSource, ScopedRuntime};
+pub use scoped_runtime::{ContextSource, ScopedDatabaseRuntime};
 pub use selection::{AdoptedSelection, ModelSelection};
 pub use serving_model::ServingModel;
 pub use standalone_read::StandaloneRead;
 pub use stream_read::StreamRead;
-pub use txn_attempt::TxnAttempt;
+pub use txn_attempt::TransactionAttempt;
 
 /// The clock a database root reads Transaction Instants from.
 ///
@@ -90,7 +90,7 @@ impl<F: Fn() -> Timestamp + Send + Sync + 'static> Clock for F {
 /// and the providers that observe it. `X` is what the lifecycle extension
 /// attaches to each selection. Dropping it closes the port, and only then lets
 /// go of what observes the port's pools.
-pub struct Runtime<X> {
+pub struct DatabaseRuntime<X> {
     id: RootId,
     port: Box<dyn DatabasePort>,
     serving_model: Arc<ServingModel<X>>,
@@ -106,23 +106,23 @@ pub struct Runtime<X> {
     pool_observations: Mutex<Vec<PoolObservation>>,
 }
 
-impl<X> Drop for Runtime<X> {
+impl<X> Drop for DatabaseRuntime<X> {
     fn drop(&mut self) {
         self.port.close();
     }
 }
 
-impl<X> std::fmt::Debug for Runtime<X> {
+impl<X> std::fmt::Debug for DatabaseRuntime<X> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("Runtime")
+            .debug_struct("DatabaseRuntime")
             .field("dialect", &self.port.dialect().name())
             .field("serving", self.serving_model.current().edition())
             .finish_non_exhaustive()
     }
 }
 
-impl<X> Runtime<X> {
+impl<X> DatabaseRuntime<X> {
     /// Runs `plan` on `connection` under `adopted`, its Database Calls under
     /// `parent` and each fetch locking where its entity's strategy under
     /// `preference` is Locking. Only a writable attempt's read carries a
@@ -324,9 +324,9 @@ impl<X> Runtime<X> {
     /// The scope of work that runs as the deployment's own login, derived
     /// without acquiring a connection.
     #[must_use]
-    pub fn using_database_login(self: &Arc<Self>) -> ScopedRuntime<X> {
+    pub fn using_database_login(self: &Arc<Self>) -> ScopedDatabaseRuntime<X> {
         let authority = ExecutionAuthority::for_database_login(self.port.as_ref());
-        ScopedRuntime::new(Arc::clone(self), authority)
+        ScopedDatabaseRuntime::new(Arc::clone(self), authority)
     }
 
     /// The scope of work that runs for `subject` under `authorization`,
@@ -341,10 +341,10 @@ impl<X> Runtime<X> {
         self: &Arc<Self>,
         subject: &str,
         authorization: DatabaseAuthorization,
-    ) -> Result<ScopedRuntime<X>, Error> {
+    ) -> Result<ScopedDatabaseRuntime<X>, Error> {
         let authority =
             ExecutionAuthority::for_principal(self.port.as_ref(), subject, authorization)?;
-        Ok(ScopedRuntime::new(Arc::clone(self), authority))
+        Ok(ScopedDatabaseRuntime::new(Arc::clone(self), authority))
     }
 
     /// The connection key reservations run on, under the deployment's login

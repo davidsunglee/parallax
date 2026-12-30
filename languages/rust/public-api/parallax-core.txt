@@ -494,9 +494,30 @@ impl core::marker::Unpin for parallax_core::DatabaseErrorKind
 impl core::marker::UnsafeUnpin for parallax_core::DatabaseErrorKind
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseErrorKind
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseErrorKind
+pub enum parallax_core::DatabaseStartupPhase
+pub parallax_core::DatabaseStartupPhase::Acquire
+pub parallax_core::DatabaseStartupPhase::Probe
+impl core::clone::Clone for parallax_core::DatabaseStartupPhase
+pub fn parallax_core::DatabaseStartupPhase::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::DatabaseStartupPhase
+impl core::cmp::PartialEq for parallax_core::DatabaseStartupPhase
+pub fn parallax_core::DatabaseStartupPhase::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::DatabaseStartupPhase
+pub fn parallax_core::DatabaseStartupPhase::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax_core::DatabaseStartupPhase
+impl core::marker::StructuralPartialEq for parallax_core::DatabaseStartupPhase
+impl core::marker::Forget for parallax_core::DatabaseStartupPhase
+impl core::marker::Freeze for parallax_core::DatabaseStartupPhase
+impl core::marker::Move for parallax_core::DatabaseStartupPhase
+impl core::marker::Send for parallax_core::DatabaseStartupPhase
+impl core::marker::Sync for parallax_core::DatabaseStartupPhase
+impl core::marker::Unpin for parallax_core::DatabaseStartupPhase
+impl core::marker::UnsafeUnpin for parallax_core::DatabaseStartupPhase
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseStartupPhase
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseStartupPhase
 pub enum parallax_core::DocumentPath<'p>
 pub parallax_core::DocumentPath::BoundElement
-pub parallax_core::DocumentPath::Spelled(&'p parallax_core::Path)
+pub parallax_core::DocumentPath::Spelled(&'p parallax_core::FieldPath)
 impl<'p> core::clone::Clone for parallax_core::DocumentPath<'p>
 pub fn parallax_core::DocumentPath<'p>::clone(&self) -> Self
 impl<'p> core::cmp::Eq for parallax_core::DocumentPath<'p>
@@ -996,46 +1017,6 @@ impl core::marker::Unpin for parallax_core::NeutralType
 impl core::marker::UnsafeUnpin for parallax_core::NeutralType
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::NeutralType
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::NeutralType
-pub enum parallax_core::NodeKind
-pub parallax_core::NodeKind::And
-pub parallax_core::NodeKind::Between
-pub parallax_core::NodeKind::Compare(parallax_core::Comparison)
-pub parallax_core::NodeKind::Constant(bool)
-pub parallax_core::NodeKind::Group
-pub parallax_core::NodeKind::Match(parallax_core::StringMatch)
-pub parallax_core::NodeKind::Membership
-pub parallax_core::NodeKind::Membership::negated: bool
-pub parallax_core::NodeKind::Narrow
-pub parallax_core::NodeKind::Not
-pub parallax_core::NodeKind::NullCheck
-pub parallax_core::NodeKind::NullCheck::is_null: bool
-pub parallax_core::NodeKind::Or
-pub parallax_core::NodeKind::Presence
-pub parallax_core::NodeKind::Presence::negated: bool
-pub parallax_core::NodeKind::Quantified(parallax_core::Quantifier)
-impl parallax_core::NodeKind
-pub fn parallax_core::NodeKind::from_key(&str) -> core::option::Option<Self>
-pub fn parallax_core::NodeKind::keys() -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = &'static str>
-impl parallax_core::NodeKind
-pub fn parallax_core::NodeKind::key(self) -> &'static str
-impl core::clone::Clone for parallax_core::NodeKind
-pub fn parallax_core::NodeKind::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::NodeKind
-impl core::cmp::PartialEq for parallax_core::NodeKind
-pub fn parallax_core::NodeKind::eq(&self, &Self) -> bool
-impl core::fmt::Debug for parallax_core::NodeKind
-pub fn parallax_core::NodeKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for parallax_core::NodeKind
-impl core::marker::StructuralPartialEq for parallax_core::NodeKind
-impl core::marker::Forget for parallax_core::NodeKind
-impl core::marker::Freeze for parallax_core::NodeKind
-impl core::marker::Move for parallax_core::NodeKind
-impl core::marker::Send for parallax_core::NodeKind
-impl core::marker::Sync for parallax_core::NodeKind
-impl core::marker::Unpin for parallax_core::NodeKind
-impl core::marker::UnsafeUnpin for parallax_core::NodeKind
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::NodeKind
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::NodeKind
 pub enum parallax_core::NullPlacement
 pub parallax_core::NullPlacement::NullsFirst
 pub parallax_core::NullPlacement::NullsLast
@@ -1061,6 +1042,31 @@ impl core::marker::Unpin for parallax_core::NullPlacement
 impl core::marker::UnsafeUnpin for parallax_core::NullPlacement
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::NullPlacement
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::NullPlacement
+pub enum parallax_core::ObjectOrigin
+pub parallax_core::ObjectOrigin::Inserted(parallax_core::InsertionAuthority)
+pub parallax_core::ObjectOrigin::ReadOnlyTransaction
+pub parallax_core::ObjectOrigin::Standalone
+pub parallax_core::ObjectOrigin::TransactionAttempt(parallax_core::ReadEvidence)
+impl core::clone::Clone for parallax_core::ObjectOrigin
+pub fn parallax_core::ObjectOrigin::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::ObjectOrigin
+impl core::cmp::PartialEq for parallax_core::ObjectOrigin
+pub fn parallax_core::ObjectOrigin::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::ObjectOrigin
+pub fn parallax_core::ObjectOrigin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::ObjectOrigin
+pub fn parallax_core::ObjectOrigin::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::ObjectOrigin
+impl core::marker::StructuralPartialEq for parallax_core::ObjectOrigin
+impl core::marker::Forget for parallax_core::ObjectOrigin
+impl core::marker::Freeze for parallax_core::ObjectOrigin
+impl core::marker::Move for parallax_core::ObjectOrigin
+impl core::marker::Send for parallax_core::ObjectOrigin
+impl core::marker::Sync for parallax_core::ObjectOrigin
+impl core::marker::Unpin for parallax_core::ObjectOrigin
+impl core::marker::UnsafeUnpin for parallax_core::ObjectOrigin
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ObjectOrigin
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::ObjectOrigin
 pub enum parallax_core::OrderedWriteResult
 pub parallax_core::OrderedWriteResult::Complete(alloc::vec::Vec<parallax_core::StatementOutcome>)
 pub parallax_core::OrderedWriteResult::Interrupted
@@ -1083,31 +1089,6 @@ impl core::marker::Unpin for parallax_core::OrderedWriteResult
 impl core::marker::UnsafeUnpin for parallax_core::OrderedWriteResult
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::OrderedWriteResult
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::OrderedWriteResult
-pub enum parallax_core::Origin
-pub parallax_core::Origin::Inserted(parallax_core::InsertionAuthority)
-pub parallax_core::Origin::ReadOnlyTxn
-pub parallax_core::Origin::Standalone
-pub parallax_core::Origin::TxnAttempt(parallax_core::ReadEvidence)
-impl core::clone::Clone for parallax_core::Origin
-pub fn parallax_core::Origin::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::Origin
-impl core::cmp::PartialEq for parallax_core::Origin
-pub fn parallax_core::Origin::eq(&self, &Self) -> bool
-impl core::fmt::Debug for parallax_core::Origin
-pub fn parallax_core::Origin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for parallax_core::Origin
-pub fn parallax_core::Origin::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for parallax_core::Origin
-impl core::marker::StructuralPartialEq for parallax_core::Origin
-impl core::marker::Forget for parallax_core::Origin
-impl core::marker::Freeze for parallax_core::Origin
-impl core::marker::Move for parallax_core::Origin
-impl core::marker::Send for parallax_core::Origin
-impl core::marker::Sync for parallax_core::Origin
-impl core::marker::Unpin for parallax_core::Origin
-impl core::marker::UnsafeUnpin for parallax_core::Origin
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Origin
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::Origin
 pub enum parallax_core::PersistenceMode
 pub parallax_core::PersistenceMode::ReadOnly
 pub parallax_core::PersistenceMode::ReadWrite
@@ -1176,12 +1157,12 @@ impl core::marker::UnsafeUnpin for parallax_core::PoolSample
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::PoolSample
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::PoolSample
 pub enum parallax_core::PortError
-pub parallax_core::PortError::Acquisition(parallax_core::AcquisitionError)
+pub parallax_core::PortError::Acquisition(parallax_core::ConnectionAcquisitionError)
 pub parallax_core::PortError::Authorization(parallax_core::AuthorizationError)
 pub parallax_core::PortError::Cell(parallax_core::CellError)
 pub parallax_core::PortError::Configuration(parallax_core::ConfigurationError)
 pub parallax_core::PortError::Database(parallax_core::DatabaseError)
-pub parallax_core::PortError::Startup(parallax_core::StartupError)
+pub parallax_core::PortError::Startup(parallax_core::DatabaseStartupError)
 impl core::clone::Clone for parallax_core::PortError
 pub fn parallax_core::PortError::clone(&self) -> Self
 impl core::convert::From<parallax_core::PortError> for parallax_core::Error
@@ -1205,42 +1186,42 @@ pub enum parallax_core::Predicate
 pub parallax_core::Predicate::And(alloc::vec::Vec<parallax_core::Predicate>)
 pub parallax_core::Predicate::Between
 pub parallax_core::Predicate::Between::lower: parallax_core::ScalarInput
-pub parallax_core::Predicate::Between::subject: parallax_core::Path
+pub parallax_core::Predicate::Between::subject: parallax_core::FieldPath
 pub parallax_core::Predicate::Between::upper: parallax_core::ScalarInput
 pub parallax_core::Predicate::Compare
 pub parallax_core::Predicate::Compare::operand: parallax_core::ScalarInput
 pub parallax_core::Predicate::Compare::operator: parallax_core::Comparison
-pub parallax_core::Predicate::Compare::subject: parallax_core::Path
+pub parallax_core::Predicate::Compare::subject: parallax_core::FieldPath
 pub parallax_core::Predicate::Constant(bool)
 pub parallax_core::Predicate::Group(alloc::boxed::Box<parallax_core::Predicate>)
 pub parallax_core::Predicate::Match
 pub parallax_core::Predicate::Match::case_insensitive: core::option::Option<bool>
 pub parallax_core::Predicate::Match::operator: parallax_core::StringMatch
 pub parallax_core::Predicate::Match::pattern: alloc::string::String
-pub parallax_core::Predicate::Match::subject: parallax_core::Path
+pub parallax_core::Predicate::Match::subject: parallax_core::FieldPath
 pub parallax_core::Predicate::Membership
 pub parallax_core::Predicate::Membership::negated: bool
 pub parallax_core::Predicate::Membership::operands: alloc::vec::Vec<parallax_core::ScalarInput>
-pub parallax_core::Predicate::Membership::subject: parallax_core::Path
+pub parallax_core::Predicate::Membership::subject: parallax_core::FieldPath
 pub parallax_core::Predicate::Narrow
 pub parallax_core::Predicate::Narrow::operand: alloc::boxed::Box<parallax_core::Predicate>
-pub parallax_core::Predicate::Narrow::path: core::option::Option<parallax_core::Path>
+pub parallax_core::Predicate::Narrow::path: core::option::Option<parallax_core::FieldPath>
 pub parallax_core::Predicate::Narrow::selection: parallax_core::SubtypeSelection
 pub parallax_core::Predicate::Not(alloc::boxed::Box<parallax_core::Predicate>)
 pub parallax_core::Predicate::NullCheck
 pub parallax_core::Predicate::NullCheck::is_null: bool
-pub parallax_core::Predicate::NullCheck::subject: parallax_core::Path
+pub parallax_core::Predicate::NullCheck::subject: parallax_core::FieldPath
 pub parallax_core::Predicate::Or(alloc::vec::Vec<parallax_core::Predicate>)
 pub parallax_core::Predicate::Presence
 pub parallax_core::Predicate::Presence::condition: core::option::Option<alloc::boxed::Box<parallax_core::Predicate>>
 pub parallax_core::Predicate::Presence::negated: bool
-pub parallax_core::Predicate::Presence::path: parallax_core::Path
+pub parallax_core::Predicate::Presence::path: parallax_core::FieldPath
 pub parallax_core::Predicate::Quantified
 pub parallax_core::Predicate::Quantified::condition: core::option::Option<alloc::boxed::Box<parallax_core::Predicate>>
-pub parallax_core::Predicate::Quantified::path: parallax_core::Path
+pub parallax_core::Predicate::Quantified::path: parallax_core::FieldPath
 pub parallax_core::Predicate::Quantified::quantifier: parallax_core::Quantifier
 impl parallax_core::Predicate
-pub fn parallax_core::Predicate::kind(&self) -> parallax_core::NodeKind
+pub fn parallax_core::Predicate::kind(&self) -> parallax_core::PredicateNodeKind
 impl core::clone::Clone for parallax_core::Predicate
 pub fn parallax_core::Predicate::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::Predicate
@@ -1257,6 +1238,46 @@ impl core::marker::Unpin for parallax_core::Predicate
 impl core::marker::UnsafeUnpin for parallax_core::Predicate
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Predicate
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Predicate
+pub enum parallax_core::PredicateNodeKind
+pub parallax_core::PredicateNodeKind::And
+pub parallax_core::PredicateNodeKind::Between
+pub parallax_core::PredicateNodeKind::Compare(parallax_core::Comparison)
+pub parallax_core::PredicateNodeKind::Constant(bool)
+pub parallax_core::PredicateNodeKind::Group
+pub parallax_core::PredicateNodeKind::Match(parallax_core::StringMatch)
+pub parallax_core::PredicateNodeKind::Membership
+pub parallax_core::PredicateNodeKind::Membership::negated: bool
+pub parallax_core::PredicateNodeKind::Narrow
+pub parallax_core::PredicateNodeKind::Not
+pub parallax_core::PredicateNodeKind::NullCheck
+pub parallax_core::PredicateNodeKind::NullCheck::is_null: bool
+pub parallax_core::PredicateNodeKind::Or
+pub parallax_core::PredicateNodeKind::Presence
+pub parallax_core::PredicateNodeKind::Presence::negated: bool
+pub parallax_core::PredicateNodeKind::Quantified(parallax_core::Quantifier)
+impl parallax_core::PredicateNodeKind
+pub fn parallax_core::PredicateNodeKind::from_key(&str) -> core::option::Option<Self>
+pub fn parallax_core::PredicateNodeKind::keys() -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = &'static str>
+impl parallax_core::PredicateNodeKind
+pub fn parallax_core::PredicateNodeKind::key(self) -> &'static str
+impl core::clone::Clone for parallax_core::PredicateNodeKind
+pub fn parallax_core::PredicateNodeKind::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::PredicateNodeKind
+impl core::cmp::PartialEq for parallax_core::PredicateNodeKind
+pub fn parallax_core::PredicateNodeKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::PredicateNodeKind
+pub fn parallax_core::PredicateNodeKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax_core::PredicateNodeKind
+impl core::marker::StructuralPartialEq for parallax_core::PredicateNodeKind
+impl core::marker::Forget for parallax_core::PredicateNodeKind
+impl core::marker::Freeze for parallax_core::PredicateNodeKind
+impl core::marker::Move for parallax_core::PredicateNodeKind
+impl core::marker::Send for parallax_core::PredicateNodeKind
+impl core::marker::Sync for parallax_core::PredicateNodeKind
+impl core::marker::Unpin for parallax_core::PredicateNodeKind
+impl core::marker::UnsafeUnpin for parallax_core::PredicateNodeKind
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::PredicateNodeKind
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::PredicateNodeKind
 pub enum parallax_core::PrimaryKeyGeneration
 pub parallax_core::PrimaryKeyGeneration::ApplicationAssigned
 pub parallax_core::PrimaryKeyGeneration::KeySequence(parallax_core::KeySequence)
@@ -1622,27 +1643,6 @@ impl core::marker::Unpin for parallax_core::SortDirection
 impl core::marker::UnsafeUnpin for parallax_core::SortDirection
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::SortDirection
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::SortDirection
-pub enum parallax_core::StartupPhase
-pub parallax_core::StartupPhase::Acquire
-pub parallax_core::StartupPhase::Probe
-impl core::clone::Clone for parallax_core::StartupPhase
-pub fn parallax_core::StartupPhase::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::StartupPhase
-impl core::cmp::PartialEq for parallax_core::StartupPhase
-pub fn parallax_core::StartupPhase::eq(&self, &Self) -> bool
-impl core::fmt::Debug for parallax_core::StartupPhase
-pub fn parallax_core::StartupPhase::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for parallax_core::StartupPhase
-impl core::marker::StructuralPartialEq for parallax_core::StartupPhase
-impl core::marker::Forget for parallax_core::StartupPhase
-impl core::marker::Freeze for parallax_core::StartupPhase
-impl core::marker::Move for parallax_core::StartupPhase
-impl core::marker::Send for parallax_core::StartupPhase
-impl core::marker::Sync for parallax_core::StartupPhase
-impl core::marker::Unpin for parallax_core::StartupPhase
-impl core::marker::UnsafeUnpin for parallax_core::StartupPhase
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::StartupPhase
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::StartupPhase
 pub enum parallax_core::StatedKey
 pub parallax_core::StatedKey::Typed(core::result::Result<parallax_core::Value, parallax_core::ConversionError>)
 pub parallax_core::StatedKey::Wire(parallax_core::Value)
@@ -2146,7 +2146,7 @@ impl core::marker::UnsafeUnpin for parallax_core::WireFieldInput
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::WireFieldInput
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::WireFieldInput
 pub enum parallax_core::WriteEvidence<'e>
-pub parallax_core::WriteEvidence::Source(parallax_core::Source<'e>)
+pub parallax_core::WriteEvidence::Source(parallax_core::WriteSource<'e>)
 pub parallax_core::WriteEvidence::Stated
 pub parallax_core::WriteEvidence::Stated::entity: parallax_core::EntityMetadata<'e>
 pub parallax_core::WriteEvidence::Stated::key: parallax_core::StatedKey
@@ -2176,29 +2176,6 @@ impl<'p> core::marker::Unpin for parallax_core::WriteIntent<'p>
 impl<'p> core::marker::UnsafeUnpin for parallax_core::WriteIntent<'p>
 impl<'p> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::WriteIntent<'p>
 impl<'p> !core::panic::unwind_safe::UnwindSafe for parallax_core::WriteIntent<'p>
-pub struct parallax_core::AcquisitionError
-impl parallax_core::AcquisitionError
-pub fn parallax_core::AcquisitionError::new(parallax_core::ConnectionAcquisitionReason, core::option::Option<alloc::rcs::arc::Arc<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>) -> Self
-pub fn parallax_core::AcquisitionError::reason(&self) -> parallax_core::ConnectionAcquisitionReason
-impl core::clone::Clone for parallax_core::AcquisitionError
-pub fn parallax_core::AcquisitionError::clone(&self) -> Self
-impl core::convert::From<parallax_core::AcquisitionError> for parallax_core::RouteFailure
-pub fn parallax_core::RouteFailure::from(parallax_core::AcquisitionError) -> Self
-impl core::error::Error for parallax_core::AcquisitionError
-pub fn parallax_core::AcquisitionError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
-impl core::fmt::Debug for parallax_core::AcquisitionError
-pub fn parallax_core::AcquisitionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for parallax_core::AcquisitionError
-pub fn parallax_core::AcquisitionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for parallax_core::AcquisitionError
-impl core::marker::Freeze for parallax_core::AcquisitionError
-impl core::marker::Move for parallax_core::AcquisitionError
-impl core::marker::Send for parallax_core::AcquisitionError
-impl core::marker::Sync for parallax_core::AcquisitionError
-impl core::marker::Unpin for parallax_core::AcquisitionError
-impl core::marker::UnsafeUnpin for parallax_core::AcquisitionError
-impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::AcquisitionError
-impl !core::panic::unwind_safe::UnwindSafe for parallax_core::AcquisitionError
 pub struct parallax_core::AdaptiveBackoff
 impl parallax_core::AdaptiveBackoff
 pub const fn parallax_core::AdaptiveBackoff::base_delay(&self) -> core::time::Duration
@@ -2226,6 +2203,18 @@ impl core::marker::Unpin for parallax_core::AdaptiveBackoff
 impl core::marker::UnsafeUnpin for parallax_core::AdaptiveBackoff
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AdaptiveBackoff
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::AdaptiveBackoff
+pub struct parallax_core::AdmittedInsertion
+impl core::fmt::Debug for parallax_core::AdmittedInsertion
+pub fn parallax_core::AdmittedInsertion::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::AdmittedInsertion
+impl core::marker::Freeze for parallax_core::AdmittedInsertion
+impl core::marker::Move for parallax_core::AdmittedInsertion
+impl core::marker::Send for parallax_core::AdmittedInsertion
+impl core::marker::Sync for parallax_core::AdmittedInsertion
+impl core::marker::Unpin for parallax_core::AdmittedInsertion
+impl core::marker::UnsafeUnpin for parallax_core::AdmittedInsertion
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AdmittedInsertion
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::AdmittedInsertion
 pub struct parallax_core::AdoptedSelection<X>
 impl<X> parallax_core::AdoptedSelection<X>
 pub fn parallax_core::AdoptedSelection<X>::edition(&self) -> &parallax_core::ModelEdition
@@ -2623,6 +2612,29 @@ impl core::marker::Unpin for parallax_core::ConfigurationError
 impl core::marker::UnsafeUnpin for parallax_core::ConfigurationError
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ConfigurationError
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ConfigurationError
+pub struct parallax_core::ConnectionAcquisitionError
+impl parallax_core::ConnectionAcquisitionError
+pub fn parallax_core::ConnectionAcquisitionError::new(parallax_core::ConnectionAcquisitionReason, core::option::Option<alloc::rcs::arc::Arc<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>) -> Self
+pub fn parallax_core::ConnectionAcquisitionError::reason(&self) -> parallax_core::ConnectionAcquisitionReason
+impl core::clone::Clone for parallax_core::ConnectionAcquisitionError
+pub fn parallax_core::ConnectionAcquisitionError::clone(&self) -> Self
+impl core::convert::From<parallax_core::ConnectionAcquisitionError> for parallax_core::RouteFailure
+pub fn parallax_core::RouteFailure::from(parallax_core::ConnectionAcquisitionError) -> Self
+impl core::error::Error for parallax_core::ConnectionAcquisitionError
+pub fn parallax_core::ConnectionAcquisitionError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax_core::ConnectionAcquisitionError
+pub fn parallax_core::ConnectionAcquisitionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::ConnectionAcquisitionError
+pub fn parallax_core::ConnectionAcquisitionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::ConnectionAcquisitionError
+impl core::marker::Freeze for parallax_core::ConnectionAcquisitionError
+impl core::marker::Move for parallax_core::ConnectionAcquisitionError
+impl core::marker::Send for parallax_core::ConnectionAcquisitionError
+impl core::marker::Sync for parallax_core::ConnectionAcquisitionError
+impl core::marker::Unpin for parallax_core::ConnectionAcquisitionError
+impl core::marker::UnsafeUnpin for parallax_core::ConnectionAcquisitionError
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::ConnectionAcquisitionError
+impl !core::panic::unwind_safe::UnwindSafe for parallax_core::ConnectionAcquisitionError
 pub struct parallax_core::ConnectionAcquisitionFailure<'a>
 impl<'a> parallax_core::ConnectionAcquisitionFailure<'a>
 pub fn parallax_core::ConnectionAcquisitionFailure<'a>::cleanup(&self) -> core::option::Option<&'a parallax_core::ConnectionReleaseOutcome>
@@ -2710,6 +2722,22 @@ impl core::marker::Unpin for parallax_core::ConnectionReleaseOutcome
 impl core::marker::UnsafeUnpin for parallax_core::ConnectionReleaseOutcome
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::ConnectionReleaseOutcome
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::ConnectionReleaseOutcome
+pub struct parallax_core::ConnectionReleaseSettlement
+impl parallax_core::ConnectionReleaseSettlement
+pub fn parallax_core::ConnectionReleaseSettlement::settle(self, parallax_core::ConnectionReleaseOutcome)
+impl core::fmt::Debug for parallax_core::ConnectionReleaseSettlement
+pub fn parallax_core::ConnectionReleaseSettlement::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for parallax_core::ConnectionReleaseSettlement
+pub fn parallax_core::ConnectionReleaseSettlement::drop(&mut self)
+impl core::marker::Forget for parallax_core::ConnectionReleaseSettlement
+impl core::marker::Freeze for parallax_core::ConnectionReleaseSettlement
+impl core::marker::Move for parallax_core::ConnectionReleaseSettlement
+impl core::marker::Send for parallax_core::ConnectionReleaseSettlement
+impl core::marker::Sync for parallax_core::ConnectionReleaseSettlement
+impl core::marker::Unpin for parallax_core::ConnectionReleaseSettlement
+impl core::marker::UnsafeUnpin for parallax_core::ConnectionReleaseSettlement
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::ConnectionReleaseSettlement
+impl !core::panic::unwind_safe::UnwindSafe for parallax_core::ConnectionReleaseSettlement
 pub struct parallax_core::ConnectionReleaseStarted
 impl core::fmt::Debug for parallax_core::ConnectionReleaseStarted
 pub fn parallax_core::ConnectionReleaseStarted::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -2743,27 +2771,27 @@ impl core::marker::Unpin for parallax_core::ConversionError
 impl core::marker::UnsafeUnpin for parallax_core::ConversionError
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ConversionError
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ConversionError
-pub struct parallax_core::CredentialError(_)
-impl core::clone::Clone for parallax_core::CredentialError
-pub fn parallax_core::CredentialError::clone(&self) -> Self
-impl core::error::Error for parallax_core::CredentialError
-pub fn parallax_core::CredentialError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
-impl core::fmt::Debug for parallax_core::CredentialError
-pub fn parallax_core::CredentialError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for parallax_core::CredentialError
-pub fn parallax_core::CredentialError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for parallax_core::CredentialError
-impl core::marker::Freeze for parallax_core::CredentialError
-impl core::marker::Move for parallax_core::CredentialError
-impl core::marker::Send for parallax_core::CredentialError
-impl core::marker::Sync for parallax_core::CredentialError
-impl core::marker::Unpin for parallax_core::CredentialError
-impl core::marker::UnsafeUnpin for parallax_core::CredentialError
-impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::CredentialError
-impl !core::panic::unwind_safe::UnwindSafe for parallax_core::CredentialError
+pub struct parallax_core::CredentialResolutionError(_)
+impl core::clone::Clone for parallax_core::CredentialResolutionError
+pub fn parallax_core::CredentialResolutionError::clone(&self) -> Self
+impl core::error::Error for parallax_core::CredentialResolutionError
+pub fn parallax_core::CredentialResolutionError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax_core::CredentialResolutionError
+pub fn parallax_core::CredentialResolutionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::CredentialResolutionError
+pub fn parallax_core::CredentialResolutionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::CredentialResolutionError
+impl core::marker::Freeze for parallax_core::CredentialResolutionError
+impl core::marker::Move for parallax_core::CredentialResolutionError
+impl core::marker::Send for parallax_core::CredentialResolutionError
+impl core::marker::Sync for parallax_core::CredentialResolutionError
+impl core::marker::Unpin for parallax_core::CredentialResolutionError
+impl core::marker::UnsafeUnpin for parallax_core::CredentialResolutionError
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::CredentialResolutionError
+impl !core::panic::unwind_safe::UnwindSafe for parallax_core::CredentialResolutionError
 pub struct parallax_core::Credentials(_)
 impl parallax_core::Credentials
-pub async fn parallax_core::Credentials::resolve(&self) -> core::result::Result<core::option::Option<parallax_core::Password>, parallax_core::CredentialError>
+pub async fn parallax_core::Credentials::resolve(&self) -> core::result::Result<core::option::Option<parallax_core::Password>, parallax_core::CredentialResolutionError>
 impl core::clone::Clone for parallax_core::Credentials
 pub fn parallax_core::Credentials::clone(&self) -> Self
 impl core::convert::From<parallax_core::DriverManaged> for parallax_core::Credentials
@@ -2800,10 +2828,10 @@ impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseAuthori
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseAuthorization
 pub struct parallax_core::DatabaseBinding
 impl parallax_core::DatabaseBinding
-pub fn parallax_core::DatabaseBinding::new(&'static parallax_core::Dialect, &'static str, core::option::Option<parallax_core::Location>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_core::Location)>, impl core::iter::traits::collect::IntoIterator<Item = (parallax_core::EntityIdentity, parallax_core::TableOverride)>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_core::SequenceOverride)>) -> Self
-pub fn parallax_core::DatabaseBinding::with_default(self, parallax_core::Location) -> Self
+pub fn parallax_core::DatabaseBinding::new(&'static parallax_core::Dialect, &'static str, core::option::Option<parallax_core::DatabaseLocation>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_core::DatabaseLocation)>, impl core::iter::traits::collect::IntoIterator<Item = (parallax_core::EntityIdentity, parallax_core::TableOverride)>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_core::SequenceOverride)>) -> Self
+pub fn parallax_core::DatabaseBinding::with_default(self, parallax_core::DatabaseLocation) -> Self
 pub fn parallax_core::DatabaseBinding::with_entity(self, parallax_core::EntityIdentity, parallax_core::TableOverride) -> Self
-pub fn parallax_core::DatabaseBinding::with_namespace(self, alloc::string::String, parallax_core::Location) -> Self
+pub fn parallax_core::DatabaseBinding::with_namespace(self, alloc::string::String, parallax_core::DatabaseLocation) -> Self
 pub fn parallax_core::DatabaseBinding::with_sequence(self, alloc::string::String, parallax_core::SequenceOverride) -> Self
 impl core::clone::Clone for parallax_core::DatabaseBinding
 pub fn parallax_core::DatabaseBinding::clone(&self) -> Self
@@ -2902,6 +2930,75 @@ impl<'a> core::marker::Unpin for parallax_core::DatabaseFailureDiagnostic<'a>
 impl<'a> core::marker::UnsafeUnpin for parallax_core::DatabaseFailureDiagnostic<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseFailureDiagnostic<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseFailureDiagnostic<'a>
+pub struct parallax_core::DatabaseLocation(_)
+impl parallax_core::DatabaseLocation
+pub fn parallax_core::DatabaseLocation::new(alloc::vec::Vec<alloc::string::String>) -> Self
+impl core::clone::Clone for parallax_core::DatabaseLocation
+pub fn parallax_core::DatabaseLocation::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::DatabaseLocation
+impl core::cmp::PartialEq for parallax_core::DatabaseLocation
+pub fn parallax_core::DatabaseLocation::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::DatabaseLocation
+pub fn parallax_core::DatabaseLocation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::DatabaseLocation
+pub fn parallax_core::DatabaseLocation::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for parallax_core::DatabaseLocation
+impl core::marker::Forget for parallax_core::DatabaseLocation
+impl core::marker::Freeze for parallax_core::DatabaseLocation
+impl core::marker::Move for parallax_core::DatabaseLocation
+impl core::marker::Send for parallax_core::DatabaseLocation
+impl core::marker::Sync for parallax_core::DatabaseLocation
+impl core::marker::Unpin for parallax_core::DatabaseLocation
+impl core::marker::UnsafeUnpin for parallax_core::DatabaseLocation
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseLocation
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseLocation
+pub struct parallax_core::DatabaseRuntime<X>
+impl<X> parallax_core::DatabaseRuntime<X>
+pub fn parallax_core::DatabaseRuntime<X>::adopt(&self) -> alloc::rcs::arc::Arc<parallax_core::AdoptedSelection<X>>
+pub fn parallax_core::DatabaseRuntime<X>::current_task(&self) -> core::option::Option<parallax_core::TaskId>
+pub fn parallax_core::DatabaseRuntime<X>::declared_routes(&self) -> parallax_core::DeclaredRoutes
+pub fn parallax_core::DatabaseRuntime<X>::id(&self) -> parallax_core::RootId
+pub async fn parallax_core::DatabaseRuntime<X>::open(&dyn parallax_core::DatabaseAdapter, alloc::rcs::arc::Arc<parallax_core::ServingModel<X>>, usize, alloc::boxed::Box<dyn parallax_core::Clock>, alloc::vec::Vec<alloc::boxed::Box<dyn parallax_core::LifecycleProvider>>) -> core::result::Result<Self, parallax_core::Error>
+pub fn parallax_core::DatabaseRuntime<X>::refuse_reentry(&self) -> core::result::Result<(), parallax_core::Error>
+pub fn parallax_core::DatabaseRuntime<X>::using_database_login(&alloc::rcs::arc::Arc<Self>) -> parallax_core::ScopedDatabaseRuntime<X>
+pub fn parallax_core::DatabaseRuntime<X>::using_principal(&alloc::rcs::arc::Arc<Self>, &str, parallax_core::DatabaseAuthorization) -> core::result::Result<parallax_core::ScopedDatabaseRuntime<X>, parallax_core::Error>
+impl<X> core::fmt::Debug for parallax_core::DatabaseRuntime<X>
+pub fn parallax_core::DatabaseRuntime<X>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<X> core::ops::drop::Drop for parallax_core::DatabaseRuntime<X>
+pub fn parallax_core::DatabaseRuntime<X>::drop(&mut self)
+impl<X> core::marker::Forget for parallax_core::DatabaseRuntime<X>
+impl<X> !core::marker::Freeze for parallax_core::DatabaseRuntime<X>
+impl<X> core::marker::Move for parallax_core::DatabaseRuntime<X>
+impl<X> core::marker::Send for parallax_core::DatabaseRuntime<X> where X: core::marker::Send + core::marker::Sync
+impl<X> core::marker::Sync for parallax_core::DatabaseRuntime<X> where X: core::marker::Send + core::marker::Sync
+impl<X> core::marker::Unpin for parallax_core::DatabaseRuntime<X>
+impl<X> core::marker::UnsafeUnpin for parallax_core::DatabaseRuntime<X>
+impl<X> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseRuntime<X>
+impl<X> !core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseRuntime<X>
+pub struct parallax_core::DatabaseStartupError
+impl parallax_core::DatabaseStartupError
+pub fn parallax_core::DatabaseStartupError::cause(&self) -> &parallax_core::PortError
+pub fn parallax_core::DatabaseStartupError::new(parallax_core::Route, parallax_core::DatabaseStartupPhase, parallax_core::RouteFailure) -> Self
+pub fn parallax_core::DatabaseStartupError::phase(&self) -> parallax_core::DatabaseStartupPhase
+pub fn parallax_core::DatabaseStartupError::release(&self) -> core::option::Option<&parallax_core::ConnectionReleaseOutcome>
+pub fn parallax_core::DatabaseStartupError::route(&self) -> parallax_core::Route
+impl core::clone::Clone for parallax_core::DatabaseStartupError
+pub fn parallax_core::DatabaseStartupError::clone(&self) -> Self
+impl core::error::Error for parallax_core::DatabaseStartupError
+pub fn parallax_core::DatabaseStartupError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax_core::DatabaseStartupError
+pub fn parallax_core::DatabaseStartupError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::DatabaseStartupError
+pub fn parallax_core::DatabaseStartupError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::DatabaseStartupError
+impl core::marker::Freeze for parallax_core::DatabaseStartupError
+impl core::marker::Move for parallax_core::DatabaseStartupError
+impl core::marker::Send for parallax_core::DatabaseStartupError
+impl core::marker::Sync for parallax_core::DatabaseStartupError
+impl core::marker::Unpin for parallax_core::DatabaseStartupError
+impl core::marker::UnsafeUnpin for parallax_core::DatabaseStartupError
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseStartupError
+impl !core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseStartupError
 pub struct parallax_core::Date(_)
 impl parallax_core::Date
 pub const parallax_core::Date::MAX: Self
@@ -3082,7 +3179,7 @@ impl core::marker::UnsafeUnpin for parallax_core::DriverManaged
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::DriverManaged
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::DriverManaged
 pub struct parallax_core::EndedTransaction
-pub parallax_core::EndedTransaction::release: parallax_core::PendingRelease
+pub parallax_core::EndedTransaction::release: parallax_core::PendingConnectionRelease
 pub parallax_core::EndedTransaction::result: core::result::Result<(), parallax_core::PortError>
 impl core::fmt::Debug for parallax_core::EndedTransaction
 pub fn parallax_core::EndedTransaction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -3287,12 +3384,12 @@ impl core::clone::Clone for parallax_core::Error
 pub fn parallax_core::Error::clone(&self) -> Self
 impl core::convert::From<parallax_core::BindingRefusal> for parallax_core::Error
 pub fn parallax_core::Error::from(parallax_core::BindingRefusal) -> Self
-impl core::convert::From<parallax_core::FailedAcquisition> for parallax_core::Error
-pub fn parallax_core::Error::from(parallax_core::FailedAcquisition) -> Self
 impl core::convert::From<parallax_core::InvalidRoot> for parallax_core::Error
 pub fn parallax_core::Error::from(parallax_core::InvalidRoot) -> Self
 impl core::convert::From<parallax_core::PortError> for parallax_core::Error
 pub fn parallax_core::Error::from(parallax_core::PortError) -> Self
+impl core::convert::From<parallax_core::RoutedConnectionFailure> for parallax_core::Error
+pub fn parallax_core::Error::from(parallax_core::RoutedConnectionFailure) -> Self
 impl core::error::Error for parallax_core::Error
 pub fn parallax_core::Error::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
 impl core::fmt::Debug for parallax_core::Error
@@ -3351,28 +3448,6 @@ impl core::marker::Unpin for parallax_core::ExecutionId
 impl core::marker::UnsafeUnpin for parallax_core::ExecutionId
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ExecutionId
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ExecutionId
-pub struct parallax_core::FailedAcquisition
-pub parallax_core::FailedAcquisition::failure: parallax_core::RouteFailure
-pub parallax_core::FailedAcquisition::selection: parallax_core::RouteSelection
-impl core::clone::Clone for parallax_core::FailedAcquisition
-pub fn parallax_core::FailedAcquisition::clone(&self) -> Self
-impl core::convert::From<parallax_core::FailedAcquisition> for parallax_core::Error
-pub fn parallax_core::Error::from(parallax_core::FailedAcquisition) -> Self
-impl core::error::Error for parallax_core::FailedAcquisition
-pub fn parallax_core::FailedAcquisition::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
-impl core::fmt::Debug for parallax_core::FailedAcquisition
-pub fn parallax_core::FailedAcquisition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for parallax_core::FailedAcquisition
-pub fn parallax_core::FailedAcquisition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for parallax_core::FailedAcquisition
-impl core::marker::Freeze for parallax_core::FailedAcquisition
-impl core::marker::Move for parallax_core::FailedAcquisition
-impl core::marker::Send for parallax_core::FailedAcquisition
-impl core::marker::Sync for parallax_core::FailedAcquisition
-impl core::marker::Unpin for parallax_core::FailedAcquisition
-impl core::marker::UnsafeUnpin for parallax_core::FailedAcquisition
-impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::FailedAcquisition
-impl !core::panic::unwind_safe::UnwindSafe for parallax_core::FailedAcquisition
 pub struct parallax_core::FailureDiagnostic
 impl parallax_core::FailureDiagnostic
 pub fn parallax_core::FailureDiagnostic::cause_chain(&self) -> &str
@@ -3449,6 +3524,37 @@ impl<'f> core::marker::Unpin for parallax_core::FetchedRow<'f>
 impl<'f> core::marker::UnsafeUnpin for parallax_core::FetchedRow<'f>
 impl<'f> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::FetchedRow<'f>
 impl<'f> !core::panic::unwind_safe::UnwindSafe for parallax_core::FetchedRow<'f>
+pub struct parallax_core::FieldPath
+impl parallax_core::FieldPath
+pub fn parallax_core::FieldPath::document(&self) -> core::option::Option<parallax_core::DocumentPath<'_>>
+impl parallax_core::FieldPath
+pub fn parallax_core::FieldPath::element() -> Self
+pub fn parallax_core::FieldPath::field(&'static str) -> Self
+pub fn parallax_core::FieldPath::named(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn parallax_core::FieldPath::parse(&str) -> core::option::Option<Self>
+pub fn parallax_core::FieldPath::parse_attribute(&str) -> core::option::Option<Self>
+pub fn parallax_core::FieldPath::through(impl core::iter::traits::collect::IntoIterator<Item = &'static str>) -> Self
+impl core::clone::Clone for parallax_core::FieldPath
+pub fn parallax_core::FieldPath::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::FieldPath
+impl core::cmp::PartialEq for parallax_core::FieldPath
+pub fn parallax_core::FieldPath::eq(&self, &Self) -> bool
+impl core::convert::From<parallax_core::FieldPath> for parallax_core::IncludeSegment
+pub fn parallax_core::IncludeSegment::from(parallax_core::FieldPath) -> Self
+impl core::fmt::Debug for parallax_core::FieldPath
+pub fn parallax_core::FieldPath::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::FieldPath
+pub fn parallax_core::FieldPath::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::FieldPath
+impl core::marker::Forget for parallax_core::FieldPath
+impl core::marker::Freeze for parallax_core::FieldPath
+impl core::marker::Move for parallax_core::FieldPath
+impl core::marker::Send for parallax_core::FieldPath
+impl core::marker::Sync for parallax_core::FieldPath
+impl core::marker::Unpin for parallax_core::FieldPath
+impl core::marker::UnsafeUnpin for parallax_core::FieldPath
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::FieldPath
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::FieldPath
 pub struct parallax_core::FieldPosition(_)
 impl parallax_core::FieldPosition
 pub fn parallax_core::FieldPosition::index(self) -> usize
@@ -3544,13 +3650,13 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::IncludePath
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::IncludePath
 pub struct parallax_core::IncludeSegment
 pub parallax_core::IncludeSegment::narrow_to: core::option::Option<parallax_core::SubtypeSelection>
-pub parallax_core::IncludeSegment::relationship: parallax_core::Path
+pub parallax_core::IncludeSegment::relationship: parallax_core::FieldPath
 impl core::clone::Clone for parallax_core::IncludeSegment
 pub fn parallax_core::IncludeSegment::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::IncludeSegment
 pub fn parallax_core::IncludeSegment::eq(&self, &Self) -> bool
-impl core::convert::From<parallax_core::Path> for parallax_core::IncludeSegment
-pub fn parallax_core::IncludeSegment::from(parallax_core::Path) -> Self
+impl core::convert::From<parallax_core::FieldPath> for parallax_core::IncludeSegment
+pub fn parallax_core::IncludeSegment::from(parallax_core::FieldPath) -> Self
 impl core::fmt::Debug for parallax_core::IncludeSegment
 pub fn parallax_core::IncludeSegment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for parallax_core::IncludeSegment
@@ -3775,28 +3881,6 @@ impl core::marker::Unpin for parallax_core::LiteralNumber
 impl core::marker::UnsafeUnpin for parallax_core::LiteralNumber
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::LiteralNumber
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::LiteralNumber
-pub struct parallax_core::Location(_)
-impl parallax_core::Location
-pub fn parallax_core::Location::new(alloc::vec::Vec<alloc::string::String>) -> Self
-impl core::clone::Clone for parallax_core::Location
-pub fn parallax_core::Location::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::Location
-impl core::cmp::PartialEq for parallax_core::Location
-pub fn parallax_core::Location::eq(&self, &Self) -> bool
-impl core::fmt::Debug for parallax_core::Location
-pub fn parallax_core::Location::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for parallax_core::Location
-pub fn parallax_core::Location::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::StructuralPartialEq for parallax_core::Location
-impl core::marker::Forget for parallax_core::Location
-impl core::marker::Freeze for parallax_core::Location
-impl core::marker::Move for parallax_core::Location
-impl core::marker::Send for parallax_core::Location
-impl core::marker::Sync for parallax_core::Location
-impl core::marker::Unpin for parallax_core::Location
-impl core::marker::UnsafeUnpin for parallax_core::Location
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Location
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::Location
 pub struct parallax_core::LruCache<K, V>
 impl<K: core::hash::Hash + core::cmp::Eq + core::clone::Clone, V> parallax_core::LruCache<K, V>
 pub fn parallax_core::LruCache<K, V>::get(&self, &K) -> core::option::Option<alloc::rcs::arc::Arc<V>>
@@ -4133,18 +4217,6 @@ impl core::marker::Unpin for parallax_core::ObjectQuery
 impl core::marker::UnsafeUnpin for parallax_core::ObjectQuery
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ObjectQuery
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ObjectQuery
-pub struct parallax_core::Opening
-impl core::fmt::Debug for parallax_core::Opening
-pub fn parallax_core::Opening::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for parallax_core::Opening
-impl core::marker::Freeze for parallax_core::Opening
-impl core::marker::Move for parallax_core::Opening
-impl core::marker::Send for parallax_core::Opening
-impl core::marker::Sync for parallax_core::Opening
-impl core::marker::Unpin for parallax_core::Opening
-impl core::marker::UnsafeUnpin for parallax_core::Opening
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Opening
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::Opening
 pub struct parallax_core::Password(_)
 impl parallax_core::Password
 pub fn parallax_core::Password::expose(&self) -> &str
@@ -4168,57 +4240,26 @@ impl core::marker::Unpin for parallax_core::Password
 impl core::marker::UnsafeUnpin for parallax_core::Password
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Password
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Password
-pub struct parallax_core::Path
-impl parallax_core::Path
-pub fn parallax_core::Path::document(&self) -> core::option::Option<parallax_core::DocumentPath<'_>>
-impl parallax_core::Path
-pub fn parallax_core::Path::element() -> Self
-pub fn parallax_core::Path::field(&'static str) -> Self
-pub fn parallax_core::Path::named(impl core::convert::Into<alloc::string::String>) -> Self
-pub fn parallax_core::Path::parse(&str) -> core::option::Option<Self>
-pub fn parallax_core::Path::parse_attribute(&str) -> core::option::Option<Self>
-pub fn parallax_core::Path::through(impl core::iter::traits::collect::IntoIterator<Item = &'static str>) -> Self
-impl core::clone::Clone for parallax_core::Path
-pub fn parallax_core::Path::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::Path
-impl core::cmp::PartialEq for parallax_core::Path
-pub fn parallax_core::Path::eq(&self, &Self) -> bool
-impl core::convert::From<parallax_core::Path> for parallax_core::IncludeSegment
-pub fn parallax_core::IncludeSegment::from(parallax_core::Path) -> Self
-impl core::fmt::Debug for parallax_core::Path
-pub fn parallax_core::Path::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for parallax_core::Path
-pub fn parallax_core::Path::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for parallax_core::Path
-impl core::marker::Forget for parallax_core::Path
-impl core::marker::Freeze for parallax_core::Path
-impl core::marker::Move for parallax_core::Path
-impl core::marker::Send for parallax_core::Path
-impl core::marker::Sync for parallax_core::Path
-impl core::marker::Unpin for parallax_core::Path
-impl core::marker::UnsafeUnpin for parallax_core::Path
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Path
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::Path
-pub struct parallax_core::PendingRelease(_)
-impl parallax_core::PendingRelease
-pub fn parallax_core::PendingRelease::running(&parallax_core::ResourceReportSink) -> (parallax_core::ReleaseSettlement, Self)
-pub fn parallax_core::PendingRelease::settled(parallax_core::ConnectionReleaseOutcome, &parallax_core::ResourceReportSink) -> Self
-impl core::fmt::Debug for parallax_core::PendingRelease
-pub fn parallax_core::PendingRelease::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::future::future::Future for parallax_core::PendingRelease
-pub type parallax_core::PendingRelease::Output = parallax_core::ConnectionReleaseOutcome
-pub fn parallax_core::PendingRelease::poll(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<parallax_core::ConnectionReleaseOutcome>
-impl core::ops::drop::Drop for parallax_core::PendingRelease
-pub fn parallax_core::PendingRelease::drop(&mut self)
-impl core::marker::Forget for parallax_core::PendingRelease
-impl core::marker::Freeze for parallax_core::PendingRelease
-impl core::marker::Move for parallax_core::PendingRelease
-impl core::marker::Send for parallax_core::PendingRelease
-impl core::marker::Sync for parallax_core::PendingRelease
-impl core::marker::Unpin for parallax_core::PendingRelease
-impl core::marker::UnsafeUnpin for parallax_core::PendingRelease
-impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::PendingRelease
-impl !core::panic::unwind_safe::UnwindSafe for parallax_core::PendingRelease
+pub struct parallax_core::PendingConnectionRelease(_)
+impl parallax_core::PendingConnectionRelease
+pub fn parallax_core::PendingConnectionRelease::running(&parallax_core::ResourceReportSink) -> (parallax_core::ConnectionReleaseSettlement, Self)
+pub fn parallax_core::PendingConnectionRelease::settled(parallax_core::ConnectionReleaseOutcome, &parallax_core::ResourceReportSink) -> Self
+impl core::fmt::Debug for parallax_core::PendingConnectionRelease
+pub fn parallax_core::PendingConnectionRelease::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::future::future::Future for parallax_core::PendingConnectionRelease
+pub type parallax_core::PendingConnectionRelease::Output = parallax_core::ConnectionReleaseOutcome
+pub fn parallax_core::PendingConnectionRelease::poll(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<parallax_core::ConnectionReleaseOutcome>
+impl core::ops::drop::Drop for parallax_core::PendingConnectionRelease
+pub fn parallax_core::PendingConnectionRelease::drop(&mut self)
+impl core::marker::Forget for parallax_core::PendingConnectionRelease
+impl core::marker::Freeze for parallax_core::PendingConnectionRelease
+impl core::marker::Move for parallax_core::PendingConnectionRelease
+impl core::marker::Send for parallax_core::PendingConnectionRelease
+impl core::marker::Sync for parallax_core::PendingConnectionRelease
+impl core::marker::Unpin for parallax_core::PendingConnectionRelease
+impl core::marker::UnsafeUnpin for parallax_core::PendingConnectionRelease
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::PendingConnectionRelease
+impl !core::panic::unwind_safe::UnwindSafe for parallax_core::PendingConnectionRelease
 pub struct parallax_core::PhysicalTable
 impl parallax_core::PhysicalTable
 pub fn parallax_core::PhysicalTable::name(&self) -> &str
@@ -4433,22 +4474,6 @@ impl<'m> core::marker::Unpin for parallax_core::RelationshipOrderMetadata<'m>
 impl<'m> core::marker::UnsafeUnpin for parallax_core::RelationshipOrderMetadata<'m>
 impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::RelationshipOrderMetadata<'m>
 impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::RelationshipOrderMetadata<'m>
-pub struct parallax_core::ReleaseSettlement
-impl parallax_core::ReleaseSettlement
-pub fn parallax_core::ReleaseSettlement::settle(self, parallax_core::ConnectionReleaseOutcome)
-impl core::fmt::Debug for parallax_core::ReleaseSettlement
-pub fn parallax_core::ReleaseSettlement::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::ops::drop::Drop for parallax_core::ReleaseSettlement
-pub fn parallax_core::ReleaseSettlement::drop(&mut self)
-impl core::marker::Forget for parallax_core::ReleaseSettlement
-impl core::marker::Freeze for parallax_core::ReleaseSettlement
-impl core::marker::Move for parallax_core::ReleaseSettlement
-impl core::marker::Send for parallax_core::ReleaseSettlement
-impl core::marker::Sync for parallax_core::ReleaseSettlement
-impl core::marker::Unpin for parallax_core::ReleaseSettlement
-impl core::marker::UnsafeUnpin for parallax_core::ReleaseSettlement
-impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::ReleaseSettlement
-impl !core::panic::unwind_safe::UnwindSafe for parallax_core::ReleaseSettlement
 pub struct parallax_core::ResolvedBinding
 impl parallax_core::ResolvedBinding
 pub fn parallax_core::ResolvedBinding::dialect(&self) -> &'static parallax_core::Dialect
@@ -4653,8 +4678,8 @@ pub parallax_core::RouteFailure::lost_unused: bool
 pub parallax_core::RouteFailure::release: core::option::Option<parallax_core::ConnectionReleaseOutcome>
 impl core::clone::Clone for parallax_core::RouteFailure
 pub fn parallax_core::RouteFailure::clone(&self) -> Self
-impl core::convert::From<parallax_core::AcquisitionError> for parallax_core::RouteFailure
-pub fn parallax_core::RouteFailure::from(parallax_core::AcquisitionError) -> Self
+impl core::convert::From<parallax_core::ConnectionAcquisitionError> for parallax_core::RouteFailure
+pub fn parallax_core::RouteFailure::from(parallax_core::ConnectionAcquisitionError) -> Self
 impl core::fmt::Debug for parallax_core::RouteFailure
 pub fn parallax_core::RouteFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Forget for parallax_core::RouteFailure
@@ -4723,50 +4748,49 @@ impl core::marker::Unpin for parallax_core::RoutedConnection
 impl core::marker::UnsafeUnpin for parallax_core::RoutedConnection
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::RoutedConnection
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::RoutedConnection
-pub struct parallax_core::Runtime<X>
-impl<X> parallax_core::Runtime<X>
-pub fn parallax_core::Runtime<X>::adopt(&self) -> alloc::rcs::arc::Arc<parallax_core::AdoptedSelection<X>>
-pub fn parallax_core::Runtime<X>::current_task(&self) -> core::option::Option<parallax_core::TaskId>
-pub fn parallax_core::Runtime<X>::declared_routes(&self) -> parallax_core::DeclaredRoutes
-pub fn parallax_core::Runtime<X>::id(&self) -> parallax_core::RootId
-pub async fn parallax_core::Runtime<X>::open(&dyn parallax_core::DatabaseAdapter, alloc::rcs::arc::Arc<parallax_core::ServingModel<X>>, usize, alloc::boxed::Box<dyn parallax_core::Clock>, alloc::vec::Vec<alloc::boxed::Box<dyn parallax_core::LifecycleProvider>>) -> core::result::Result<Self, parallax_core::Error>
-pub fn parallax_core::Runtime<X>::refuse_reentry(&self) -> core::result::Result<(), parallax_core::Error>
-pub fn parallax_core::Runtime<X>::using_database_login(&alloc::rcs::arc::Arc<Self>) -> parallax_core::ScopedRuntime<X>
-pub fn parallax_core::Runtime<X>::using_principal(&alloc::rcs::arc::Arc<Self>, &str, parallax_core::DatabaseAuthorization) -> core::result::Result<parallax_core::ScopedRuntime<X>, parallax_core::Error>
-impl<X> core::fmt::Debug for parallax_core::Runtime<X>
-pub fn parallax_core::Runtime<X>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<X> core::ops::drop::Drop for parallax_core::Runtime<X>
-pub fn parallax_core::Runtime<X>::drop(&mut self)
-impl<X> core::marker::Forget for parallax_core::Runtime<X>
-impl<X> !core::marker::Freeze for parallax_core::Runtime<X>
-impl<X> core::marker::Move for parallax_core::Runtime<X>
-impl<X> core::marker::Send for parallax_core::Runtime<X> where X: core::marker::Send + core::marker::Sync
-impl<X> core::marker::Sync for parallax_core::Runtime<X> where X: core::marker::Send + core::marker::Sync
-impl<X> core::marker::Unpin for parallax_core::Runtime<X>
-impl<X> core::marker::UnsafeUnpin for parallax_core::Runtime<X>
-impl<X> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::Runtime<X>
-impl<X> !core::panic::unwind_safe::UnwindSafe for parallax_core::Runtime<X>
-pub struct parallax_core::ScopedRuntime<X>
-impl<X> parallax_core::ScopedRuntime<X>
-pub fn parallax_core::ScopedRuntime<X>::authority(&self) -> &parallax_core::ExecutionAuthority
-pub async fn parallax_core::ScopedRuntime<X>::run_txn<C: parallax_core::ContextSource<X>, T, E: parallax_core::TransactionError>(&self, parallax_core::AccessMode, parallax_core::ReadPolicy, &parallax_core::TransactionOptions, impl core::ops::async_function::AsyncFn(&<C as parallax_core::ContextSource>::Context) -> core::result::Result<T, E>) -> core::result::Result<T, E>
-pub fn parallax_core::ScopedRuntime<X>::runtime(&self) -> &alloc::rcs::arc::Arc<parallax_core::Runtime<X>>
-impl<X> core::clone::Clone for parallax_core::ScopedRuntime<X>
-pub fn parallax_core::ScopedRuntime<X>::clone(&self) -> Self
-impl<X> core::fmt::Debug for parallax_core::ScopedRuntime<X>
-pub fn parallax_core::ScopedRuntime<X>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<X> core::marker::Forget for parallax_core::ScopedRuntime<X>
-impl<X> core::marker::Freeze for parallax_core::ScopedRuntime<X>
-impl<X> core::marker::Move for parallax_core::ScopedRuntime<X>
-impl<X> core::marker::Send for parallax_core::ScopedRuntime<X> where X: core::marker::Send + core::marker::Sync
-impl<X> core::marker::Sync for parallax_core::ScopedRuntime<X> where X: core::marker::Send + core::marker::Sync
-impl<X> core::marker::Unpin for parallax_core::ScopedRuntime<X>
-impl<X> core::marker::UnsafeUnpin for parallax_core::ScopedRuntime<X>
-impl<X> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::ScopedRuntime<X>
-impl<X> !core::panic::unwind_safe::UnwindSafe for parallax_core::ScopedRuntime<X>
+pub struct parallax_core::RoutedConnectionFailure
+pub parallax_core::RoutedConnectionFailure::failure: parallax_core::RouteFailure
+pub parallax_core::RoutedConnectionFailure::selection: parallax_core::RouteSelection
+impl core::clone::Clone for parallax_core::RoutedConnectionFailure
+pub fn parallax_core::RoutedConnectionFailure::clone(&self) -> Self
+impl core::convert::From<parallax_core::RoutedConnectionFailure> for parallax_core::Error
+pub fn parallax_core::Error::from(parallax_core::RoutedConnectionFailure) -> Self
+impl core::error::Error for parallax_core::RoutedConnectionFailure
+pub fn parallax_core::RoutedConnectionFailure::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax_core::RoutedConnectionFailure
+pub fn parallax_core::RoutedConnectionFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::RoutedConnectionFailure
+pub fn parallax_core::RoutedConnectionFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::RoutedConnectionFailure
+impl core::marker::Freeze for parallax_core::RoutedConnectionFailure
+impl core::marker::Move for parallax_core::RoutedConnectionFailure
+impl core::marker::Send for parallax_core::RoutedConnectionFailure
+impl core::marker::Sync for parallax_core::RoutedConnectionFailure
+impl core::marker::Unpin for parallax_core::RoutedConnectionFailure
+impl core::marker::UnsafeUnpin for parallax_core::RoutedConnectionFailure
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::RoutedConnectionFailure
+impl !core::panic::unwind_safe::UnwindSafe for parallax_core::RoutedConnectionFailure
+pub struct parallax_core::ScopedDatabaseRuntime<X>
+impl<X> parallax_core::ScopedDatabaseRuntime<X>
+pub fn parallax_core::ScopedDatabaseRuntime<X>::authority(&self) -> &parallax_core::ExecutionAuthority
+pub async fn parallax_core::ScopedDatabaseRuntime<X>::run_transaction<C: parallax_core::ContextSource<X>, T, E: parallax_core::TransactionError>(&self, parallax_core::AccessMode, parallax_core::ReadPolicy, &parallax_core::TransactionOptions, impl core::ops::async_function::AsyncFn(&<C as parallax_core::ContextSource>::Context) -> core::result::Result<T, E>) -> core::result::Result<T, E>
+pub fn parallax_core::ScopedDatabaseRuntime<X>::runtime(&self) -> &alloc::rcs::arc::Arc<parallax_core::DatabaseRuntime<X>>
+impl<X> core::clone::Clone for parallax_core::ScopedDatabaseRuntime<X>
+pub fn parallax_core::ScopedDatabaseRuntime<X>::clone(&self) -> Self
+impl<X> core::fmt::Debug for parallax_core::ScopedDatabaseRuntime<X>
+pub fn parallax_core::ScopedDatabaseRuntime<X>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<X> core::marker::Forget for parallax_core::ScopedDatabaseRuntime<X>
+impl<X> core::marker::Freeze for parallax_core::ScopedDatabaseRuntime<X>
+impl<X> core::marker::Move for parallax_core::ScopedDatabaseRuntime<X>
+impl<X> core::marker::Send for parallax_core::ScopedDatabaseRuntime<X> where X: core::marker::Send + core::marker::Sync
+impl<X> core::marker::Sync for parallax_core::ScopedDatabaseRuntime<X> where X: core::marker::Send + core::marker::Sync
+impl<X> core::marker::Unpin for parallax_core::ScopedDatabaseRuntime<X>
+impl<X> core::marker::UnsafeUnpin for parallax_core::ScopedDatabaseRuntime<X>
+impl<X> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::ScopedDatabaseRuntime<X>
+impl<X> !core::panic::unwind_safe::UnwindSafe for parallax_core::ScopedDatabaseRuntime<X>
 pub struct parallax_core::SequenceOverride
 impl parallax_core::SequenceOverride
-pub fn parallax_core::SequenceOverride::new(core::option::Option<parallax_core::Location>, core::option::Option<alloc::string::String>) -> Self
+pub fn parallax_core::SequenceOverride::new(core::option::Option<parallax_core::DatabaseLocation>, core::option::Option<alloc::string::String>) -> Self
 impl core::clone::Clone for parallax_core::SequenceOverride
 pub fn parallax_core::SequenceOverride::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::SequenceOverride
@@ -4840,7 +4864,7 @@ impl<X> core::marker::UnsafeUnpin for parallax_core::ServingModel<X>
 impl<X> core::panic::unwind_safe::RefUnwindSafe for parallax_core::ServingModel<X>
 impl<X> core::panic::unwind_safe::UnwindSafe for parallax_core::ServingModel<X>
 pub struct parallax_core::SortKey
-pub parallax_core::SortKey::attribute: parallax_core::Path
+pub parallax_core::SortKey::attribute: parallax_core::FieldPath
 pub parallax_core::SortKey::direction: core::option::Option<parallax_core::SortDirection>
 pub parallax_core::SortKey::nulls: core::option::Option<parallax_core::NullPlacement>
 impl core::clone::Clone for parallax_core::SortKey
@@ -4859,28 +4883,11 @@ impl core::marker::Unpin for parallax_core::SortKey
 impl core::marker::UnsafeUnpin for parallax_core::SortKey
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::SortKey
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::SortKey
-pub struct parallax_core::Source<'s>
-impl<'s> parallax_core::Source<'s>
-pub fn parallax_core::Source<'s>::new(parallax_core::RootId, parallax_core::Origin, parallax_core::EntityMetadata<'s>, &'s parallax_core::EntityRow, core::option::Option<parallax_core::TemporalPin>) -> Self
-impl<'s> core::clone::Clone for parallax_core::Source<'s>
-pub fn parallax_core::Source<'s>::clone(&self) -> Self
-impl<'s> core::fmt::Debug for parallax_core::Source<'s>
-pub fn parallax_core::Source<'s>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<'s> core::marker::Copy for parallax_core::Source<'s>
-impl<'s> core::marker::Forget for parallax_core::Source<'s>
-impl<'s> core::marker::Freeze for parallax_core::Source<'s>
-impl<'s> core::marker::Move for parallax_core::Source<'s>
-impl<'s> core::marker::Send for parallax_core::Source<'s>
-impl<'s> core::marker::Sync for parallax_core::Source<'s>
-impl<'s> core::marker::Unpin for parallax_core::Source<'s>
-impl<'s> core::marker::UnsafeUnpin for parallax_core::Source<'s>
-impl<'s> core::panic::unwind_safe::RefUnwindSafe for parallax_core::Source<'s>
-impl<'s> core::panic::unwind_safe::UnwindSafe for parallax_core::Source<'s>
 pub struct parallax_core::StandaloneRead<X>
 impl<X> parallax_core::StandaloneRead<X>
 pub fn parallax_core::StandaloneRead<X>::adopted_selection(&self) -> &alloc::rcs::arc::Arc<parallax_core::AdoptedSelection<X>>
-pub fn parallax_core::StandaloneRead<X>::begin(&parallax_core::ScopedRuntime<X>, parallax_core::ReadPolicy) -> core::result::Result<Self, parallax_core::Error>
-pub async fn parallax_core::StandaloneRead<X>::read<T>(&self, &parallax_core::ReadPlan, parallax_core::ReadPurpose, impl core::ops::function::FnOnce(parallax_core::FetchedGraph, parallax_core::Origin) -> core::result::Result<T, parallax_core::Error>) -> core::result::Result<T, parallax_core::Error>
+pub fn parallax_core::StandaloneRead<X>::begin(&parallax_core::ScopedDatabaseRuntime<X>, parallax_core::ReadPolicy) -> core::result::Result<Self, parallax_core::Error>
+pub async fn parallax_core::StandaloneRead<X>::read<T>(&self, &parallax_core::ReadPlan, parallax_core::ReadPurpose, impl core::ops::function::FnOnce(parallax_core::FetchedGraph, parallax_core::ObjectOrigin) -> core::result::Result<T, parallax_core::Error>) -> core::result::Result<T, parallax_core::Error>
 pub fn parallax_core::StandaloneRead<X>::root(&self) -> parallax_core::RootId
 pub fn parallax_core::StandaloneRead<X>::stream(self, parallax_core::ReadPlan, u64, parallax_core::ReadPurpose) -> core::result::Result<(parallax_core::StreamRead<'static, X>, parallax_core::ReadPlan), parallax_core::Error>
 impl<X> core::marker::Forget for parallax_core::StandaloneRead<X>
@@ -4892,30 +4899,6 @@ impl<X> core::marker::Unpin for parallax_core::StandaloneRead<X>
 impl<X> core::marker::UnsafeUnpin for parallax_core::StandaloneRead<X>
 impl<X> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::StandaloneRead<X>
 impl<X> !core::panic::unwind_safe::UnwindSafe for parallax_core::StandaloneRead<X>
-pub struct parallax_core::StartupError
-impl parallax_core::StartupError
-pub fn parallax_core::StartupError::cause(&self) -> &parallax_core::PortError
-pub fn parallax_core::StartupError::new(parallax_core::Route, parallax_core::StartupPhase, parallax_core::RouteFailure) -> Self
-pub fn parallax_core::StartupError::phase(&self) -> parallax_core::StartupPhase
-pub fn parallax_core::StartupError::release(&self) -> core::option::Option<&parallax_core::ConnectionReleaseOutcome>
-pub fn parallax_core::StartupError::route(&self) -> parallax_core::Route
-impl core::clone::Clone for parallax_core::StartupError
-pub fn parallax_core::StartupError::clone(&self) -> Self
-impl core::error::Error for parallax_core::StartupError
-pub fn parallax_core::StartupError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
-impl core::fmt::Debug for parallax_core::StartupError
-pub fn parallax_core::StartupError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for parallax_core::StartupError
-pub fn parallax_core::StartupError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for parallax_core::StartupError
-impl core::marker::Freeze for parallax_core::StartupError
-impl core::marker::Move for parallax_core::StartupError
-impl core::marker::Send for parallax_core::StartupError
-impl core::marker::Sync for parallax_core::StartupError
-impl core::marker::Unpin for parallax_core::StartupError
-impl core::marker::UnsafeUnpin for parallax_core::StartupError
-impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::StartupError
-impl !core::panic::unwind_safe::UnwindSafe for parallax_core::StartupError
 pub struct parallax_core::Statement
 impl parallax_core::Statement
 pub fn parallax_core::Statement::binds(&self) -> &[parallax_core::Bind]
@@ -5009,8 +4992,8 @@ pub fn parallax_core::StreamRead<'r, X>::abandonment() -> parallax_core::Error
 pub fn parallax_core::StreamRead<'r, X>::adopted_selection(&self) -> &alloc::rcs::arc::Arc<parallax_core::AdoptedSelection<X>>
 pub fn parallax_core::StreamRead<'r, X>::exhausted(self)
 pub fn parallax_core::StreamRead<'r, X>::failed(self, &parallax_core::Error)
-pub async fn parallax_core::StreamRead<'r, X>::page(&self, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::FetchedGraph, parallax_core::Origin), parallax_core::Error>
-pub fn parallax_core::StreamRead<'r, X>::runtime(&self) -> &alloc::rcs::arc::Arc<parallax_core::Runtime<X>>
+pub async fn parallax_core::StreamRead<'r, X>::page(&self, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::FetchedGraph, parallax_core::ObjectOrigin), parallax_core::Error>
+pub fn parallax_core::StreamRead<'r, X>::runtime(&self) -> &alloc::rcs::arc::Arc<parallax_core::DatabaseRuntime<X>>
 impl<'r, X> core::marker::Forget for parallax_core::StreamRead<'r, X>
 impl<'r, X> !core::marker::Freeze for parallax_core::StreamRead<'r, X>
 impl<'r, X> core::marker::Move for parallax_core::StreamRead<'r, X>
@@ -5082,7 +5065,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Table
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Table
 pub struct parallax_core::TableOverride
 impl parallax_core::TableOverride
-pub fn parallax_core::TableOverride::new(core::option::Option<parallax_core::Location>, core::option::Option<alloc::string::String>) -> Self
+pub fn parallax_core::TableOverride::new(core::option::Option<parallax_core::DatabaseLocation>, core::option::Option<alloc::string::String>) -> Self
 impl core::clone::Clone for parallax_core::TableOverride
 pub fn parallax_core::TableOverride::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::TableOverride
@@ -5414,6 +5397,30 @@ impl core::marker::Unpin for parallax_core::Timestamp
 impl core::marker::UnsafeUnpin for parallax_core::Timestamp
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Timestamp
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Timestamp
+pub struct parallax_core::TransactionAttempt<X>
+impl<X> parallax_core::TransactionAttempt<X>
+pub fn parallax_core::TransactionAttempt<X>::adopted_selection(&self) -> &alloc::rcs::arc::Arc<parallax_core::AdoptedSelection<X>>
+pub fn parallax_core::TransactionAttempt<X>::edition(&self) -> &parallax_core::ModelEdition
+pub async fn parallax_core::TransactionAttempt<X>::insert(&self, parallax_core::EntityMetadata<'_>, parallax_core::AdmittedInsertion) -> core::result::Result<(parallax_core::EntityRow, parallax_core::ObjectOrigin), parallax_core::Error>
+pub async fn parallax_core::TransactionAttempt<X>::next_key(&self, parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
+pub fn parallax_core::TransactionAttempt<X>::open(&self, parallax_core::EntityMetadata<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), impl core::ops::function::FnOnce() -> parallax_core::AuthoredPayload) -> core::result::Result<parallax_core::AdmittedInsertion, parallax_core::Error>
+pub fn parallax_core::TransactionAttempt<X>::options(&self) -> &parallax_core::TransactionOptions
+pub async fn parallax_core::TransactionAttempt<X>::read<T>(&self, &parallax_core::ReadPlan, parallax_core::ReadPurpose, impl core::ops::function::FnOnce(parallax_core::FetchedGraph, parallax_core::ObjectOrigin) -> core::result::Result<T, parallax_core::Error>) -> core::result::Result<T, parallax_core::Error>
+pub fn parallax_core::TransactionAttempt<X>::refuse_reentry(&self) -> core::result::Result<(), parallax_core::Error>
+pub fn parallax_core::TransactionAttempt<X>::root(&self) -> parallax_core::RootId
+pub fn parallax_core::TransactionAttempt<X>::stream(&self, parallax_core::ReadPlan, u64, parallax_core::ReadPurpose) -> core::result::Result<(parallax_core::StreamRead<'_, X>, parallax_core::ReadPlan), parallax_core::Error>
+pub async fn parallax_core::TransactionAttempt<X>::write(&self, parallax_core::WriteEvidence<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), parallax_core::WriteIntent<'_>) -> core::result::Result<(), parallax_core::Error>
+impl<X> core::ops::drop::Drop for parallax_core::TransactionAttempt<X>
+pub fn parallax_core::TransactionAttempt<X>::drop(&mut self)
+impl<X> core::marker::Forget for parallax_core::TransactionAttempt<X>
+impl<X> !core::marker::Freeze for parallax_core::TransactionAttempt<X>
+impl<X> core::marker::Move for parallax_core::TransactionAttempt<X>
+impl<X> core::marker::Send for parallax_core::TransactionAttempt<X> where X: core::marker::Send + core::marker::Sync
+impl<X> core::marker::Sync for parallax_core::TransactionAttempt<X> where X: core::marker::Send + core::marker::Sync
+impl<X> core::marker::Unpin for parallax_core::TransactionAttempt<X>
+impl<X> core::marker::UnsafeUnpin for parallax_core::TransactionAttempt<X>
+impl<X> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::TransactionAttempt<X>
+impl<X> !core::panic::unwind_safe::UnwindSafe for parallax_core::TransactionAttempt<X>
 pub struct parallax_core::TransactionAttemptFinished<'a>
 impl<'a> parallax_core::TransactionAttemptFinished<'a>
 pub fn parallax_core::TransactionAttemptFinished<'a>::outcome(&self) -> parallax_core::TransactionAttemptOutcome<'a>
@@ -5473,6 +5480,48 @@ impl core::marker::Unpin for parallax_core::TransactionInvocationStarted
 impl core::marker::UnsafeUnpin for parallax_core::TransactionInvocationStarted
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TransactionInvocationStarted
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::TransactionInvocationStarted
+pub struct parallax_core::TransactionMode
+pub parallax_core::TransactionMode::access: parallax_core::AccessMode
+pub parallax_core::TransactionMode::isolation: parallax_core::IsolationLevel
+impl core::clone::Clone for parallax_core::TransactionMode
+pub fn parallax_core::TransactionMode::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::TransactionMode
+impl core::cmp::PartialEq for parallax_core::TransactionMode
+pub fn parallax_core::TransactionMode::eq(&self, &Self) -> bool
+impl core::convert::From<parallax_core::TransactionMode> for parallax_core::TransactionOpening<'_>
+pub fn parallax_core::TransactionOpening<'_>::from(parallax_core::TransactionMode) -> Self
+impl core::fmt::Debug for parallax_core::TransactionMode
+pub fn parallax_core::TransactionMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::TransactionMode
+pub fn parallax_core::TransactionMode::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::TransactionMode
+impl core::marker::StructuralPartialEq for parallax_core::TransactionMode
+impl core::marker::Forget for parallax_core::TransactionMode
+impl core::marker::Freeze for parallax_core::TransactionMode
+impl core::marker::Move for parallax_core::TransactionMode
+impl core::marker::Send for parallax_core::TransactionMode
+impl core::marker::Sync for parallax_core::TransactionMode
+impl core::marker::Unpin for parallax_core::TransactionMode
+impl core::marker::UnsafeUnpin for parallax_core::TransactionMode
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TransactionMode
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::TransactionMode
+pub struct parallax_core::TransactionOpening<'a>
+pub parallax_core::TransactionOpening::checked_out: &'a (dyn core::ops::function::Fn() + core::marker::Sync)
+pub parallax_core::TransactionOpening::mode: parallax_core::TransactionMode
+impl core::convert::From<parallax_core::TransactionMode> for parallax_core::TransactionOpening<'_>
+pub fn parallax_core::TransactionOpening<'_>::from(parallax_core::TransactionMode) -> Self
+impl<'a> core::clone::Clone for parallax_core::TransactionOpening<'a>
+pub fn parallax_core::TransactionOpening<'a>::clone(&self) -> Self
+impl<'a> core::marker::Copy for parallax_core::TransactionOpening<'a>
+impl<'a> core::marker::Forget for parallax_core::TransactionOpening<'a>
+impl<'a> core::marker::Freeze for parallax_core::TransactionOpening<'a>
+impl<'a> core::marker::Move for parallax_core::TransactionOpening<'a>
+impl<'a> core::marker::Send for parallax_core::TransactionOpening<'a>
+impl<'a> core::marker::Sync for parallax_core::TransactionOpening<'a>
+impl<'a> core::marker::Unpin for parallax_core::TransactionOpening<'a>
+impl<'a> core::marker::UnsafeUnpin for parallax_core::TransactionOpening<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::TransactionOpening<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for parallax_core::TransactionOpening<'a>
 pub struct parallax_core::TransactionOptions
 impl parallax_core::TransactionOptions
 pub fn parallax_core::TransactionOptions::concurrency_preference(&self) -> parallax_core::Concurrency
@@ -5515,72 +5564,6 @@ impl core::marker::Unpin for parallax_core::TreePositionEntries
 impl core::marker::UnsafeUnpin for parallax_core::TreePositionEntries
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TreePositionEntries
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::TreePositionEntries
-pub struct parallax_core::TxnAttempt<X>
-impl<X> parallax_core::TxnAttempt<X>
-pub fn parallax_core::TxnAttempt<X>::adopted_selection(&self) -> &alloc::rcs::arc::Arc<parallax_core::AdoptedSelection<X>>
-pub fn parallax_core::TxnAttempt<X>::edition(&self) -> &parallax_core::ModelEdition
-pub async fn parallax_core::TxnAttempt<X>::insert(&self, parallax_core::EntityMetadata<'_>, parallax_core::Opening) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
-pub async fn parallax_core::TxnAttempt<X>::next_key(&self, parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
-pub fn parallax_core::TxnAttempt<X>::open(&self, parallax_core::EntityMetadata<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), impl core::ops::function::FnOnce() -> parallax_core::AuthoredPayload) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
-pub fn parallax_core::TxnAttempt<X>::options(&self) -> &parallax_core::TransactionOptions
-pub async fn parallax_core::TxnAttempt<X>::read<T>(&self, &parallax_core::ReadPlan, parallax_core::ReadPurpose, impl core::ops::function::FnOnce(parallax_core::FetchedGraph, parallax_core::Origin) -> core::result::Result<T, parallax_core::Error>) -> core::result::Result<T, parallax_core::Error>
-pub fn parallax_core::TxnAttempt<X>::refuse_reentry(&self) -> core::result::Result<(), parallax_core::Error>
-pub fn parallax_core::TxnAttempt<X>::root(&self) -> parallax_core::RootId
-pub fn parallax_core::TxnAttempt<X>::stream(&self, parallax_core::ReadPlan, u64, parallax_core::ReadPurpose) -> core::result::Result<(parallax_core::StreamRead<'_, X>, parallax_core::ReadPlan), parallax_core::Error>
-pub async fn parallax_core::TxnAttempt<X>::write(&self, parallax_core::WriteEvidence<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), parallax_core::WriteIntent<'_>) -> core::result::Result<(), parallax_core::Error>
-impl<X> core::ops::drop::Drop for parallax_core::TxnAttempt<X>
-pub fn parallax_core::TxnAttempt<X>::drop(&mut self)
-impl<X> core::marker::Forget for parallax_core::TxnAttempt<X>
-impl<X> !core::marker::Freeze for parallax_core::TxnAttempt<X>
-impl<X> core::marker::Move for parallax_core::TxnAttempt<X>
-impl<X> core::marker::Send for parallax_core::TxnAttempt<X> where X: core::marker::Send + core::marker::Sync
-impl<X> core::marker::Sync for parallax_core::TxnAttempt<X> where X: core::marker::Send + core::marker::Sync
-impl<X> core::marker::Unpin for parallax_core::TxnAttempt<X>
-impl<X> core::marker::UnsafeUnpin for parallax_core::TxnAttempt<X>
-impl<X> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::TxnAttempt<X>
-impl<X> !core::panic::unwind_safe::UnwindSafe for parallax_core::TxnAttempt<X>
-pub struct parallax_core::TxnMode
-pub parallax_core::TxnMode::access: parallax_core::AccessMode
-pub parallax_core::TxnMode::isolation: parallax_core::IsolationLevel
-impl core::clone::Clone for parallax_core::TxnMode
-pub fn parallax_core::TxnMode::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::TxnMode
-impl core::cmp::PartialEq for parallax_core::TxnMode
-pub fn parallax_core::TxnMode::eq(&self, &Self) -> bool
-impl core::convert::From<parallax_core::TxnMode> for parallax_core::TxnOpening<'_>
-pub fn parallax_core::TxnOpening<'_>::from(parallax_core::TxnMode) -> Self
-impl core::fmt::Debug for parallax_core::TxnMode
-pub fn parallax_core::TxnMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for parallax_core::TxnMode
-pub fn parallax_core::TxnMode::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for parallax_core::TxnMode
-impl core::marker::StructuralPartialEq for parallax_core::TxnMode
-impl core::marker::Forget for parallax_core::TxnMode
-impl core::marker::Freeze for parallax_core::TxnMode
-impl core::marker::Move for parallax_core::TxnMode
-impl core::marker::Send for parallax_core::TxnMode
-impl core::marker::Sync for parallax_core::TxnMode
-impl core::marker::Unpin for parallax_core::TxnMode
-impl core::marker::UnsafeUnpin for parallax_core::TxnMode
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TxnMode
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::TxnMode
-pub struct parallax_core::TxnOpening<'a>
-pub parallax_core::TxnOpening::checked_out: &'a (dyn core::ops::function::Fn() + core::marker::Sync)
-pub parallax_core::TxnOpening::mode: parallax_core::TxnMode
-impl core::convert::From<parallax_core::TxnMode> for parallax_core::TxnOpening<'_>
-pub fn parallax_core::TxnOpening<'_>::from(parallax_core::TxnMode) -> Self
-impl<'a> core::clone::Clone for parallax_core::TxnOpening<'a>
-pub fn parallax_core::TxnOpening<'a>::clone(&self) -> Self
-impl<'a> core::marker::Copy for parallax_core::TxnOpening<'a>
-impl<'a> core::marker::Forget for parallax_core::TxnOpening<'a>
-impl<'a> core::marker::Freeze for parallax_core::TxnOpening<'a>
-impl<'a> core::marker::Move for parallax_core::TxnOpening<'a>
-impl<'a> core::marker::Send for parallax_core::TxnOpening<'a>
-impl<'a> core::marker::Sync for parallax_core::TxnOpening<'a>
-impl<'a> core::marker::Unpin for parallax_core::TxnOpening<'a>
-impl<'a> core::marker::UnsafeUnpin for parallax_core::TxnOpening<'a>
-impl<'a> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::TxnOpening<'a>
-impl<'a> !core::panic::unwind_safe::UnwindSafe for parallax_core::TxnOpening<'a>
 pub struct parallax_core::Uuid(_)
 impl parallax_core::Uuid
 pub const fn parallax_core::Uuid::as_bytes(&self) -> &[u8; 16]
@@ -5757,17 +5740,34 @@ impl core::marker::Unpin for parallax_core::WriteEffect
 impl core::marker::UnsafeUnpin for parallax_core::WriteEffect
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::WriteEffect
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::WriteEffect
+pub struct parallax_core::WriteSource<'s>
+impl<'s> parallax_core::WriteSource<'s>
+pub fn parallax_core::WriteSource<'s>::new(parallax_core::RootId, parallax_core::ObjectOrigin, parallax_core::EntityMetadata<'s>, &'s parallax_core::EntityRow, core::option::Option<parallax_core::TemporalPin>) -> Self
+impl<'s> core::clone::Clone for parallax_core::WriteSource<'s>
+pub fn parallax_core::WriteSource<'s>::clone(&self) -> Self
+impl<'s> core::fmt::Debug for parallax_core::WriteSource<'s>
+pub fn parallax_core::WriteSource<'s>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'s> core::marker::Copy for parallax_core::WriteSource<'s>
+impl<'s> core::marker::Forget for parallax_core::WriteSource<'s>
+impl<'s> core::marker::Freeze for parallax_core::WriteSource<'s>
+impl<'s> core::marker::Move for parallax_core::WriteSource<'s>
+impl<'s> core::marker::Send for parallax_core::WriteSource<'s>
+impl<'s> core::marker::Sync for parallax_core::WriteSource<'s>
+impl<'s> core::marker::Unpin for parallax_core::WriteSource<'s>
+impl<'s> core::marker::UnsafeUnpin for parallax_core::WriteSource<'s>
+impl<'s> core::panic::unwind_safe::RefUnwindSafe for parallax_core::WriteSource<'s>
+impl<'s> core::panic::unwind_safe::UnwindSafe for parallax_core::WriteSource<'s>
 pub const parallax_core::WIRE_TYPE_KEY: &str
 pub trait parallax_core::Clock: core::marker::Send + core::marker::Sync + 'static
 pub fn parallax_core::Clock::now(&self) -> parallax_core::Timestamp
 impl<F: core::ops::function::Fn() -> parallax_core::Timestamp + core::marker::Send + core::marker::Sync + 'static> parallax_core::Clock for F
 pub fn F::now(&self) -> parallax_core::Timestamp
 pub trait parallax_core::ConnectionSource: core::marker::Send + core::marker::Sync
-pub fn parallax_core::ConnectionSource::acquire<'a>(&'a self, parallax_core::ReadPolicy, core::option::Option<parallax_core::TxnOpening<'a>>) -> parallax_core::AcquisitionFuture<'a>
+pub fn parallax_core::ConnectionSource::acquire<'a>(&'a self, parallax_core::ReadPolicy, core::option::Option<parallax_core::TransactionOpening<'a>>) -> parallax_core::ConnectionAcquisitionFuture<'a>
 pub trait parallax_core::ContextSource<X>
 pub type parallax_core::ContextSource::Context
-pub fn parallax_core::ContextSource::attempt_of(Self::Context) -> parallax_core::TxnAttempt<X>
-pub fn parallax_core::ContextSource::context_for(parallax_core::TxnAttempt<X>) -> Self::Context
+pub fn parallax_core::ContextSource::attempt_of(Self::Context) -> parallax_core::TransactionAttempt<X>
+pub fn parallax_core::ContextSource::context_for(parallax_core::TransactionAttempt<X>) -> Self::Context
 pub trait parallax_core::CredentialSource: core::marker::Send + core::marker::Sync + 'static
 pub fn parallax_core::CredentialSource::password(&self) -> impl core::future::future::Future<Output = core::result::Result<parallax_core::Password, alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>> + core::marker::Send
 pub trait parallax_core::DatabaseAdapter: core::marker::Send + core::marker::Sync
@@ -5807,7 +5807,7 @@ pub fn parallax_core::PortConnection::execute_rows<'a>(&'a self, &'a parallax_co
 pub fn parallax_core::PortConnection::execute_rows_pipeline<'a>(&'a self, &'a [parallax_core::Statement]) -> parallax_core::PortFuture<'a, alloc::vec::Vec<alloc::boxed::Box<dyn parallax_core::ResultSet>>>
 pub fn parallax_core::PortConnection::finish(alloc::boxed::Box<Self>, parallax_core::TransactionEnd) -> parallax_core::EndingFuture
 pub fn parallax_core::PortConnection::ordered_write_transport(&self) -> core::option::Option<&dyn parallax_core::OrderedWriteTransport>
-pub fn parallax_core::PortConnection::release(alloc::boxed::Box<Self>) -> parallax_core::PendingRelease
+pub fn parallax_core::PortConnection::release(alloc::boxed::Box<Self>) -> parallax_core::PendingConnectionRelease
 pub trait parallax_core::ResultSet: core::marker::Send
 pub fn parallax_core::ResultSet::is_empty(&self) -> bool
 pub fn parallax_core::ResultSet::len(&self) -> usize
@@ -5822,14 +5822,14 @@ pub trait parallax_core::TransactionError: core::convert::From<parallax_core::Er
 pub fn parallax_core::TransactionError::parallax_error(&self) -> core::option::Option<&parallax_core::Error>
 impl parallax_core::TransactionError for parallax_core::Error
 pub fn parallax_core::Error::parallax_error(&self) -> core::option::Option<&parallax_core::Error>
-pub async fn parallax_core::acquire_routed<F>(parallax_core::ReadPolicy, core::time::Duration, &parallax_core::ResourceReportSink, impl core::ops::function::Fn(parallax_core::RouteStep) -> F) -> core::result::Result<parallax_core::RoutedConnection, parallax_core::FailedAcquisition> where F: core::future::future::Future<Output = core::result::Result<alloc::boxed::Box<dyn parallax_core::PortConnection>, parallax_core::RouteFailure>>
+pub async fn parallax_core::acquire_routed<F>(parallax_core::ReadPolicy, core::time::Duration, &parallax_core::ResourceReportSink, impl core::ops::function::Fn(parallax_core::RouteStep) -> F) -> core::result::Result<parallax_core::RoutedConnection, parallax_core::RoutedConnectionFailure> where F: core::future::future::Future<Output = core::result::Result<alloc::boxed::Box<dyn parallax_core::PortConnection>, parallax_core::RouteFailure>>
 pub fn parallax_core::derived_name<'f>(&str, &str, &str, usize, impl core::iter::traits::collect::IntoIterator<Item = &'f str>) -> alloc::string::String
 pub fn parallax_core::entity_named<'m>(&'m parallax_core::DomainModel, &str) -> core::result::Result<parallax_core::EntityMetadata<'m>, parallax_core::Error>
-pub fn parallax_core::is_entity_spelling(&str) -> bool
+pub fn parallax_core::is_entity_name(&str) -> bool
 pub fn parallax_core::judge_keyed(parallax_core::EntityMetadata<'_>, parallax_core::StatedKey, parallax_core::WriteIntent<'_>) -> core::result::Result<core::option::Option<parallax_core::KeyedChange>, parallax_core::Error>
 pub fn parallax_core::resolve(&parallax_core::DatabaseBinding, &parallax_core::DomainModel) -> core::result::Result<parallax_core::ResolvedBinding, parallax_core::BindingRefusal>
-pub type parallax_core::AcquisitionFuture<'a> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax_core::RoutedConnection, parallax_core::FailedAcquisition>> + core::marker::Send + 'a)>>
 pub type parallax_core::BoxError = alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>
+pub type parallax_core::ConnectionAcquisitionFuture<'a> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax_core::RoutedConnection, parallax_core::RoutedConnectionFailure>> + core::marker::Send + 'a)>>
 pub type parallax_core::DeferredAssignments<'p> = alloc::boxed::Box<(dyn core::ops::function::FnOnce(parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::Assignments, parallax_core::Error> + core::marker::Send + 'p)>
 pub type parallax_core::DeferredPayload<'p> = alloc::boxed::Box<(dyn core::ops::function::FnOnce(parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::AuthoredPayload, parallax_core::Error> + core::marker::Send + 'p)>
 pub type parallax_core::EndingFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = parallax_core::EndedTransaction> + core::marker::Send)>>

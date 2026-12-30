@@ -1,18 +1,25 @@
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, Error, ReadPolicy, Runtime, ScopedRuntime, StandaloneRead, TransactionOptions,
+    AccessMode, DatabaseRuntime, Error, ReadPolicy, ScopedDatabaseRuntime, StandaloneRead,
+    TransactionOptions,
 };
 
-fn read(runtime: &Arc<Runtime<()>>, other: &ScopedRuntime<()>) -> Result<(), Error> {
+fn read(
+    runtime: &Arc<DatabaseRuntime<()>>,
+    other: &ScopedDatabaseRuntime<()>,
+) -> Result<(), Error> {
     StandaloneRead::begin(runtime, other.authority(), ReadPolicy::WriterOnly).map(drop)
 }
 
-async fn transact(runtime: &Arc<Runtime<()>>, other: &ScopedRuntime<()>) -> Result<(), Error> {
+async fn transact(
+    runtime: &Arc<DatabaseRuntime<()>>,
+    other: &ScopedDatabaseRuntime<()>,
+) -> Result<(), Error> {
     let options = TransactionOptions::default();
     let policy = ReadPolicy::WriterOnly;
     runtime
-        .run_txn(
+        .run_transaction(
             other.authority(),
             AccessMode::ReadWrite,
             policy,

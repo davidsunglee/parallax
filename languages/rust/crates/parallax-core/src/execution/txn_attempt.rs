@@ -8,8 +8,8 @@ use std::task::Poll;
 
 use super::key_allocation::Allocation;
 use super::{
-    AdoptedSelection, LeasedConnection, OperationRouting, ReadConnection, Runtime, StreamRead,
-    TransactionError, TransactionOptions,
+    AdoptedSelection, DatabaseRuntime, LeasedConnection, OperationRouting, ReadConnection,
+    StreamRead, TransactionError, TransactionOptions,
 };
 use crate::auto_retry::{Attempted, Failure};
 use crate::concurrency::Concurrency;
@@ -24,17 +24,17 @@ use crate::model::{EntityIdentity, EntityMetadata, SequencedKey, Temporality};
 use crate::planned_step::{PlannedStep, StatementSpan};
 use crate::port::{
     AccessMode, NativeCell, OrderedWriteTransport, PortConnection, ResultSet, Statement,
-    TransactionEnd, TxnMode,
+    TransactionEnd, TransactionMode,
 };
-use crate::provenance::{AttemptId, ModelEdition, Origin, ReadEvidence, RootId};
+use crate::provenance::{AttemptId, ModelEdition, ObjectOrigin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
 use crate::row::EntityRow;
 use crate::sql::{InputSupplier, StatementShape, WriteInput, binds};
 use crate::temporal_read::TemporalBound;
 use crate::unit_work::{
-    AcquisitionSpan, AuthoredPayload, Buffered, Opening, PlanEntry, StoredRow, UnitOfWork,
-    WriteEvidence, WriteGroup, WriteIntent, WritePlan, enforce,
+    AcquisitionSpan, AdmittedInsertion, AuthoredPayload, Buffered, PlanEntry, StoredRow,
+    UnitOfWork, WriteEvidence, WriteGroup, WriteIntent, WritePlan, enforce,
 };
 use crate::value::{NeutralType, Timestamp, Value};
 use crate::write_payload::{field_bound, field_document, field_value, shared_document, starting};
@@ -47,8 +47,8 @@ use crate::write_payload::{field_bound, field_document, field_value, shared_docu
 /// writes runs on that one runtime under that one selection, and every failure
 /// it hands out reports the selection's edition. Dropping it before it ends
 /// rolls the transaction back in the background.
-pub struct TxnAttempt<X> {
-    runtime: Arc<Runtime<X>>,
+pub struct TransactionAttempt<X> {
+    runtime: Arc<DatabaseRuntime<X>>,
     adopted: Arc<AdoptedSelection<X>>,
     connection: Option<LeasedConnection>,
     access: Access,
@@ -75,7 +75,7 @@ pub(super) fn abandoned() -> Error {
     )
 }
 
-impl<X> TxnAttempt<X> {
+impl<X> TransactionAttempt<X> {
     /// Acquires a connection from `routing` inside a transaction in `access`
     /// mode, at the isolation level of `options`, to run on `runtime` under
     /// `adopted`, as `activity`.
@@ -85,14 +85,14 @@ impl<X> TxnAttempt<X> {
     /// When no connection could be acquired or the transaction could not
     /// begin, reporting `adopted`'s edition; the connection is released.
     pub(super) async fn begin(
-        runtime: Arc<Runtime<X>>,
+        runtime: Arc<DatabaseRuntime<X>>,
         routing: &OperationRouting,
         adopted: Arc<AdoptedSelection<X>>,
         access: AccessMode,
         options: &TransactionOptions,
         mut activity: AttemptActivity,
     ) -> Result<Self, Error> {
-        let mode = TxnMode {
+        let mode = TransactionMode {
             access,
             isolation: options.isolation(),
         };
@@ -123,7 +123,7 @@ impl<X> TxnAttempt<X> {
     }
 
     /// The runtime the attempt runs on.
-    pub(super) fn runtime(&self) -> &Arc<Runtime<X>> {
+    pub(super) fn runtime(&self) -> &Arc<DatabaseRuntime<X>> {
         &self.runtime
     }
 
@@ -158,12 +158,12 @@ impl<X> TxnAttempt<X> {
         self.adopted.stamped(failure)
     }
 
-    /// Refuses an operation as [`Runtime::refuse_reentry`] does, reporting
-    /// the attempt's edition and leaving the attempt as it stood.
+    /// Refuses an operation as [`DatabaseRuntime::refuse_reentry`] does,
+    /// reporting the attempt's edition and leaving the attempt as it stood.
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`].
+    /// As [`DatabaseRuntime::refuse_reentry`].
     pub fn refuse_reentry(&self) -> Result<(), Error> {
         self.runtime
             .refuse_reentry()
@@ -250,13 +250,13 @@ impl<X> TxnAttempt<X> {
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`], the flush's or the read's failure, or
-    /// why the attempt is doomed, and as `publish` does.
+    /// As [`DatabaseRuntime::refuse_reentry`], the flush's or the read's
+    /// failure, or why the attempt is doomed, and as `publish` does.
     pub async fn read<T>(
         &self,
         plan: &ReadPlan,
         purpose: ReadPurpose,
-        publish: impl FnOnce(FetchedGraph, Origin) -> Result<T, Error>,
+        publish: impl FnOnce(FetchedGraph, ObjectOrigin) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.refuse_reentry()?;
         self.flush(FlushTrigger::ReadDependency).await?;
@@ -273,8 +273,8 @@ impl<X> TxnAttempt<X> {
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`] and [`ReadPlan::streamed`], or why the
-    /// attempt is doomed.
+    /// As [`DatabaseRuntime::refuse_reentry`] and [`ReadPlan::streamed`], or
+    /// why the attempt is doomed.
     pub fn stream(
         &self,
         plan: ReadPlan,
@@ -297,7 +297,7 @@ impl<X> TxnAttempt<X> {
         &self,
         stream: &StreamActivity,
         plan: &ReadPlan,
-    ) -> Result<(FetchedGraph, Origin), Error> {
+    ) -> Result<(FetchedGraph, ObjectOrigin), Error> {
         self.refuse_reentry()?;
         self.flush(FlushTrigger::ReadDependency).await?;
         let origin = self.read_origin();
@@ -306,10 +306,12 @@ impl<X> TxnAttempt<X> {
     }
 
     /// The origin of rows a read starting now fetches.
-    fn read_origin(&self) -> Origin {
+    fn read_origin(&self) -> ObjectOrigin {
         match &self.access {
-            Access::ReadOnly => Origin::ReadOnlyTxn,
-            Access::ReadWrite(attempt, _) => Origin::TxnAttempt(ReadEvidence::now(*attempt)),
+            Access::ReadOnly => ObjectOrigin::ReadOnlyTransaction,
+            Access::ReadWrite(attempt, _) => {
+                ObjectOrigin::TransactionAttempt(ReadEvidence::now(*attempt))
+            }
         }
     }
 
@@ -355,7 +357,7 @@ impl<X> TxnAttempt<X> {
         entity: EntityMetadata<'_>,
         (valid_from, until): (Option<Timestamp>, Option<Timestamp>),
         payload: impl FnOnce() -> AuthoredPayload,
-    ) -> Result<Opening, Error> {
+    ) -> Result<AdmittedInsertion, Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
@@ -363,42 +365,42 @@ impl<X> TxnAttempt<X> {
             .map_err(|failure| self.stamped(failure))
     }
 
-    /// Buffers the insertion `opening` judged, answering the row it opens
-    /// and the origin of the value it answers. A key the opening omits is
-    /// first allocated from its key sequence, so a refused row spends no
-    /// key and a failed allocation buffers nothing.
+    /// Buffers `insertion`, answering the row it opens and the origin of the
+    /// value it answers. A key the insertion omits is first allocated from
+    /// its key sequence, so a refused row spends no key and a failed
+    /// allocation buffers nothing.
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`], a [`ErrorKind::Usage`] error for an
-    /// object this attempt already inserted, the allocation's failure, or why
-    /// the attempt is doomed.
+    /// As [`DatabaseRuntime::refuse_reentry`], a [`ErrorKind::Usage`] error for
+    /// an object this attempt already inserted, the allocation's failure, or
+    /// why the attempt is doomed.
     pub async fn insert(
         &self,
         entity: EntityMetadata<'_>,
-        opening: Opening,
-    ) -> Result<(EntityRow, Origin), Error> {
+        insertion: AdmittedInsertion,
+    ) -> Result<(EntityRow, ObjectOrigin), Error> {
         self.refuse_reentry()?;
-        let opening = match opening.omitted_key(entity) {
-            None => opening,
+        let insertion = match insertion.omitted_key(entity) {
+            None => insertion,
             Some(key) => {
                 let allocated = self.allocate(key).await?;
-                opening.keyed(key.field(), allocated)
+                insertion.keyed(key.field(), allocated)
             }
         };
         self.healthy_unit_of_work()?
-            .insert(entity, opening)
-            .map(|(row, authority)| (row, Origin::Inserted(authority)))
+            .insert(entity, insertion)
+            .map(|(row, authority)| (row, ObjectOrigin::Inserted(authority)))
             .map_err(|failure| self.stamped(failure))
     }
 
     /// A value for `entity`'s key from the sequence it declares, handed out
     /// ahead of the insert that states it and inserting nothing, as
-    /// [`Self::insert`] allocates one for a key its opening omits.
+    /// [`Self::insert`] allocates one for a key its insertion omits.
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`], why the attempt is doomed,
+    /// As [`DatabaseRuntime::refuse_reentry`], why the attempt is doomed,
     /// `key-sequence-undeclared` for a key that declares no sequence, or as
     /// an insert's allocation.
     pub async fn next_key(&self, entity: EntityMetadata<'_>) -> Result<Value, Error> {
@@ -453,11 +455,11 @@ impl<X> TxnAttempt<X> {
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`], a [`ErrorKind::Usage`] error for a
-    /// write the attempt does not admit or whose payload holds a value
-    /// Parallax cannot store, a [`ErrorKind::Precondition`] error for a
-    /// Locking stated target whose row does not stand at the version its
-    /// caller states, the read's failure, or why the attempt is doomed.
+    /// As [`DatabaseRuntime::refuse_reentry`], a [`ErrorKind::Usage`] error for
+    /// a write the attempt does not admit or whose payload holds a value
+    /// Parallax cannot store, a [`ErrorKind::Precondition`] error for a Locking
+    /// stated target whose row does not stand at the version its caller states,
+    /// the read's failure, or why the attempt is doomed.
     pub async fn write(
         &self,
         evidence: WriteEvidence<'_>,
@@ -883,7 +885,7 @@ enum Affected {
 /// a refill queue for that one connection, and one finding the reservation
 /// refilled meanwhile takes its key from there and runs no statement.
 async fn reserve<X>(
-    runtime: &Runtime<X>,
+    runtime: &DatabaseRuntime<X>,
     read: &ReadActivity,
     target: &EntityIdentity,
     allocation: &Allocation<'_>,
@@ -1037,7 +1039,7 @@ fn ordinal_counts(returned: &dyn ResultSet, presented: usize) -> Result<Vec<u64>
         }))
 }
 
-impl<X> Drop for TxnAttempt<X> {
+impl<X> Drop for TransactionAttempt<X> {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
             drop(connection.finish(TransactionEnd::Rollback));
@@ -1048,7 +1050,7 @@ impl<X> Drop for TxnAttempt<X> {
 /// An operation in flight, which dooms its attempt if dropped before it
 /// completes.
 struct AbandonGuard<'a, X> {
-    attempt: &'a TxnAttempt<X>,
+    attempt: &'a TransactionAttempt<X>,
     /// Whether the operation is still to complete.
     armed: bool,
 }
@@ -1070,7 +1072,7 @@ impl<X> Drop for AbandonGuard<'_, X> {
 
 /// A flush's turn at its attempt's unit of work, which ends when dropped.
 struct FlushTurn<'a, X> {
-    attempt: &'a TxnAttempt<X>,
+    attempt: &'a TransactionAttempt<X>,
 }
 
 impl<X> Drop for FlushTurn<'_, X> {

@@ -14,10 +14,11 @@ use parallax_core::NeutralType;
 use parallax_core::{
     Bind, CleanupCode, CleanupOccasion, ConfigurationError, ConnectionAcquisitionReason,
     ConnectionReleaseDisposition, ConnectionReleaseOutcome, ConnectionSource, CredentialSource,
-    DatabaseAdapter, DatabasePort, EndedTransaction, FailedAcquisition, FallbackReason, Password,
-    PendingRelease, PoolMetrics, PoolPurpose, PoolSample, PortConnection, PortError, PortFuture,
-    ReadPolicy, ResourceReport, ResourceReportSink, ResultSet, Route, RouteReadiness,
-    RouteSelection, RoutedConnection, Statement, TransactionEnd, TxnMode, Value,
+    DatabaseAdapter, DatabasePort, EndedTransaction, FallbackReason, Password,
+    PendingConnectionRelease, PoolMetrics, PoolPurpose, PoolSample, PortConnection, PortError,
+    PortFuture, ReadPolicy, ResourceReport, ResourceReportSink, ResultSet, Route, RouteReadiness,
+    RouteSelection, RoutedConnection, RoutedConnectionFailure, Statement, TransactionEnd,
+    TransactionMode, Value,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TcpRelay, TestDatabase, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint, ReaderStartup};
@@ -169,7 +170,7 @@ pub fn established(outcome: &ConnectionReleaseOutcome) -> Established {
     (outcome.disposition(), code)
 }
 
-pub async fn released(release: PendingRelease) -> Established {
+pub async fn released(release: PendingConnectionRelease) -> Established {
     established(&release.await)
 }
 
@@ -202,7 +203,7 @@ pub fn only(route: Route) -> ReadPolicy {
 pub async fn lease_on(
     runtime: &dyn DatabasePort,
     route: Route,
-) -> Result<Box<dyn PortConnection>, FailedAcquisition> {
+) -> Result<Box<dyn PortConnection>, RoutedConnectionFailure> {
     let routed = runtime.login_source().acquire(only(route), None).await?;
     assert_eq!(routed.selection.route, route);
     Ok(routed.connection)
@@ -221,7 +222,7 @@ pub async fn session(lease: &dyn PortConnection) -> (String, String) {
 
 /// Where an acquisition failed, why, and what became of its connection.
 pub fn ended(
-    failed: &FailedAcquisition,
+    failed: &RoutedConnectionFailure,
 ) -> (
     Route,
     Option<ConnectionAcquisitionReason>,
@@ -247,7 +248,7 @@ pub fn moved_for(reason: FallbackReason) -> RouteSelection {
     }
 }
 
-pub type Acquired = Result<RoutedConnection, FailedAcquisition>;
+pub type Acquired = Result<RoutedConnection, RoutedConnectionFailure>;
 
 /// Where `acquired` was served, and the session and role it runs as.
 pub async fn served(acquired: Acquired) -> (RouteSelection, (String, String)) {
@@ -279,11 +280,17 @@ pub async fn lose_stalled_reader(database: &TestDatabase, relay: &TcpRelay) {
 
 /// Leases from a source's writer, for a test that no route concerns.
 pub trait WriterLeases {
-    fn lease(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>>;
+    fn lease(
+        &self,
+        transaction: Option<TransactionMode>,
+    ) -> PortFuture<'_, Box<dyn PortConnection>>;
 }
 
 impl WriterLeases for dyn ConnectionSource {
-    fn lease(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
+    fn lease(
+        &self,
+        transaction: Option<TransactionMode>,
+    ) -> PortFuture<'_, Box<dyn PortConnection>> {
         Box::pin(async move {
             self.acquire(ReadPolicy::WriterOnly, transaction.map(Into::into))
                 .await

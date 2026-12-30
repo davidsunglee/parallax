@@ -12,8 +12,8 @@ use common::{
     open_deferring, open_routes, released, served, statement, told,
 };
 use parallax_core::{
-    CleanupCode, ConfigurationError, ConnectionAcquisitionReason, ErrorKind, NeutralType,
-    PortConnection, PortError, ReadPolicy, Route, StartupPhase, Value,
+    CleanupCode, ConfigurationError, ConnectionAcquisitionReason, DatabaseStartupPhase, ErrorKind,
+    NeutralType, PortConnection, PortError, ReadPolicy, Route, Value,
 };
 use parallax_fixture_db::{
     CertificateAuthorities, Opening, PINNED_POSTGRES, SERVER_NAME, TestDatabase, provisioner,
@@ -58,7 +58,7 @@ fn unready(refused: Option<&PortError>) -> (Route, Option<ConnectionAcquisitionR
     let Some(PortError::Startup(startup)) = refused else {
         panic!("the runtime is not ready, not {refused:?}");
     };
-    assert_eq!(startup.phase(), StartupPhase::Acquire);
+    assert_eq!(startup.phase(), DatabaseStartupPhase::Acquire);
     let driver = startup.cause().source().map(ToString::to_string);
     (
         startup.route(),

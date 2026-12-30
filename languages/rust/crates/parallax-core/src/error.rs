@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::database_binding::{BindingPhase, BindingRefusal, BreakingChange};
 use crate::db_error::{DatabaseError, DatabaseErrorKind};
 use crate::model::EntityIdentity;
-use crate::port::{ConnectionAcquisitionReason, FailedAcquisition, PortError};
+use crate::port::{ConnectionAcquisitionReason, PortError, RoutedConnectionFailure};
 use crate::provenance::ModelEdition;
 use crate::read_delivery::InvalidRoot;
 use crate::value::{Timestamp, Value};
@@ -449,10 +449,10 @@ impl From<PortError> for Error {
     }
 }
 
-impl From<FailedAcquisition> for Error {
+impl From<RoutedConnectionFailure> for Error {
     /// The failure itself, caused by the acquisition with its route and its
     /// cleanup.
-    fn from(failed: FailedAcquisition) -> Self {
+    fn from(failed: RoutedConnectionFailure) -> Self {
         Self::from(failed.failure.error.clone()).caused_by(failed)
     }
 }

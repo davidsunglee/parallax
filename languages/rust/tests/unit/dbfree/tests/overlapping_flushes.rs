@@ -10,11 +10,11 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use parallax_core::{
-    AccessMode, Assignments, AuthoredPayload, Bind, Concurrency, DatabaseBinding, Dialect,
-    EntityIdentity, Error, Location, ModelSelection, ObjectQuery, Predicate, ReadPlan, ReadPolicy,
-    ReadPurpose, RetryPolicy, Route, Runtime, ServingModel, StatedKey, StatedRevision, Statement,
-    TransactionEnd, TransactionOptions, TxnAttempt, Value, Version, WireInputs, WriteEvidence,
-    WriteIntent,
+    AccessMode, Assignments, AuthoredPayload, Bind, Concurrency, DatabaseBinding, DatabaseLocation,
+    DatabaseRuntime, Dialect, EntityIdentity, Error, ModelSelection, ObjectQuery, Predicate,
+    ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route, ServingModel, StatedKey, StatedRevision,
+    Statement, TransactionAttempt, TransactionEnd, TransactionOptions, Value, Version, WireInputs,
+    WriteEvidence, WriteIntent,
 };
 use scripted_port::{
     ACCOUNT, Answer, Bare, PortCall, ScriptedPort, ScriptedRows, WALLET, both, model, run,
@@ -23,11 +23,11 @@ use scripted_port::{
 
 /// The operations of one attempt, which share its unit of work.
 #[derive(Clone, Copy)]
-struct Txn<'a> {
-    attempt: &'a TxnAttempt<()>,
+struct Transaction<'a> {
+    attempt: &'a TransactionAttempt<()>,
 }
 
-impl Txn<'_> {
+impl Transaction<'_> {
     /// Buffers an assignment of the code of account `id`, stated at
     /// `version`. Assignments of one account that another account's separates
     /// stay apart, since a unique code one releases the other may take.
@@ -52,11 +52,11 @@ impl Txn<'_> {
         let adopted = Arc::clone(self.attempt.adopted_selection());
         let wallets = adopted.model().entity(&WALLET).unwrap();
         let row = WireInputs::default().set("id", Value::Int64(id));
-        let opening = self
+        let insertion = self
             .attempt
             .open(wallets, (None, None), || AuthoredPayload::Wire(row))
             .unwrap();
-        self.attempt.insert(wallets, opening).await.unwrap();
+        self.attempt.insert(wallets, insertion).await.unwrap();
     }
 
     /// Reads every object of `entity`, which flushes what is buffered first.
@@ -77,17 +77,17 @@ async fn polled<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
 
 /// What a transaction running `body` on `port` returned, polled only when
 /// woken.
-fn transacting(port: &ScriptedPort, body: &impl AsyncFn(Txn<'_>)) -> Result<(), Error> {
+fn transacting(port: &ScriptedPort, body: &impl AsyncFn(Transaction<'_>)) -> Result<(), Error> {
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],
     );
     let selection = ModelSelection::prepare(model(&["code"]), &binding, "scripted", ()).unwrap();
-    let opening = Runtime::open(
+    let opening = DatabaseRuntime::open(
         port,
         Arc::new(ServingModel::new(selection)),
         8,
@@ -98,15 +98,19 @@ fn transacting(port: &ScriptedPort, body: &impl AsyncFn(Txn<'_>)) -> Result<(), 
     let options = TransactionOptions::default()
         .with_retry_policy(RetryPolicy::new(0))
         .with_concurrency_preference(Concurrency::Optimistic);
-    run_woken(runtime.using_database_login().run_txn::<Bare, _, _>(
-        AccessMode::ReadWrite,
-        ReadPolicy::WriterOnly,
-        &options,
-        async |attempt| {
-            body(Txn { attempt }).await;
-            Ok(())
-        },
-    ))
+    run_woken(
+        runtime
+            .using_database_login()
+            .run_transaction::<Bare, _, _>(
+                AccessMode::ReadWrite,
+                ReadPolicy::WriterOnly,
+                &options,
+                async |attempt| {
+                    body(Transaction { attempt }).await;
+                    Ok(())
+                },
+            ),
+    )
 }
 
 /// A statement a transaction presented.
@@ -179,11 +183,11 @@ fn a_read_met_by_a_running_flush_reads_once_that_flush_has_run_whole() {
         no_rows(),
         no_rows(),
     ]);
-    transacting(&port, &async |txn| {
-        txn.recode(1, 1).await;
-        txn.recode(2, 1).await;
-        txn.recode(1, 1).await;
-        let (first, second) = both(txn.read(WALLET), txn.read(ACCOUNT)).await;
+    transacting(&port, &async |tx| {
+        tx.recode(1, 1).await;
+        tx.recode(2, 1).await;
+        tx.recode(1, 1).await;
+        let (first, second) = both(tx.read(WALLET), tx.read(ACCOUNT)).await;
         first.unwrap();
         second.unwrap();
     })
@@ -214,13 +218,13 @@ fn a_flush_met_by_a_running_one_takes_no_stage_from_it() {
         Answer::Count(1),
         no_rows(),
     ]);
-    transacting(&port, &async |txn| {
-        txn.recode(1, 1).await;
-        txn.recode(2, 1).await;
-        txn.recode(1, 1).await;
-        let (first, second) = both(txn.read(WALLET), async {
-            txn.insert_wallet(9).await;
-            txn.read(ACCOUNT).await
+    transacting(&port, &async |tx| {
+        tx.recode(1, 1).await;
+        tx.recode(2, 1).await;
+        tx.recode(1, 1).await;
+        let (first, second) = both(tx.read(WALLET), async {
+            tx.insert_wallet(9).await;
+            tx.read(ACCOUNT).await
         })
         .await;
         first.unwrap();
@@ -255,17 +259,17 @@ fn a_flush_refused_at_a_later_stage_leaves_none_for_the_flush_it_met() {
         Answer::Count(1),
         Answer::Count(1),
     ]);
-    let ended = transacting(&port, &async |txn| {
+    let ended = transacting(&port, &async |tx| {
         for id in [5, 6, 7] {
-            txn.recode(id, 1).await;
+            tx.recode(id, 1).await;
         }
-        let (first, second) = both(txn.read(WALLET), async {
+        let (first, second) = both(tx.read(WALLET), async {
             for _ in 0..2 {
-                txn.recode(1, last).await;
-                txn.recode(2, 1).await;
+                tx.recode(1, last).await;
+                tx.recode(2, 1).await;
             }
-            txn.recode(1, last).await;
-            txn.read(ACCOUNT).await
+            tx.recode(1, last).await;
+            tx.read(ACCOUNT).await
         })
         .await;
         first.unwrap();
@@ -292,15 +296,15 @@ fn a_flush_refused_at_a_later_stage_leaves_none_for_the_flush_it_met() {
 fn every_flush_waiting_for_one_refused_midway_is_refused_with_its_failure() {
     let last = i64::MAX - 1;
     let port = ScriptedPort::answering([Answer::Count(1), Answer::Count(1)]);
-    let ended = transacting(&port, &async |txn| {
+    let ended = transacting(&port, &async |tx| {
         for _ in 0..2 {
-            txn.recode(1, last).await;
-            txn.recode(2, 1).await;
+            tx.recode(1, last).await;
+            tx.recode(2, 1).await;
         }
-        txn.recode(1, last).await;
+        tx.recode(1, last).await;
         let (running, waiting) = both(
-            txn.read(WALLET),
-            Box::pin(both(txn.read(ACCOUNT), txn.read(ACCOUNT))),
+            tx.read(WALLET),
+            Box::pin(both(tx.read(ACCOUNT), tx.read(ACCOUNT))),
         )
         .await;
         for refused in [running, waiting.0, waiting.1] {
@@ -320,11 +324,11 @@ fn every_flush_waiting_for_one_refused_midway_is_refused_with_its_failure() {
 #[test]
 fn a_flush_waiting_for_an_abandoned_one_is_refused() {
     let port = ScriptedPort::answering([Answer::Count(1)]);
-    let ended = transacting(&port, &async |txn| {
-        txn.recode(1, 1).await;
-        let mut running = Box::pin(txn.read(WALLET));
+    let ended = transacting(&port, &async |tx| {
+        tx.recode(1, 1).await;
+        let mut running = Box::pin(tx.read(WALLET));
         assert!(polled(running.as_mut()).await.is_pending());
-        let (waiting, ()) = both(txn.read(ACCOUNT), async {
+        let (waiting, ()) = both(tx.read(ACCOUNT), async {
             yielded().await;
             drop(running);
         })
@@ -341,11 +345,11 @@ fn a_flush_waiting_for_an_abandoned_one_is_refused() {
 #[test]
 fn abandoning_a_flush_that_waits_dooms_the_attempt_and_leaves_the_running_one_whole() {
     let port = ScriptedPort::answering([Answer::Count(1), no_rows()]);
-    let ended = transacting(&port, &async |txn| {
-        txn.recode(1, 1).await;
-        let mut running = pin!(txn.read(WALLET));
+    let ended = transacting(&port, &async |tx| {
+        tx.recode(1, 1).await;
+        let mut running = pin!(tx.read(WALLET));
         assert!(polled(running.as_mut()).await.is_pending());
-        let mut waiting = Box::pin(txn.read(ACCOUNT));
+        let mut waiting = Box::pin(tx.read(ACCOUNT));
         assert!(polled(waiting.as_mut()).await.is_pending());
         drop(waiting);
         running.await.unwrap();

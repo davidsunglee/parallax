@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 
 use super::{
-    BindingIssue, BindingPhase, BindingRefusal, DatabaseBinding, Location, SequenceOverride,
-    TableOverride, empty_identifier, entity_key, namespace_key, path, refused, sequence_key,
+    BindingIssue, BindingPhase, BindingRefusal, DatabaseBinding, DatabaseLocation,
+    SequenceOverride, TableOverride, empty_identifier, entity_key, namespace_key, path, refused,
+    sequence_key,
 };
 use crate::dialect::Dialect;
 use crate::model::EntityIdentity;
@@ -186,7 +187,7 @@ impl Walk {
     }
 
     /// The location `node` spells at `at`: an object of its one component.
-    fn location(&mut self, node: BindingNode, at: Vec<String>) -> Option<Location> {
+    fn location(&mut self, node: BindingNode, at: Vec<String>) -> Option<DatabaseLocation> {
         let mut fields = self.object(node, &at)?;
         let component = self.component;
         self.unknown_fields(&fields, &[component], &at);
@@ -207,7 +208,7 @@ impl Walk {
         node: BindingNode,
         at: Vec<String>,
         name_key: &'static str,
-    ) -> Option<(Option<Location>, Option<String>)> {
+    ) -> Option<(Option<DatabaseLocation>, Option<String>)> {
         let mut fields = self.object(node, &at)?;
         let component = self.component;
         self.unknown_fields(&fields, &[component, name_key], &at);
@@ -222,10 +223,10 @@ impl Walk {
     }
 
     /// The location whose one component `node` spells, beneath `at`.
-    fn located(&mut self, node: BindingNode, at: &[String]) -> Option<Location> {
+    fn located(&mut self, node: BindingNode, at: &[String]) -> Option<DatabaseLocation> {
         let component = [at, path(&[self.component]).as_slice()].concat();
         self.identifier(node, component)
-            .map(|component| Location::new(vec![component]))
+            .map(|component| DatabaseLocation::new(vec![component]))
     }
 
     fn identifier(&mut self, node: BindingNode, at: Vec<String>) -> Option<String> {

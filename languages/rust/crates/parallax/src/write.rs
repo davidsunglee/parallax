@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
     Assignments, AuthoredPayload, EntityMetadata, EntityRow, Error, ErrorKind, ModelSelection,
-    Source, StatedKey, StatedRevision, Timestamp, Value, Version, WireFieldInput, WireInputs,
-    WireValueObjectInput, WriteEvidence, WriteIntent,
+    StatedKey, StatedRevision, Timestamp, Value, Version, WireFieldInput, WireInputs,
+    WireValueObjectInput, WriteEvidence, WriteIntent, WriteSource,
 };
 
 use crate::Pending;
@@ -382,7 +382,8 @@ impl<R: Representation> WriteLicense<R> {
             Self::SourceBacked(node) => {
                 let carried = node.source();
                 let pin = node.source_pin(&carried);
-                let source = Source::new(node.root(), node.origin(), node.entity(), &carried, pin);
+                let source =
+                    WriteSource::new(node.root(), node.origin(), node.entity(), &carried, pin);
                 context
                     .attempt()
                     .write(WriteEvidence::Source(source), window, intent)
@@ -1010,8 +1011,8 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, ValidFromStated> {
             let attempt = context.attempt();
             let selection = attempt.adopted_selection().selection();
             let entity = payload.entity(selection)?;
-            let opening = attempt.open(entity, window, || payload.payload(entity))?;
-            let (opened, origin) = attempt.insert(entity, opening).await?;
+            let insertion = attempt.open(entity, window, || payload.payload(entity))?;
+            let (opened, origin) = attempt.insert(entity, insertion).await?;
             let object = payload.inserted(entity, opened)?;
             Ok(Inserted(Node::alone(
                 context.publisher(),

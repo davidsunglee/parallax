@@ -28,18 +28,18 @@ pub enum Predicate {
     Constant(bool),
     Compare {
         operator: Comparison,
-        subject: Path,
+        subject: FieldPath,
         operand: ScalarInput,
     },
     /// `between`: the subject lies in the inclusive range.
     Between {
-        subject: Path,
+        subject: FieldPath,
         lower: ScalarInput,
         upper: ScalarInput,
     },
     /// `isNull`, or `isNotNull` where `is_null` is false.
     NullCheck {
-        subject: Path,
+        subject: FieldPath,
         is_null: bool,
     },
     /// A string operator: `pattern` is the pattern itself for `like` and
@@ -47,14 +47,14 @@ pub enum Predicate {
     /// where its author does not say.
     Match {
         operator: StringMatch,
-        subject: Path,
+        subject: FieldPath,
         pattern: String,
         case_insensitive: Option<bool>,
     },
     /// `in`, or `notIn` where `negated`: the subject equals one of the
     /// operands.
     Membership {
-        subject: Path,
+        subject: FieldPath,
         operands: Vec<ScalarInput>,
         negated: bool,
     },
@@ -69,7 +69,7 @@ pub enum Predicate {
     /// `all` always states its condition.
     Quantified {
         quantifier: Quantifier,
-        path: Path,
+        path: FieldPath,
         condition: Option<Box<Predicate>>,
     },
     /// `exists`, or `notExists` where `negated`: the single value object or
@@ -77,7 +77,7 @@ pub enum Predicate {
     /// makes `condition` true where it states one, which a value object's
     /// presence never does.
     Presence {
-        path: Path,
+        path: FieldPath,
         condition: Option<Box<Predicate>>,
         negated: bool,
     },
@@ -85,7 +85,7 @@ pub enum Predicate {
     /// from it, is one of the concretes `selection` resolves to, and
     /// `operand`, read over that narrower position, holds.
     Narrow {
-        path: Option<Path>,
+        path: Option<FieldPath>,
         selection: SubtypeSelection,
         operand: Box<Predicate>,
     },
@@ -122,7 +122,7 @@ pub enum StringMatch {
 
 /// A predicate node's kind, named by its document's one key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NodeKind {
+pub enum PredicateNodeKind {
     Constant(bool),
     Compare(Comparison),
     Between,
@@ -147,44 +147,50 @@ pub enum NodeKind {
 
 /// Each node kind's document key: the one table a document reader and a
 /// message spell node kinds from.
-const NODE_KEYS: [(&str, NodeKind); 28] = [
-    ("true", NodeKind::Constant(true)),
-    ("false", NodeKind::Constant(false)),
-    ("eq", NodeKind::Compare(Comparison::Eq)),
-    ("notEq", NodeKind::Compare(Comparison::NotEq)),
-    ("greaterThan", NodeKind::Compare(Comparison::GreaterThan)),
+const NODE_KEYS: [(&str, PredicateNodeKind); 28] = [
+    ("true", PredicateNodeKind::Constant(true)),
+    ("false", PredicateNodeKind::Constant(false)),
+    ("eq", PredicateNodeKind::Compare(Comparison::Eq)),
+    ("notEq", PredicateNodeKind::Compare(Comparison::NotEq)),
+    (
+        "greaterThan",
+        PredicateNodeKind::Compare(Comparison::GreaterThan),
+    ),
     (
         "greaterThanEquals",
-        NodeKind::Compare(Comparison::GreaterThanEquals),
+        PredicateNodeKind::Compare(Comparison::GreaterThanEquals),
     ),
-    ("lessThan", NodeKind::Compare(Comparison::LessThan)),
+    ("lessThan", PredicateNodeKind::Compare(Comparison::LessThan)),
     (
         "lessThanEquals",
-        NodeKind::Compare(Comparison::LessThanEquals),
+        PredicateNodeKind::Compare(Comparison::LessThanEquals),
     ),
-    ("between", NodeKind::Between),
-    ("isNull", NodeKind::NullCheck { is_null: true }),
-    ("isNotNull", NodeKind::NullCheck { is_null: false }),
-    ("like", NodeKind::Match(StringMatch::Like)),
-    ("notLike", NodeKind::Match(StringMatch::NotLike)),
-    ("startsWith", NodeKind::Match(StringMatch::StartsWith)),
-    ("endsWith", NodeKind::Match(StringMatch::EndsWith)),
-    ("contains", NodeKind::Match(StringMatch::Contains)),
-    ("in", NodeKind::Membership { negated: false }),
-    ("notIn", NodeKind::Membership { negated: true }),
-    ("and", NodeKind::And),
-    ("or", NodeKind::Or),
-    ("not", NodeKind::Not),
-    ("group", NodeKind::Group),
-    ("any", NodeKind::Quantified(Quantifier::Any)),
-    ("all", NodeKind::Quantified(Quantifier::All)),
-    ("none", NodeKind::Quantified(Quantifier::None)),
-    ("exists", NodeKind::Presence { negated: false }),
-    ("notExists", NodeKind::Presence { negated: true }),
-    ("narrow", NodeKind::Narrow),
+    ("between", PredicateNodeKind::Between),
+    ("isNull", PredicateNodeKind::NullCheck { is_null: true }),
+    ("isNotNull", PredicateNodeKind::NullCheck { is_null: false }),
+    ("like", PredicateNodeKind::Match(StringMatch::Like)),
+    ("notLike", PredicateNodeKind::Match(StringMatch::NotLike)),
+    (
+        "startsWith",
+        PredicateNodeKind::Match(StringMatch::StartsWith),
+    ),
+    ("endsWith", PredicateNodeKind::Match(StringMatch::EndsWith)),
+    ("contains", PredicateNodeKind::Match(StringMatch::Contains)),
+    ("in", PredicateNodeKind::Membership { negated: false }),
+    ("notIn", PredicateNodeKind::Membership { negated: true }),
+    ("and", PredicateNodeKind::And),
+    ("or", PredicateNodeKind::Or),
+    ("not", PredicateNodeKind::Not),
+    ("group", PredicateNodeKind::Group),
+    ("any", PredicateNodeKind::Quantified(Quantifier::Any)),
+    ("all", PredicateNodeKind::Quantified(Quantifier::All)),
+    ("none", PredicateNodeKind::Quantified(Quantifier::None)),
+    ("exists", PredicateNodeKind::Presence { negated: false }),
+    ("notExists", PredicateNodeKind::Presence { negated: true }),
+    ("narrow", PredicateNodeKind::Narrow),
 ];
 
-impl NodeKind {
+impl PredicateNodeKind {
     /// The kind a document's node key names.
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
@@ -201,7 +207,7 @@ impl NodeKind {
 
 /// A subject's path: the fields it follows from its anchor.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Path {
+pub struct FieldPath {
     anchor: Anchor,
     fields: Vec<Cow<'static, str>>,
 }
@@ -223,7 +229,7 @@ enum Anchor {
     EnclosingScope,
 }
 
-impl Path {
+impl FieldPath {
     /// The path a Typed token names: one field of the enclosing scope.
     #[must_use]
     pub fn field(name: &'static str) -> Self {
@@ -611,7 +617,7 @@ impl Path {
     }
 }
 
-impl Path {
+impl FieldPath {
     /// The relationship this segment of an Include Path names from
     /// `source`, the position the path has reached.
     pub(crate) fn segment<'m>(
@@ -849,7 +855,7 @@ pub(crate) enum Reading {
     Nullness,
 }
 
-impl fmt::Display for Path {
+impl fmt::Display for FieldPath {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.anchor {
             Anchor::BoundElement => return formatter.write_str("the bound scalar element"),
@@ -863,7 +869,7 @@ impl fmt::Display for Path {
 /// Whether `text` spells an Entity as a document's target does: its local
 /// name, bare or after a dotted namespace.
 #[must_use]
-pub fn is_entity_spelling(text: &str) -> bool {
+pub fn is_entity_name(text: &str) -> bool {
     spells_entity(&text.split('.').collect::<Vec<_>>())
 }
 
@@ -901,7 +907,11 @@ fn is_identifier(segment: &str) -> bool {
 /// The value `operand` gives a field of `declared` type, which `subject`
 /// names: a value stated from Rust is refused as `operand-invalid`, and a
 /// document's literal as core refuses a serialized one.
-fn compared(operand: ScalarInput, declared: NeutralType, subject: &Path) -> Result<Value, Error> {
+fn compared(
+    operand: ScalarInput,
+    declared: NeutralType,
+    subject: &FieldPath,
+) -> Result<Value, Error> {
     let refusal = |code: &'static str, why: &dyn fmt::Display| {
         Error::new(
             ErrorKind::Usage,
@@ -1215,7 +1225,7 @@ impl Resolution {
         &self,
         operand: &mut ScalarInput,
         declared: NeutralType,
-        subject: &Path,
+        subject: &FieldPath,
     ) -> Result<Value, Error> {
         let stated = mem::replace(operand, ScalarInput::Value(Value::Null));
         let value = compared(stated, declared, subject)?;
@@ -1363,7 +1373,7 @@ impl Predicate {
 /// The range `lower` to `upper` of the field `subject` names, whose bounds
 /// are in order.
 fn between(
-    subject: &mut Path,
+    subject: &mut FieldPath,
     lower: &mut ScalarInput,
     upper: &mut ScalarInput,
     position: &PredicateScope<'_>,
@@ -1401,7 +1411,7 @@ fn bind_pattern(operator: StringMatch, text: &str, resolution: &mut Resolution) 
 /// A narrowing of the active position, or with `path` of the to-one target
 /// it reaches, to `selection`, where `operand` holds.
 fn narrow(
-    path: Option<&mut Path>,
+    path: Option<&mut FieldPath>,
     selection: &mut SubtypeSelection,
     operand: &mut Predicate,
     position: &PredicateScope<'_>,
@@ -1480,7 +1490,7 @@ fn narrowed_condition(
 /// or a collection a document holds.
 fn quantified(
     quantifier: Quantifier,
-    path: &mut Path,
+    path: &mut FieldPath,
     condition: Option<&mut Predicate>,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
@@ -1589,7 +1599,7 @@ fn related(
 /// A membership of the field `subject` names in `operands`, bound as one
 /// array of the field's type unless it is empty.
 fn membership(
-    subject: &mut Path,
+    subject: &mut FieldPath,
     operands: &mut [ScalarInput],
     negated: bool,
     position: &PredicateScope<'_>,
@@ -1612,7 +1622,7 @@ fn membership(
 /// A presence test of the single value object or the to-one relationship
 /// `path` names.
 fn presence(
-    path: &mut Path,
+    path: &mut FieldPath,
     condition: Option<&mut Predicate>,
     negated: bool,
     position: &PredicateScope<'_>,

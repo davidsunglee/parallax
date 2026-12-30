@@ -5,10 +5,10 @@ use std::marker::PhantomData;
 
 use parallax_core::{
     AdoptedSelection, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
-    FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ModelEdition, ModelSelection,
-    ObjectQuery, Origin, Path, ReadPlan, ReadPurpose, ScalarInput, StandaloneRead, StreamRead,
-    SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp, TxnAttempt,
-    Value,
+    FetchedGraph, FetchedRow, FieldPath, FieldPosition, FieldValue, IncludePath, ModelEdition,
+    ModelSelection, ObjectOrigin, ObjectQuery, ReadPlan, ReadPurpose, ScalarInput, StandaloneRead,
+    StreamRead, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp,
+    TransactionAttempt, Value,
 };
 
 use crate::Pending;
@@ -333,7 +333,7 @@ pub struct Predicate<E> {
 
 /// An operand a field's type could not give a managed value.
 struct OperandRefused {
-    subject: Path,
+    subject: FieldPath,
     refused: ConversionError,
 }
 
@@ -360,7 +360,7 @@ impl<E> Predicate<E> {
     /// The operation on the field at `subject` that `tree` states, or the
     /// refusal of the operand a field's type could not give a managed value.
     pub(crate) fn operation(
-        subject: Path,
+        subject: FieldPath,
         tree: Result<parallax_core::Predicate, ConversionError>,
     ) -> Self {
         Self::new(tree.map_err(|refused| OperandRefused { subject, refused }))
@@ -775,7 +775,7 @@ impl WireQuery {
     pub fn eq(self, field: impl Into<String>, value: impl Into<Value>) -> Self {
         self.filtered(parallax_core::Predicate::Compare {
             operator: Comparison::Eq,
-            subject: Path::named(field),
+            subject: FieldPath::named(field),
             operand: ScalarInput::Value(value.into()),
         })
     }
@@ -789,7 +789,7 @@ impl WireQuery {
         values: impl IntoIterator<Item = V>,
     ) -> Self {
         self.filtered(parallax_core::Predicate::Membership {
-            subject: Path::named(field),
+            subject: FieldPath::named(field),
             operands: values
                 .into_iter()
                 .map(|value| ScalarInput::Value(value.into()))
@@ -880,7 +880,7 @@ pub enum ReadOperation<'r> {
     /// A scope's, which leases a connection for each plan.
     Standalone(StandaloneRead<StructIndex>),
     /// A transaction's, on its attempt's own connection.
-    Transaction(&'r TxnAttempt<StructIndex>),
+    Transaction(&'r TransactionAttempt<StructIndex>),
 }
 
 impl<'r> ReadOperation<'r> {
@@ -916,7 +916,7 @@ impl<'r> ReadOperation<'r> {
         &self,
         plan: &ReadPlan,
         purpose: ReadPurpose,
-        publish: impl FnOnce(Publisher<'_>, FetchedGraph, Origin) -> Result<T, Error>,
+        publish: impl FnOnce(Publisher<'_>, FetchedGraph, ObjectOrigin) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let publish = |fetched, origin| publish(self.publisher(), fetched, origin);
         let published = match self {
@@ -1086,7 +1086,7 @@ async fn read<S: sealed::ReadSource, Q: Query, T>(
     reader: &S,
     query: Q,
     delivery: impl FnOnce(ReadPlan) -> Result<ReadPlan, Error>,
-    publish: impl FnOnce(Publisher<'_>, FetchedGraph, Origin) -> Result<T, Error>,
+    publish: impl FnOnce(Publisher<'_>, FetchedGraph, ObjectOrigin) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let operation = reader.begin_read()?;
     let plan = operation.plan(|selection| query.into_read_plan(selection).and_then(delivery))?;
@@ -1238,7 +1238,7 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> PageRequest<'r, S, Q> {
     /// The page read, published as `publish` does.
     fn read<T: 'r>(
         self,
-        publish: impl FnOnce(Publisher<'_>, FetchedGraph, Origin) -> Result<T, Error> + Send + 'r,
+        publish: impl FnOnce(Publisher<'_>, FetchedGraph, ObjectOrigin) -> Result<T, Error> + Send + 'r,
     ) -> Pending<'r, T> {
         let Self {
             reader,

@@ -8,13 +8,13 @@ use common::{
 };
 use parallax_core::{
     AccessMode, CleanupCode, CleanupOccasion, DatabasePort, IsolationLevel, ResourceReport,
-    TransactionEnd, TxnMode,
+    TransactionEnd, TransactionMode,
 };
 use parallax_fixture_db::{TENANT_ROLE, TcpRelay, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresRole};
 use tokio::time::timeout;
 
-const WRITABLE: TxnMode = TxnMode {
+const WRITABLE: TransactionMode = TransactionMode {
     access: AccessMode::ReadWrite,
     isolation: IsolationLevel::ReadCommitted,
 };

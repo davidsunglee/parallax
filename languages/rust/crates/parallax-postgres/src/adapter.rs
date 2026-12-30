@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use parallax_core::{
     AuthorizationError, CleanupOccasion, ConfigurationError, ConnectionAcquisitionReason,
-    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
-    Dialect, IsolationLevel, PoolMetricsSource, PoolPurpose, PoolSample, PortConnection, PortError,
-    PortFuture, ResourceReportSink, Route, RouteCapabilities, RouteFailure, RouteReadiness,
-    StartupError, StartupPhase, TaskId,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DatabaseStartupError,
+    DatabaseStartupPhase, DeclaredRoutes, Dialect, IsolationLevel, PoolMetricsSource, PoolPurpose,
+    PoolSample, PortConnection, PortError, PortFuture, ResourceReportSink, Route,
+    RouteCapabilities, RouteFailure, RouteReadiness, TaskId,
 };
 use tokio::task;
 use tokio::time::Instant;
@@ -159,11 +159,11 @@ async fn readiness(
     pool: &Arc<Pool>,
     deadline: Instant,
     expected: Option<&str>,
-) -> Result<Arc<str>, (StartupPhase, RouteFailure)> {
+) -> Result<Arc<str>, (DatabaseStartupPhase, RouteFailure)> {
     let lease = pool
         .acquire_first(deadline)
         .await
-        .map_err(|failure| (StartupPhase::Acquire, failure))?;
+        .map_err(|failure| (DatabaseStartupPhase::Acquire, failure))?;
     let proving = Proving {
         pool,
         lease: Some(lease),
@@ -171,7 +171,7 @@ async fn readiness(
     proving
         .run(expected)
         .await
-        .map_err(|failure| (StartupPhase::Probe, failure))
+        .map_err(|failure| (DatabaseStartupPhase::Probe, failure))
 }
 
 /// Whether a route failed its readiness only because no connection of it
@@ -245,7 +245,7 @@ impl PostgresAdapter {
             Ok(login_identity) => {
                 pools.each(Pool::start_upkeep);
                 let pools = Arc::new(pools);
-                Ok(Box::new(PostgresRuntime {
+                Ok(Box::new(PostgresPort {
                     metrics: Pools::metrics_sources(&pools),
                     pools,
                     login_identity,
@@ -350,9 +350,10 @@ impl Pools {
     /// login both authenticate. A reader in an outage keeps its proof pending
     /// where `reader_startup` defers it, and that is reported, after what its
     /// release met, since no failure is left to carry it.
-    async fn prove(&self, reader_startup: ReaderStartup) -> Result<Arc<str>, StartupError> {
+    async fn prove(&self, reader_startup: ReaderStartup) -> Result<Arc<str>, DatabaseStartupError> {
         let deadline = self.writer.deadline();
-        let unready = |route| move |(phase, failure)| StartupError::new(route, phase, failure);
+        let unready =
+            |route| move |(phase, failure)| DatabaseStartupError::new(route, phase, failure);
         let login = readiness(&self.writer, deadline, None)
             .await
             .map_err(unready(Route::Writer))?;
@@ -389,15 +390,15 @@ impl DatabaseAdapter for PostgresAdapter {
     }
 }
 
-/// An open runtime over its pools. Dropping it closes them.
-struct PostgresRuntime {
+/// An open port over its pools. Dropping it closes them.
+struct PostgresPort {
     pools: Arc<Pools>,
     metrics: Vec<Arc<dyn PoolMetricsSource>>,
     /// The login the writer's readiness read back.
     login_identity: Arc<str>,
 }
 
-impl PostgresRuntime {
+impl PostgresPort {
     fn source(&self, role: Option<&PostgresRole>) -> Arc<dyn ConnectionSource> {
         Arc::new(PostgresConnectionSource::new(
             Arc::clone(&self.pools),
@@ -407,7 +408,7 @@ impl PostgresRuntime {
     }
 }
 
-impl DatabasePort for PostgresRuntime {
+impl DatabasePort for PostgresPort {
     fn dialect(&self) -> &'static Dialect {
         &DIALECT
     }
@@ -468,7 +469,7 @@ impl DatabasePort for PostgresRuntime {
     }
 }
 
-impl Drop for PostgresRuntime {
+impl Drop for PostgresPort {
     fn drop(&mut self) {
         self.pools.each(|pool| pool.close());
     }

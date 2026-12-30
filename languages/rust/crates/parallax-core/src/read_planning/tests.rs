@@ -1,7 +1,7 @@
 use super::{Continuation, ReadPlan};
 use crate::error::Error;
 use crate::object_query::{IncludePath, ObjectQuery, SortKey};
-use crate::predicate::{Comparison, OperandValue, Path, Predicate, Quantifier};
+use crate::predicate::{Comparison, FieldPath, OperandValue, Predicate, Quantifier};
 use crate::row::FetchedCell;
 use crate::value::{NeutralType, Value};
 use crate::wire::ScalarInput;
@@ -41,7 +41,7 @@ fn planned(model: &DomainModel, query: ObjectQuery) -> Result<ReadPlan, Error> {
     ReadPlan::new(model.entity(&SALES).unwrap(), query)
 }
 
-fn compare(operator: Comparison, subject: Path, operand: ScalarInput) -> Predicate {
+fn compare(operator: Comparison, subject: FieldPath, operand: ScalarInput) -> Predicate {
     Predicate::Compare {
         operator,
         subject,
@@ -59,14 +59,14 @@ fn every_surface_reaches_one_shape_and_binds_its_operand_apart_from_it() {
         )
         .unwrap()
     };
-    let typed = plan(Path::field("id"), ScalarInput::Value(Value::Int64(1)));
-    let built = plan(Path::named("id"), ScalarInput::Value(Value::Int64(2)));
+    let typed = plan(FieldPath::field("id"), ScalarInput::Value(Value::Int64(1)));
+    let built = plan(FieldPath::named("id"), ScalarInput::Value(Value::Int64(2)));
     let documented = plan(
-        Path::parse("Wallet.id").unwrap(),
+        FieldPath::parse("Wallet.id").unwrap(),
         ScalarInput::Literal(Literal::Number(LiteralNumber::integer(2))),
     );
     let canonical = plan(
-        Path::parse("sales.Wallet.id").unwrap(),
+        FieldPath::parse("sales.Wallet.id").unwrap(),
         ScalarInput::Literal(Literal::Number(LiteralNumber::binary64(2.0))),
     );
     assert_eq!(typed.root_fetch(), built.root_fetch());
@@ -213,7 +213,7 @@ fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
 #[test]
 fn a_sort_key_repeating_an_attribute_in_any_spelling_is_refused() {
     let model = model();
-    let ordered = |keys: Vec<(Path, SortDirection, NullPlacement)>| {
+    let ordered = |keys: Vec<(FieldPath, SortDirection, NullPlacement)>| {
         planned(
             &model,
             ObjectQuery {
@@ -231,17 +231,17 @@ fn a_sort_key_repeating_an_attribute_in_any_spelling_is_refused() {
     };
     let refused = ordered(vec![
         (
-            Path::parse("sales.Wallet.id").unwrap(),
+            FieldPath::parse("sales.Wallet.id").unwrap(),
             SortDirection::Descending,
             NullPlacement::NullsLast,
         ),
         (
-            Path::field("note"),
+            FieldPath::field("note"),
             SortDirection::Ascending,
             NullPlacement::NullsLast,
         ),
         (
-            Path::parse("Wallet.id").unwrap(),
+            FieldPath::parse("Wallet.id").unwrap(),
             SortDirection::Ascending,
             NullPlacement::NullsFirst,
         ),
@@ -250,12 +250,12 @@ fn a_sort_key_repeating_an_attribute_in_any_spelling_is_refused() {
     assert!(
         ordered(vec![
             (
-                Path::field("id"),
+                FieldPath::field("id"),
                 SortDirection::Ascending,
                 NullPlacement::NullsLast
             ),
             (
-                Path::field("note"),
+                FieldPath::field("note"),
                 SortDirection::Ascending,
                 NullPlacement::NullsLast
             ),
@@ -269,7 +269,7 @@ fn a_scalar_collection_read_outside_a_quantifier_is_diagnosed() {
     let model = model();
     let tagged = model.entity(&TAGGED).unwrap();
     let code = |query| ReadPlan::new(tagged, query).unwrap_err().code();
-    let tags = || Path::parse("Tagged.tags").unwrap();
+    let tags = || FieldPath::parse("Tagged.tags").unwrap();
     let eq = compare(
         Comparison::Eq,
         tags(),
@@ -289,7 +289,7 @@ fn a_scalar_collection_read_outside_a_quantifier_is_diagnosed() {
     assert_eq!(
         code(ObjectQuery::filtered(compare(
             Comparison::Eq,
-            Path::element(),
+            FieldPath::element(),
             ScalarInput::Literal(Literal::String("urgent".to_owned())),
         ))),
         "predicate-subject-outside-scope"
@@ -317,7 +317,7 @@ fn a_scalar_element_has_no_field_and_is_no_entity_to_narrow() {
             tagged,
             ObjectQuery::filtered(Predicate::Quantified {
                 quantifier: Quantifier::Any,
-                path: Path::parse("Tagged.tags").unwrap(),
+                path: FieldPath::parse("Tagged.tags").unwrap(),
                 condition: Some(Box::new(condition)),
             }),
         )
@@ -326,7 +326,7 @@ fn a_scalar_element_has_no_field_and_is_no_entity_to_narrow() {
     };
     assert_eq!(
         within_a_tag(Predicate::NullCheck {
-            subject: Path::parse("length").unwrap(),
+            subject: FieldPath::parse("length").unwrap(),
             is_null: true,
         }),
         "predicate-subject-outside-scope"
@@ -345,7 +345,7 @@ fn a_scalar_element_has_no_field_and_is_no_entity_to_narrow() {
         planned(
             &model,
             ObjectQuery::filtered(Predicate::Narrow {
-                path: Some(Path::field("note")),
+                path: Some(FieldPath::field("note")),
                 selection: SubtypeSelection {
                     alternatives: vec!["Wallet".to_owned()],
                 },
@@ -366,7 +366,7 @@ fn a_range_is_refused_when_its_lower_bound_exceeds_its_upper() {
         planned(
             &model,
             ObjectQuery::filtered(Predicate::Between {
-                subject: Path::field("id"),
+                subject: FieldPath::field("id"),
                 lower: ScalarInput::Value(Value::Int64(lower)),
                 upper: ScalarInput::Value(Value::Int64(upper)),
             }),
@@ -449,7 +449,7 @@ fn a_value_object_s_field_is_one_it_declares_and_orders_no_read() {
     let code = |query| ReadPlan::new(shipment, query).unwrap_err().code();
     assert_eq!(
         code(ObjectQuery::filtered(Predicate::NullCheck {
-            subject: Path::parse("Shipment.address.zip").unwrap(),
+            subject: FieldPath::parse("Shipment.address.zip").unwrap(),
             is_null: true,
         })),
         "path-unknown-member"
@@ -457,7 +457,7 @@ fn a_value_object_s_field_is_one_it_declares_and_orders_no_read() {
     assert_eq!(
         code(ObjectQuery {
             order_by: vec![SortKey {
-                attribute: Path::parse("Shipment.address.city").unwrap(),
+                attribute: FieldPath::parse("Shipment.address.city").unwrap(),
                 direction: Some(SortDirection::Ascending),
                 nulls: Some(NullPlacement::NullsLast),
             }],
@@ -475,7 +475,7 @@ fn including(paths: &[&[&'static str]]) -> Result<ReadPlan, Error> {
                 applies_to: None,
                 segments: segments
                     .iter()
-                    .map(|name| Path::field(name).into())
+                    .map(|name| FieldPath::field(name).into())
                     .collect(),
             })
             .collect(),
@@ -522,7 +522,7 @@ fn every_include_path_is_diagnosed_before_one_past_a_back_reference_is_refused()
     assert_eq!(code(&[&["id"]]), "path-target-kind-mismatch");
     let address = IncludePath {
         applies_to: None,
-        segments: vec![Path::field("address").into()],
+        segments: vec![FieldPath::field("address").into()],
     };
     let model = orders();
     let shipments = ReadPlan::new(
@@ -538,7 +538,7 @@ fn every_include_path_is_diagnosed_before_one_past_a_back_reference_is_refused()
     );
     let dotted = IncludePath {
         applies_to: None,
-        segments: vec![Path::through(["items", "order"]).into()],
+        segments: vec![FieldPath::through(["items", "order"]).into()],
     };
     assert_eq!(
         included(vec![dotted]).map(|_| ()).unwrap_err().code(),

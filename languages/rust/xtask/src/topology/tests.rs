@@ -640,7 +640,7 @@ fn the_execution_authority_reaches_the_crate_root_and_no_sibling() {
     let authority = PathBuf::from("crates/parallax-core/src/execution_authority.rs");
     let mut repository = Fixture::repository();
     let source = repository.sources.get_mut(&authority).expect("the source");
-    let imports = "use crate::execution::Runtime;\nuse crate::sql::Dialect;\n";
+    let imports = "use crate::execution::DatabaseRuntime;\nuse crate::sql::Dialect;\n";
     source.insert_str(0, imports);
 
     let targets: Vec<_> = repository

@@ -1,11 +1,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{LeasedConnection, ScopedRuntime};
+use super::{LeasedConnection, ScopedDatabaseRuntime};
 use crate::error::Error;
 use crate::execution_lifecycle::{ConnectionOwner, Unacquired};
 use crate::port::{
-    ConnectionSource, ReadPolicy, ResourceReportSink, RouteSelection, TxnMode, TxnOpening,
+    ConnectionSource, ReadPolicy, ResourceReportSink, RouteSelection, TransactionMode,
+    TransactionOpening,
 };
 
 /// Where one operation acquires its connections, and the policy it requests
@@ -20,7 +21,7 @@ pub(super) struct OperationRouting {
 }
 
 impl OperationRouting {
-    pub(super) fn new<X>(scope: &ScopedRuntime<X>, policy: ReadPolicy) -> Self {
+    pub(super) fn new<X>(scope: &ScopedDatabaseRuntime<X>, policy: ReadPolicy) -> Self {
         Self {
             source: Arc::clone(scope.authority().source()),
             policy,
@@ -35,7 +36,7 @@ impl OperationRouting {
     pub(super) async fn acquire(
         &self,
         owner: ConnectionOwner,
-        transaction: Option<TxnMode>,
+        transaction: Option<TransactionMode>,
     ) -> Result<LeasedConnection, Error> {
         let policy = if self.fell_back.load(Ordering::SeqCst) {
             ReadPolicy::WriterOnly
@@ -45,7 +46,7 @@ impl OperationRouting {
         let mut acquisition = owner.acquisition(Some(policy), &self.resource_reports);
         let acquired = {
             let checked_out = || acquisition.checked_out();
-            let opening = transaction.map(|mode| TxnOpening {
+            let opening = transaction.map(|mode| TransactionOpening {
                 mode,
                 checked_out: &checked_out,
             });

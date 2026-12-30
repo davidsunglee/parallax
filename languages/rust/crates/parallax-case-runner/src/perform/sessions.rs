@@ -13,7 +13,7 @@ use parallax::{NeutralType, Value};
 use parallax_core::{
     AccessMode, Bind, DatabaseAdapter, DatabaseError, DatabaseErrorKind, DatabasePort,
     IsolationLevel, PortConnection, PortError, ReadPolicy, ResourceReportSink, ResultSet,
-    Statement, TransactionEnd, TxnMode,
+    Statement, TransactionEnd, TransactionMode,
 };
 use parallax_fixture_db::{Parameter, TestDatabase};
 use parallax_postgres::PostgresAdapter;
@@ -244,7 +244,7 @@ impl Session {
                 ReadPolicy::WriterOnly,
                 isolation.map(|isolation| {
                     let access = AccessMode::ReadWrite;
-                    TxnMode { access, isolation }.into()
+                    TransactionMode { access, isolation }.into()
                 }),
             )
             .await

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use parallax_core::{
-    AcquisitionFuture, ConnectionSource, PortConnection, ReadPolicy, RouteFailure, RouteStep,
-    TxnOpening, acquire_routed,
+    ConnectionAcquisitionFuture, ConnectionSource, PortConnection, ReadPolicy, RouteFailure,
+    RouteStep, TransactionOpening, acquire_routed,
 };
 use tokio::time::Instant;
 
@@ -39,7 +39,7 @@ impl PostgresConnectionSource {
         &self,
         step: RouteStep,
         started: Instant,
-        transaction: Option<TxnOpening<'_>>,
+        transaction: Option<TransactionOpening<'_>>,
     ) -> Result<Box<dyn PortConnection>, RouteFailure> {
         let (pool, proof) = self.pools.serving(step.route, &self.login);
         let probe = if step.may_fall_back {
@@ -69,8 +69,8 @@ impl ConnectionSource for PostgresConnectionSource {
     fn acquire<'a>(
         &'a self,
         policy: ReadPolicy,
-        transaction: Option<TxnOpening<'a>>,
-    ) -> AcquisitionFuture<'a> {
+        transaction: Option<TransactionOpening<'a>>,
+    ) -> ConnectionAcquisitionFuture<'a> {
         Box::pin(async move {
             let started = Instant::now();
             acquire_routed(

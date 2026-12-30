@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Some public names said too little on their own, so they have new ones. The old names are gone: replace each use with the name beside it. Only the Rust names change. Your queries, writes and stored data behave as before.
+Some public names said too little on their own, so they have new ones. The old names are gone: replace each use with the name beside it. Only the Rust names change. Your queries, writes and stored data behave as before. The rows from `Location` on name what only `parallax-core` exports, so you need them only if you write an adapter.
 
 | 0.1.0 | Now |
 |---|---|
@@ -52,6 +52,29 @@ Some public names said too little on their own, so they have new ones. The old n
 | `ExecutionEvent::AcquisitionFinished` | `ExecutionEvent::ConnectionAcquisitionFinished` |
 | `ExecutionEvent::ReleaseStarted` | `ExecutionEvent::ConnectionReleaseStarted` |
 | `ExecutionEvent::ReleaseFinished` | `ExecutionEvent::ConnectionReleaseFinished` |
+| `Location` | `DatabaseLocation` |
+| `Path` | `FieldPath` |
+| `NodeKind` | `PredicateNodeKind` |
+| `Runtime` | `DatabaseRuntime` |
+| `ScopedRuntime` | `ScopedDatabaseRuntime` |
+| `TxnAttempt` | `TransactionAttempt` |
+| `TxnMode` | `TransactionMode` |
+| `TxnOpening` | `TransactionOpening` |
+| `Opening` | `AdmittedInsertion` |
+| `Source` | `WriteSource` |
+| `Origin` | `ObjectOrigin` |
+| `AcquisitionError` | `ConnectionAcquisitionError` |
+| `AcquisitionFuture` | `ConnectionAcquisitionFuture` |
+| `FailedAcquisition` | `RoutedConnectionFailure` |
+| `ReleaseSettlement` | `ConnectionReleaseSettlement` |
+| `PendingRelease` | `PendingConnectionRelease` |
+| `StartupError` | `DatabaseStartupError` |
+| `StartupPhase` | `DatabaseStartupPhase` |
+| `CredentialError` | `CredentialResolutionError` |
+| `ScopedRuntime::run_txn` | `ScopedDatabaseRuntime::run_transaction` |
+| `Origin::ReadOnlyTxn` | `ObjectOrigin::ReadOnlyTransaction` |
+| `Origin::TxnAttempt` | `ObjectOrigin::TransactionAttempt` |
+| `is_entity_spelling` | `is_entity_name` |
 
 ## 0.1.0
 

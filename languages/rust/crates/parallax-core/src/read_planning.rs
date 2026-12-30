@@ -19,8 +19,8 @@ use crate::object_query::{
     FieldSortKey, IncludePath, ObjectQuery, TemporalSelection, TemporalSelections, cap, ordering,
 };
 use crate::predicate::{
-    Comparison, JoinedPredicate, OperandValue, Path, Predicate, PredicateScope, PredicateShape,
-    Resolution,
+    Comparison, FieldPath, JoinedPredicate, OperandValue, Predicate, PredicateScope,
+    PredicateShape, Resolution,
 };
 use crate::relationship::RelationshipNavigation;
 use crate::row::FetchedCell;
@@ -328,7 +328,7 @@ impl ReadPlan {
             .zip(key)
             .map(|(field, value)| Predicate::Compare {
                 operator: Comparison::Eq,
-                subject: Path::named(entity.field(field).name()),
+                subject: FieldPath::named(entity.field(field).name()),
                 operand: ScalarInput::Value(value.clone()),
             })
             .collect();
@@ -365,13 +365,13 @@ impl ReadPlan {
         entity: EntityMetadata<'_>,
         terms: &[CoverageTerm],
     ) -> Result<Self, Error> {
-        let path = |field: FieldPosition| Path::named(entity.field(field).name());
+        let path = |field: FieldPosition| FieldPath::named(entity.field(field).name());
         let compared = |operator, field, value: Value| Predicate::Compare {
             operator,
             subject: path(field),
             operand: ScalarInput::Value(value),
         };
-        let key_path = || Path::named(entity.primary_key().name());
+        let key_path = || FieldPath::named(entity.primary_key().name());
         let keyed = |key: &ModelObjectKey| Predicate::Compare {
             operator: Comparison::Eq,
             subject: key_path(),

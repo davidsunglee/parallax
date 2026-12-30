@@ -2,9 +2,9 @@
 //! is named, and what preparation refuses before anything is served.
 
 use parallax_core::{
-    AttributeDeclaration, DatabaseBinding, Dialect, DomainModel, EntityDeclaration, EntityIdentity,
-    ErrorKind, Location, ModelSelection, NeutralType, PrimaryKeyGeneration, ServingModel,
-    form_model,
+    AttributeDeclaration, DatabaseBinding, DatabaseLocation, Dialect, DomainModel,
+    EntityDeclaration, EntityIdentity, ErrorKind, ModelSelection, NeutralType,
+    PrimaryKeyGeneration, ServingModel, form_model,
 };
 
 fn model() -> DomainModel {
@@ -21,7 +21,7 @@ fn binding(default: Option<&str>) -> DatabaseBinding {
     DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        default.map(|schema| Location::new(vec![schema.to_owned()])),
+        default.map(|schema| DatabaseLocation::new(vec![schema.to_owned()])),
         [],
         [],
         [],

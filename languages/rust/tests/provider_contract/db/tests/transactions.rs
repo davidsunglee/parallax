@@ -11,16 +11,16 @@ use common::{
 use parallax_core::{
     AccessMode, CleanupCode, ConnectionAcquisitionReason, ConnectionReleaseDisposition,
     DatabaseErrorKind, DatabasePort, IsolationLevel, NeutralType, PortConnection, PortError,
-    TransactionEnd, TxnMode, Value,
+    TransactionEnd, TransactionMode, Value,
 };
 use tokio::time::{sleep, timeout};
 
-const WRITABLE: TxnMode = TxnMode {
+const WRITABLE: TransactionMode = TransactionMode {
     access: AccessMode::ReadWrite,
     isolation: IsolationLevel::ReadCommitted,
 };
 
-const READ_ONLY: TxnMode = TxnMode {
+const READ_ONLY: TransactionMode = TransactionMode {
     access: AccessMode::ReadOnly,
     isolation: IsolationLevel::ReadCommitted,
 };
@@ -68,7 +68,7 @@ async fn a_transaction_begins_at_each_level_in_each_access_mode() {
         for (access, read_only) in [(AccessMode::ReadOnly, "on"), (AccessMode::ReadWrite, "off")] {
             let lease = runtime
                 .login_source()
-                .lease(Some(TxnMode { access, isolation }))
+                .lease(Some(TransactionMode { access, isolation }))
                 .await
                 .unwrap();
             let began = column(
@@ -91,7 +91,7 @@ async fn a_repeatable_read_snapshot_is_taken_by_the_first_statement_not_the_begi
     let runtime = open(database.endpoint()).await.unwrap();
     let lease = runtime
         .login_source()
-        .lease(Some(TxnMode {
+        .lease(Some(TransactionMode {
             access: AccessMode::ReadOnly,
             isolation: IsolationLevel::RepeatableRead,
         }))

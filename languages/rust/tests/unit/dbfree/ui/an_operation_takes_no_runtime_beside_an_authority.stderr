@@ -1,30 +1,30 @@
-error[E0599]: no method named `run_txn` found for reference `&Arc<Runtime<()>>` in the current scope
-  --> ui/an_operation_takes_no_runtime_beside_an_authority.rs:15:10
+error[E0599]: no method named `run_transaction` found for reference `&Arc<DatabaseRuntime<()>>` in the current scope
+  --> ui/an_operation_takes_no_runtime_beside_an_authority.rs:22:10
    |
-14 |     runtime
-15 |         .run_txn(
-   |          ^^^^^^^ method not found in `&Arc<Runtime<()>>`
+21 |     runtime
+22 |         .run_transaction(
+   |          ^^^^^^^^^^^^^^^ method not found in `&Arc<DatabaseRuntime<()>>`
 
 error[E0061]: this function takes 2 arguments but 3 arguments were supplied
- --> ui/an_operation_takes_no_runtime_beside_an_authority.rs:8:5
-  |
-8 |     StandaloneRead::begin(runtime, other.authority(), ReadPolicy::WriterOnly).map(drop)
-  |     ^^^^^^^^^^^^^^^^^^^^^          ----------------- unexpected argument #2 of type `&ExecutionAuthority`
-  |
-note: expected `&ScopedRuntime<_>`, found `&Arc<Runtime<()>>`
- --> ui/an_operation_takes_no_runtime_beside_an_authority.rs:8:27
-  |
-8 |     StandaloneRead::begin(runtime, other.authority(), ReadPolicy::WriterOnly).map(drop)
-  |                           ^^^^^^^
-  = note: expected reference `&ScopedRuntime<_>`
-             found reference `&Arc<Runtime<()>>`
+  --> ui/an_operation_takes_no_runtime_beside_an_authority.rs:12:5
+   |
+12 |     StandaloneRead::begin(runtime, other.authority(), ReadPolicy::WriterOnly).map(drop)
+   |     ^^^^^^^^^^^^^^^^^^^^^          ----------------- unexpected argument #2 of type `&ExecutionAuthority`
+   |
+note: expected `&ScopedDatabaseRuntime<_>`, found `&Arc<DatabaseRuntime<()>>`
+  --> ui/an_operation_takes_no_runtime_beside_an_authority.rs:12:27
+   |
+12 |     StandaloneRead::begin(runtime, other.authority(), ReadPolicy::WriterOnly).map(drop)
+   |                           ^^^^^^^
+   = note: expected reference `&ScopedDatabaseRuntime<_>`
+              found reference `&Arc<DatabaseRuntime<()>>`
 note: associated function defined here
- --> $WORKSPACE/crates/parallax-core/src/execution/standalone_read.rs
-  |
-  |     pub fn begin(scope: &ScopedRuntime<X>, policy: ReadPolicy) -> Result<Self, Error> {
-  |            ^^^^^
+  --> $WORKSPACE/crates/parallax-core/src/execution/standalone_read.rs
+   |
+   |     pub fn begin(scope: &ScopedDatabaseRuntime<X>, policy: ReadPolicy) -> Result<Self, Error> {
+   |            ^^^^^
 help: remove the extra argument
-  |
-8 -     StandaloneRead::begin(runtime, other.authority(), ReadPolicy::WriterOnly).map(drop)
-8 +     StandaloneRead::begin(/* scope */, ReadPolicy::WriterOnly).map(drop)
-  |
+   |
+12 -     StandaloneRead::begin(runtime, other.authority(), ReadPolicy::WriterOnly).map(drop)
+12 +     StandaloneRead::begin(/* scope */, ReadPolicy::WriterOnly).map(drop)
+   |

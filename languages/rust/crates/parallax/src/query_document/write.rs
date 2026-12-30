@@ -2,7 +2,7 @@
 //! decides, written as the document the reader reads.
 
 use parallax_core::{
-    DocumentPath, IncludePath, IncludeSegment, NullPlacement, Path, Predicate, ScalarInput,
+    DocumentPath, FieldPath, IncludePath, IncludeSegment, NullPlacement, Predicate, ScalarInput,
     SortDirection, SortKey, SubtypeSelection, TemporalSelection, TemporalSelections,
 };
 use serde::ser::{Error, SerializeMap};
@@ -166,7 +166,7 @@ impl<'q> Segment<'q> {
 }
 
 /// A path as its document's text spells it.
-struct Spelled<'q>(&'q Path);
+struct Spelled<'q>(&'q FieldPath);
 
 impl Serialize for Spelled<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -179,7 +179,7 @@ impl Serialize for Spelled<'_> {
 
 /// An operation's `path`; none for one reading the bound scalar element,
 /// which omits it.
-fn subject(path: &Path) -> Option<Spelled<'_>> {
+fn subject(path: &FieldPath) -> Option<Spelled<'_>> {
     (path.document() != Some(DocumentPath::BoundElement)).then_some(Spelled(path))
 }
 

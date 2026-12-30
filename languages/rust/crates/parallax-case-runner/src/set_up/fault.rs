@@ -15,13 +15,14 @@ use std::time::Duration;
 use parallax::RetryPolicy;
 use parallax_core::OrderedWriteResult::{self, Complete, Interrupted};
 use parallax_core::{
-    AcquisitionError, AcquisitionFuture, CleanupCode, ConnectionAcquisitionReason,
-    ConnectionReleaseDisposition, ConnectionReleaseOutcome, ConnectionSource, DatabaseAdapter,
-    DatabaseAuthorization, DatabaseError, DatabasePort, DeclaredRoutes, Dialect, EndedTransaction,
-    EndingFuture, FailedAcquisition, NativeFailure, OrderedWriteFuture, OrderedWriteTransport,
-    PendingRelease, PoolMetricsSource, PortConnection, PortError, PortFuture, ReadPolicy,
-    ResourceReportSink, ResultSet, RouteFailure, RoutedConnection, Statement, StatementOutcome,
-    TaskId, TransactionEnd, TxnOpening,
+    CleanupCode, ConnectionAcquisitionError, ConnectionAcquisitionFuture,
+    ConnectionAcquisitionReason, ConnectionReleaseDisposition, ConnectionReleaseOutcome,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabaseError, DatabasePort,
+    DeclaredRoutes, Dialect, EndedTransaction, EndingFuture, NativeFailure, OrderedWriteFuture,
+    OrderedWriteTransport, PendingConnectionRelease, PoolMetricsSource, PortConnection, PortError,
+    PortFuture, ReadPolicy, ResourceReportSink, ResultSet, RouteFailure, RoutedConnection,
+    RoutedConnectionFailure, Statement, StatementOutcome, TaskId, TransactionEnd,
+    TransactionOpening,
 };
 use parallax_postgres::DIALECT;
 use parallax_yaml_json::JsonValue;
@@ -145,7 +146,7 @@ impl Fault {
             }
             Self::Acquisition => {
                 let failed = error.source().and_then(<dyn Error>::downcast_ref);
-                failed.is_some_and(|failed: &FailedAcquisition| {
+                failed.is_some_and(|failed: &RoutedConnectionFailure| {
                     let cause = failed.source();
                     cause.is_some_and(<dyn Error>::is::<Injected>)
                 })
@@ -297,13 +298,13 @@ impl FaultingSource {
         &self,
         fault: Fault,
         policy: ReadPolicy,
-        opening: TxnOpening<'_>,
-    ) -> FailedAcquisition {
+        opening: TransactionOpening<'_>,
+    ) -> RoutedConnectionFailure {
         let (error, opened) = if let Some(refusal) = fault.refusal() {
             (PortError::Database(refusal), None)
         } else {
             let reason = ConnectionAcquisitionReason::PreparationFailed;
-            let failure = AcquisitionError::new(reason, Some(Arc::new(Injected)));
+            let failure = ConnectionAcquisitionError::new(reason, Some(Arc::new(Injected)));
             (PortError::Acquisition(failure), Some(opening))
         };
         let taken = match self.inner.acquire(policy, opened).await {
@@ -314,7 +315,7 @@ impl FaultingSource {
             (opening.checked_out)();
         }
         let release = taken.connection.release().await;
-        FailedAcquisition {
+        RoutedConnectionFailure {
             selection: taken.selection,
             failure: RouteFailure {
                 error,
@@ -329,8 +330,8 @@ impl ConnectionSource for FaultingSource {
     fn acquire<'a>(
         &'a self,
         policy: ReadPolicy,
-        transaction: Option<TxnOpening<'a>>,
-    ) -> AcquisitionFuture<'a> {
+        transaction: Option<TransactionOpening<'a>>,
+    ) -> ConnectionAcquisitionFuture<'a> {
         Box::pin(async move {
             let fault = self.armed.fault;
             if let (Fault::SetUp(_) | Fault::Acquisition, Some(opening)) = (fault, transaction) {
@@ -404,7 +405,7 @@ impl PortConnection for FaultingConnection {
         held.map(|_| self as &dyn OrderedWriteTransport)
     }
 
-    fn release(self: Box<Self>) -> PendingRelease {
+    fn release(self: Box<Self>) -> PendingConnectionRelease {
         self.inner.release()
     }
 
@@ -430,7 +431,7 @@ impl PortConnection for FaultingConnection {
             };
             EndedTransaction {
                 result,
-                release: PendingRelease::settled(release, &sink),
+                release: PendingConnectionRelease::settled(release, &sink),
             }
         })
     }

@@ -9,8 +9,9 @@ use common::{
     session, statement, told,
 };
 use parallax_core::{
-    AccessMode, CleanupCode, ConnectionAcquisitionReason, IsolationLevel, Password, PortError,
-    ReadPolicy, Route, StartupError, StartupPhase, TransactionEnd, TxnMode,
+    AccessMode, CleanupCode, ConnectionAcquisitionReason, DatabaseStartupError,
+    DatabaseStartupPhase, IsolationLevel, Password, PortError, ReadPolicy, Route, TransactionEnd,
+    TransactionMode,
 };
 use parallax_fixture_db::{REFUSED_ROLE, TENANT_ROLE, TestDatabase};
 use parallax_postgres::PostgresRole;
@@ -18,7 +19,7 @@ use tokio::time::{advance, pause, sleep};
 
 const ROUTES: [Route; 2] = [Route::Writer, Route::Reader];
 
-const READING: TxnMode = TxnMode {
+const READING: TransactionMode = TransactionMode {
     access: AccessMode::ReadOnly,
     isolation: IsolationLevel::ReadCommitted,
 };
@@ -107,7 +108,7 @@ async fn a_reader_is_declared_with_the_levels_it_begins() {
         ]
     );
     for isolation in reader.read_only_isolation {
-        let mode = TxnMode {
+        let mode = TransactionMode {
             isolation: *isolation,
             ..READING
         };
@@ -144,7 +145,7 @@ async fn closing_a_runtime_closes_both_routes() {
     no_session_open(&database).await;
 }
 
-fn unready(refused: Option<PortError>) -> StartupError {
+fn unready(refused: Option<PortError>) -> DatabaseStartupError {
     match refused {
         Some(PortError::Startup(startup)) => startup,
         other => panic!("the open fails its readiness, not {other:?}"),
@@ -163,7 +164,7 @@ async fn a_writer_that_is_not_ready_ends_the_open_before_the_reader_is_asked() {
     let startup = unready(refused.err());
     assert_eq!(
         (startup.route(), startup.phase(), reading.asked()),
-        (Route::Writer, StartupPhase::Acquire, 0)
+        (Route::Writer, DatabaseStartupPhase::Acquire, 0)
     );
 }
 
@@ -197,7 +198,12 @@ async fn a_reader_that_cannot_connect_ends_the_open_and_closes_the_writer() {
                 acquisition_reason(startup.cause()),
                 startup.release().map(established)
             ),
-            (Route::Reader, StartupPhase::Acquire, Some(reason), None)
+            (
+                Route::Reader,
+                DatabaseStartupPhase::Acquire,
+                Some(reason),
+                None
+            )
         );
         assert_eq!(
             startup.to_string(),
@@ -219,7 +225,7 @@ async fn a_reader_that_authenticates_another_login_ends_the_open_untold() {
             startup.phase(),
             startup.release().map(established)
         ),
-        (Route::Reader, StartupPhase::Probe, Some(RETURNED))
+        (Route::Reader, DatabaseStartupPhase::Probe, Some(RETURNED))
     );
     let told = told(&startup);
     assert!(told.contains("another login than the writer"), "{told}");

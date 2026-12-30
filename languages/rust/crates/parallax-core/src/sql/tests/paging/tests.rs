@@ -5,7 +5,7 @@ use crate::model::{
 };
 use crate::object_query::{ObjectQuery, SortKey};
 use crate::port::Bind;
-use crate::predicate::{Path, Predicate};
+use crate::predicate::{FieldPath, Predicate};
 use crate::read_planning::{Continuation, ReadPlan};
 use crate::row::FetchedCell;
 use crate::sql::tests::{SALES, binds, id_is, locked, model, planned, rendered, sort, sql};
@@ -15,7 +15,7 @@ use crate::value::{NeutralType, Value};
 fn a_null_placement_orders_a_nullable_field_alone_and_the_cap_binds_last() {
     let model = model();
     let key = |field, direction, nulls| SortKey {
-        attribute: Path::field(field),
+        attribute: FieldPath::field(field),
         direction: Some(direction),
         nulls: Some(nulls),
     };
@@ -100,7 +100,7 @@ fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operan
         .unwrap()
     };
     let note = SortKey {
-        attribute: Path::field("note"),
+        attribute: FieldPath::field("note"),
         direction: Some(SortDirection::Descending),
         nulls: Some(NullPlacement::NullsFirst),
     };
@@ -117,7 +117,7 @@ fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operan
     );
     let by_key = paged(
         vec![SortKey {
-            attribute: Path::field("id"),
+            attribute: FieldPath::field("id"),
             direction: Some(SortDirection::Descending),
             nulls: Some(NullPlacement::NullsLast),
         }],

@@ -9,12 +9,12 @@ use common::{
 };
 use parallax_core::{
     AccessMode, CleanupCode, DatabaseErrorKind, IsolationLevel, NeutralType, PortConnection,
-    PortError, ResultSet, Statement, TransactionEnd, TxnMode, Value,
+    PortError, ResultSet, Statement, TransactionEnd, TransactionMode, Value,
 };
 use parallax_fixture_db::{TcpRelay, TestDatabase};
 use tokio::time::timeout;
 
-const READ_ONLY: TxnMode = TxnMode {
+const READ_ONLY: TransactionMode = TransactionMode {
     access: AccessMode::ReadOnly,
     isolation: IsolationLevel::ReadCommitted,
 };

@@ -22,7 +22,7 @@ use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, FieldPosition, SequencedKey, Temporality};
 use crate::object_key::ModelObjectKey;
 use crate::planned_step::{ObjectStateKey, Shortfall};
-use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
+use crate::provenance::{AttemptId, InsertionAuthority, ObjectOrigin, RootId, Stamp};
 use crate::row::{EntityRow, FieldSet};
 use crate::temporal_read::{
     TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, covers,
@@ -61,19 +61,19 @@ pub(crate) use write_order::WriteOrderRules;
 /// Its entity is the one the publishing root's model holds, so a value
 /// another root published is judged by its own model.
 #[derive(Debug, Clone, Copy)]
-pub struct Source<'s> {
+pub struct WriteSource<'s> {
     root: RootId,
-    origin: Origin,
+    origin: ObjectOrigin,
     entity: EntityMetadata<'s>,
     row: &'s EntityRow,
     pin: Option<TemporalPin>,
 }
 
-impl<'s> Source<'s> {
+impl<'s> WriteSource<'s> {
     #[must_use]
     pub fn new(
         root: RootId,
-        origin: Origin,
+        origin: ObjectOrigin,
         entity: EntityMetadata<'s>,
         row: &'s EntityRow,
         pin: Option<TemporalPin>,
@@ -129,7 +129,7 @@ impl Assignments {
 #[derive(Debug)]
 pub enum WriteEvidence<'e> {
     /// An object a read or an insertion of this attempt published.
-    Source(Source<'e>),
+    Source(WriteSource<'e>),
     /// The object of `entity` whose key is `key`, as it stands at the
     /// `revision` its caller states, which no read of this attempt need have
     /// observed.
@@ -195,15 +195,15 @@ pub enum WriteIntent<'p> {
 /// An insertion's row once preparation admitted it, the fields beside its
 /// key that its statement writes, and the lineage it opens on a temporal
 /// entity. A key its key sequence allocates is absent until the allocation
-/// keys the opening.
+/// keys the insertion.
 #[derive(Debug)]
-pub struct Opening {
+pub struct AdmittedInsertion {
     row: EntityRow,
     written: FieldSet,
     lineage: Option<NewLineage>,
 }
 
-impl Opening {
+impl AdmittedInsertion {
     /// `entity`'s key when the row omits it, for its key sequence to
     /// allocate.
     pub(crate) fn omitted_key<'m>(&self, entity: EntityMetadata<'m>) -> Option<SequencedKey<'m>> {
@@ -212,7 +212,7 @@ impl Opening {
             .filter(|key| self.row.get(key.field()).is_none())
     }
 
-    /// The opening with `key` allocated for its key field `field`.
+    /// The insertion with `key` allocated for its key field `field`.
     pub(crate) fn keyed(self, field: FieldPosition, key: Value) -> Self {
         Self {
             row: self.row.with(field, key),
@@ -541,32 +541,32 @@ impl UnitOfWork {
         entity: EntityMetadata<'_>,
         (valid_from, until): (Option<Timestamp>, Option<Timestamp>),
         payload: impl FnOnce() -> AuthoredPayload,
-    ) -> Result<Opening, Error> {
+    ) -> Result<AdmittedInsertion, Error> {
         writable(entity)?;
         let lineage = lineage(entity, valid_from, until)?;
         let payload = payload();
         let allocated = entity.sequenced_key().map(|key| key.attribute().name());
         family_judged(entity, Some(&payload), allocated)?;
         let (row, written) = opening(entity, payload)?;
-        Ok(Opening {
+        Ok(AdmittedInsertion {
             row,
             written,
             lineage,
         })
     }
 
-    /// Buffers the insertion `opening` judged, whose key it holds, answering
-    /// the row it opens and the authority it grants.
+    /// Buffers `insertion`, whose key it holds, answering the row it opens
+    /// and the authority it grants.
     pub(crate) fn insert(
         &mut self,
         entity: EntityMetadata<'_>,
-        opening: Opening,
+        insertion: AdmittedInsertion,
     ) -> Result<(EntityRow, InsertionAuthority), Error> {
-        let Opening {
+        let AdmittedInsertion {
             row,
             written,
             lineage,
-        } = opening;
+        } = insertion;
         let key = ModelObjectKey::of(entity, &row).unwrap_or_else(|| unreachable!());
         if self.standing.contains_key(&key) {
             return Err(refusal(
@@ -725,7 +725,7 @@ impl UnitOfWork {
     /// longer stands.
     fn source_start(
         &self,
-        source: Source<'_>,
+        source: WriteSource<'_>,
         key: &ModelObjectKey,
         valid_from: Option<Timestamp>,
     ) -> Result<Option<Timestamp>, Error> {
@@ -746,7 +746,7 @@ impl UnitOfWork {
         if entity.temporality() != Temporality::Bitemporal {
             return Ok(None);
         }
-        if let Origin::Inserted(authority) = source.origin {
+        if let ObjectOrigin::Inserted(authority) = source.origin {
             return self
                 .standing
                 .get(key)
@@ -781,7 +781,7 @@ impl UnitOfWork {
     /// state its source observed. None for a non-temporal object.
     fn observed(
         &self,
-        source: Source<'_>,
+        source: WriteSource<'_>,
         key: &ModelObjectKey,
     ) -> Result<Option<Observed>, Error> {
         let entity = source.entity;
@@ -790,7 +790,7 @@ impl UnitOfWork {
         }
         // Admission licensed the source, so it is this attempt's read or
         // insertion.
-        let Origin::TxnAttempt(read) = source.origin else {
+        let ObjectOrigin::TransactionAttempt(read) = source.origin else {
             return Ok(Some(Observed {
                 held: Vec::new(),
                 scope: None,
@@ -953,7 +953,7 @@ impl UnitOfWork {
     fn provenance(
         &self,
         root: RootId,
-        source: Source<'_>,
+        source: WriteSource<'_>,
         key: &ModelObjectKey,
         verb: Verb,
     ) -> Result<(), Error> {
@@ -969,7 +969,9 @@ impl UnitOfWork {
             ));
         }
         match source.origin {
-            Origin::Inserted(authority) if self.standing_authority(key) != Some(authority) => {
+            ObjectOrigin::Inserted(authority)
+                if self.standing_authority(key) != Some(authority) =>
+            {
                 Err(refusal(
                     "write-value-not-stored",
                     source.entity,
@@ -988,7 +990,7 @@ impl UnitOfWork {
     fn admit(
         &self,
         root: RootId,
-        source: Source<'_>,
+        source: WriteSource<'_>,
         key: &ModelObjectKey,
     ) -> Result<WriteAuthority, Error> {
         let entity = source.entity;
@@ -1012,30 +1014,32 @@ impl UnitOfWork {
             return Err(unavailable());
         }
         match source.origin {
-            Origin::Standalone | Origin::ReadOnlyTxn => Err(unavailable()),
-            Origin::TxnAttempt(evidence) if evidence.attempt() != self.attempt => {
+            ObjectOrigin::Standalone | ObjectOrigin::ReadOnlyTransaction => Err(unavailable()),
+            ObjectOrigin::TransactionAttempt(evidence) if evidence.attempt() != self.attempt => {
                 Err(unavailable())
             }
-            Origin::TxnAttempt(evidence) => self
+            ObjectOrigin::TransactionAttempt(evidence) => self
                 .ownership
                 .destroyed(key)
                 .is_none_or(|deleted| !evidence.precedes(deleted))
                 .then_some(())
                 .ok_or_else(consumed),
-            Origin::Inserted(authority) if self.standing_authority(key) == Some(authority) => {
+            ObjectOrigin::Inserted(authority)
+                if self.standing_authority(key) == Some(authority) =>
+            {
                 Ok(())
             }
-            Origin::Inserted(authority) if authority.attempt() != self.attempt => {
+            ObjectOrigin::Inserted(authority) if authority.attempt() != self.attempt => {
                 Err(unavailable())
             }
-            Origin::Inserted(_) => Err(consumed()),
+            ObjectOrigin::Inserted(_) => Err(consumed()),
         }?;
         let authority = match (entity.version_field(), source.origin) {
-            (None, Origin::Inserted(authority)) => {
+            (None, ObjectOrigin::Inserted(authority)) => {
                 WriteAuthority::InsertionAuthorized(authority, None)
             }
             (None, _) => WriteAuthority::UnversionedLocked,
-            (Some(_), Origin::Inserted(authority)) => WriteAuthority::InsertionAuthorized(
+            (Some(_), ObjectOrigin::Inserted(authority)) => WriteAuthority::InsertionAuthorized(
                 authority,
                 Some(self.ownership.reached(key, Version::INITIAL)),
             ),

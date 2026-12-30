@@ -1,5 +1,5 @@
 use super::{Allocation, KeyAllocator};
-use crate::database_binding::{DatabaseBinding, Location, ResolvedBinding, resolve};
+use crate::database_binding::{DatabaseBinding, DatabaseLocation, ResolvedBinding, resolve};
 use crate::db_error::{DatabaseError, NativeFailure};
 use crate::dialect::Dialect;
 use crate::error::{Error, ErrorKind};
@@ -51,7 +51,7 @@ fn binding(model: &DomainModel) -> ResolvedBinding {
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],

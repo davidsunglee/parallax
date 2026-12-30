@@ -14,7 +14,7 @@ use common::{
 use parallax_core::{
     AccessMode, ConnectionAcquisitionReason, ConnectionSource, DatabaseError, DatabasePort,
     IsolationLevel, NeutralType, PortConnection, PortError, ReadPolicy, Route, TransactionEnd,
-    TxnMode, Value,
+    TransactionMode, Value,
 };
 use parallax_fixture_db::{
     APPLICATION_LOGIN, DEFAULT_ROLE, PINNED_POSTGRES, ReplicationPair, SERVER_NAME, TENANT_ROLE,
@@ -121,7 +121,7 @@ async fn the_standby_itself_refuses_a_write_and_each_level_the_reader_does_not_d
         IsolationLevel::RepeatableRead,
         IsolationLevel::Serializable,
     ] {
-        let mode = TxnMode {
+        let mode = TransactionMode {
             access: AccessMode::ReadOnly,
             isolation,
         };

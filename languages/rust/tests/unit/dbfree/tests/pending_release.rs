@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use parallax_core::{
     CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, ConnectionReleaseDisposition,
-    ConnectionReleaseOutcome, PendingRelease, ResourceReport, ResourceReportSink, Route,
+    ConnectionReleaseOutcome, PendingConnectionRelease, ResourceReport, ResourceReportSink, Route,
     RouteReadiness,
 };
 
@@ -44,7 +44,7 @@ fn told(outcome: &ConnectionReleaseOutcome) -> (ConnectionReleaseDisposition, Ve
     (outcome.disposition(), codes.collect())
 }
 
-fn polled(release: &mut PendingRelease, waker: &Waker) -> Poll<ConnectionReleaseOutcome> {
+fn polled(release: &mut PendingConnectionRelease, waker: &Waker) -> Poll<ConnectionReleaseOutcome> {
     Pin::new(release).poll(&mut Context::from_waker(waker))
 }
 
@@ -65,14 +65,14 @@ fn an_awaited_release_gives_its_awaiter_the_outcome_and_reports_nothing() {
         vec![CleanupCode::Suspect],
     );
 
-    let mut settled = PendingRelease::settled(disposed(), &sink);
+    let mut settled = PendingConnectionRelease::settled(disposed(), &sink);
     let Poll::Ready(outcome) = polled(&mut settled, Waker::noop()) else {
         panic!("a settled release answers at once");
     };
     assert_eq!(told(&outcome), expected);
     drop(settled);
 
-    let (settlement, mut release) = PendingRelease::running(&sink);
+    let (settlement, mut release) = PendingConnectionRelease::running(&sink);
     let (replaced, woken) = (Arc::new(Woken::default()), Arc::new(Woken::default()));
     assert!(polled(&mut release, &Arc::clone(&replaced).into()).is_pending());
     let waker = Arc::clone(&woken).into();
@@ -97,18 +97,18 @@ fn a_release_dropped_unawaited_reports_its_issues_once_in_either_order() {
     let expected = [CleanupCode::Suspect, CleanupCode::CloseFailed].map(in_operation);
 
     let (sink, reports) = reporting();
-    drop(PendingRelease::settled(several(), &sink));
+    drop(PendingConnectionRelease::settled(several(), &sink));
     assert_eq!(made(&reports), expected);
 
     let (sink, reports) = reporting();
-    let (settlement, release) = PendingRelease::running(&sink);
+    let (settlement, release) = PendingConnectionRelease::running(&sink);
     settlement.settle(several());
     assert_eq!(made(&reports), []);
     drop(release);
     assert_eq!(made(&reports), expected);
 
     let (sink, reports) = reporting();
-    let (settlement, mut release) = PendingRelease::running(&sink);
+    let (settlement, mut release) = PendingConnectionRelease::running(&sink);
     assert!(polled(&mut release, Waker::noop()).is_pending());
     drop(release);
     assert_eq!(made(&reports), []);
@@ -119,13 +119,13 @@ fn a_release_dropped_unawaited_reports_its_issues_once_in_either_order() {
 #[test]
 fn a_release_that_met_no_problem_is_never_reported() {
     let (sink, reports) = reporting();
-    drop(PendingRelease::settled(
+    drop(PendingConnectionRelease::settled(
         ConnectionReleaseOutcome::returned(),
         &sink,
     ));
     let unknown = ConnectionReleaseOutcome::unconfirmed(CleanupCode::NotAwaited.into());
-    drop(PendingRelease::settled(unknown, &sink));
-    let (settlement, release) = PendingRelease::running(&sink);
+    drop(PendingConnectionRelease::settled(unknown, &sink));
+    let (settlement, release) = PendingConnectionRelease::running(&sink);
     drop(release);
     settlement.settle(ConnectionReleaseOutcome::returned());
     assert_eq!(made(&reports), []);
@@ -134,7 +134,7 @@ fn a_release_that_met_no_problem_is_never_reported() {
 #[test]
 fn a_settlement_dropped_unsettled_leaves_the_release_unconfirmed() {
     let (sink, reports) = reporting();
-    let (settlement, mut release) = PendingRelease::running(&sink);
+    let (settlement, mut release) = PendingConnectionRelease::running(&sink);
     drop(settlement);
     let Poll::Ready(outcome) = polled(&mut release, Waker::noop()) else {
         panic!("a release whose settlement is gone has settled");
@@ -149,7 +149,7 @@ fn a_settlement_dropped_unsettled_leaves_the_release_unconfirmed() {
     drop(release);
     assert_eq!(made(&reports), []);
 
-    let (settlement, release) = PendingRelease::running(&sink);
+    let (settlement, release) = PendingConnectionRelease::running(&sink);
     drop(release);
     drop(settlement);
     assert_eq!(made(&reports), [in_operation(CleanupCode::HandoffFailed)]);
@@ -159,9 +159,9 @@ fn a_settlement_dropped_unsettled_leaves_the_release_unconfirmed() {
 fn a_report_may_look_at_the_release_that_made_it() {
     let (sink, reports) = reporting();
     let nested = ResourceReportSink::new(move |_| {
-        drop(PendingRelease::settled(disposed(), &sink));
+        drop(PendingConnectionRelease::settled(disposed(), &sink));
     });
-    let (settlement, release) = PendingRelease::running(&nested);
+    let (settlement, release) = PendingConnectionRelease::running(&nested);
     drop(release);
     settlement.settle(disposed());
     assert_eq!(made(&reports), [in_operation(CleanupCode::Suspect)]);
@@ -289,7 +289,7 @@ fn a_readiness_is_spelled_as_core_spells_it() {
 #[test]
 #[should_panic(expected = "a release answers its outcome once")]
 fn a_release_polled_after_it_answered_panics() {
-    let mut release = PendingRelease::settled(disposed(), &ResourceReportSink::inert());
+    let mut release = PendingConnectionRelease::settled(disposed(), &ResourceReportSink::inert());
     assert!(polled(&mut release, Waker::noop()).is_ready());
     let _ = polled(&mut release, Waker::noop());
 }

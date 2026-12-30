@@ -10,10 +10,11 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionError, CleanupCode, CleanupIssue, CleanupOccasion, ConnectionAcquisitionReason,
-    ConnectionReleaseDisposition, ConnectionReleaseOutcome, DatabaseError, Dialect,
-    FailedAcquisition, FallbackReason, NativeFailure, PortError, ReadPolicy, ResourceReport,
-    ResourceReportSink, Route, RouteFailure, RouteSelection, RouteStep, acquire_routed,
+    CleanupCode, CleanupIssue, CleanupOccasion, ConnectionAcquisitionError,
+    ConnectionAcquisitionReason, ConnectionReleaseDisposition, ConnectionReleaseOutcome,
+    DatabaseError, Dialect, FallbackReason, NativeFailure, PortError, ReadPolicy, ResourceReport,
+    ResourceReportSink, Route, RouteFailure, RouteSelection, RouteStep, RoutedConnectionFailure,
+    acquire_routed,
 };
 
 const BUDGET: Duration = Duration::from_secs(10);
@@ -24,7 +25,7 @@ fn disposed(code: CleanupCode) -> ConnectionReleaseOutcome {
 
 /// A route that gave no connection, for `reason`.
 fn refused(reason: ConnectionAcquisitionReason) -> RouteFailure {
-    AcquisitionError::new(reason, None).into()
+    ConnectionAcquisitionError::new(reason, None).into()
 }
 
 /// A route whose connection was lost as it was set up, and released as
@@ -63,7 +64,7 @@ fn disposition(failure: &RouteFailure) -> Option<ConnectionReleaseDisposition> {
 /// How an acquisition under `policy` ends whose first route fails with
 /// `first` and whose next, where it tries one, is starved, and every step it
 /// tried.
-fn walked(policy: ReadPolicy, first: RouteFailure) -> (FailedAcquisition, Vec<RouteStep>) {
+fn walked(policy: ReadPolicy, first: RouteFailure) -> (RoutedConnectionFailure, Vec<RouteStep>) {
     let steps = RefCell::new(Vec::new());
     let first = Cell::new(Some(first));
     let nowhere = ResourceReportSink::inert();

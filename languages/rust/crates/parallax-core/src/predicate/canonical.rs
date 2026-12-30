@@ -4,7 +4,9 @@
 
 use std::borrow::Cow;
 
-use super::{Anchor, Element, NODE_KEYS, NodeKind, Path, Predicate, PredicateScope, Resolution};
+use super::{
+    Anchor, Element, FieldPath, NODE_KEYS, Predicate, PredicateNodeKind, PredicateScope, Resolution,
+};
 use crate::inheritance::{SubtypeSelection, identities};
 use crate::model::{EntityIdentity, EntityMetadata};
 
@@ -13,7 +15,7 @@ use crate::model::{EntityIdentity, EntityMetadata};
 pub enum DocumentPath<'p> {
     /// The text its `path`, `attr` or `rel` holds, Entity-qualified or
     /// relative, which is how the path displays.
-    Spelled(&'p Path),
+    Spelled(&'p FieldPath),
     /// No text: the operation omits its path and reads the bound scalar
     /// element.
     BoundElement,
@@ -24,7 +26,7 @@ impl Resolution {
     /// `entity`, where the query is respelled.
     pub(crate) fn respell_path(
         &self,
-        path: &mut Path,
+        path: &mut FieldPath,
         entity: &EntityIdentity,
         position: &PredicateScope<'_>,
     ) {
@@ -50,7 +52,7 @@ impl Resolution {
     }
 }
 
-impl NodeKind {
+impl PredicateNodeKind {
     /// The key a document names the kind by.
     #[must_use]
     pub fn key(self) -> &'static str {
@@ -61,7 +63,7 @@ impl NodeKind {
     }
 }
 
-impl Path {
+impl FieldPath {
     /// The path of the field `name` of `entity`.
     pub(crate) fn qualified(entity: &EntityIdentity, name: &str) -> Self {
         Self {
@@ -85,21 +87,21 @@ impl Path {
 impl Predicate {
     /// The kind of the predicate's own node.
     #[must_use]
-    pub fn kind(&self) -> NodeKind {
+    pub fn kind(&self) -> PredicateNodeKind {
         match *self {
-            Self::Constant(constant) => NodeKind::Constant(constant),
-            Self::Compare { operator, .. } => NodeKind::Compare(operator),
-            Self::Between { .. } => NodeKind::Between,
-            Self::NullCheck { is_null, .. } => NodeKind::NullCheck { is_null },
-            Self::Match { operator, .. } => NodeKind::Match(operator),
-            Self::Membership { negated, .. } => NodeKind::Membership { negated },
-            Self::And(_) => NodeKind::And,
-            Self::Or(_) => NodeKind::Or,
-            Self::Not(_) => NodeKind::Not,
-            Self::Group(_) => NodeKind::Group,
-            Self::Quantified { quantifier, .. } => NodeKind::Quantified(quantifier),
-            Self::Presence { negated, .. } => NodeKind::Presence { negated },
-            Self::Narrow { .. } => NodeKind::Narrow,
+            Self::Constant(constant) => PredicateNodeKind::Constant(constant),
+            Self::Compare { operator, .. } => PredicateNodeKind::Compare(operator),
+            Self::Between { .. } => PredicateNodeKind::Between,
+            Self::NullCheck { is_null, .. } => PredicateNodeKind::NullCheck { is_null },
+            Self::Match { operator, .. } => PredicateNodeKind::Match(operator),
+            Self::Membership { negated, .. } => PredicateNodeKind::Membership { negated },
+            Self::And(_) => PredicateNodeKind::And,
+            Self::Or(_) => PredicateNodeKind::Or,
+            Self::Not(_) => PredicateNodeKind::Not,
+            Self::Group(_) => PredicateNodeKind::Group,
+            Self::Quantified { quantifier, .. } => PredicateNodeKind::Quantified(quantifier),
+            Self::Presence { negated, .. } => PredicateNodeKind::Presence { negated },
+            Self::Narrow { .. } => PredicateNodeKind::Narrow,
         }
     }
 }

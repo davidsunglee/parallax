@@ -8,10 +8,13 @@ use common::{
     open_within, told,
 };
 use parallax_core::{
-    ConnectionAcquisitionReason, NeutralType, Password, PortError, Route, StartupPhase, Value,
+    ConnectionAcquisitionReason, DatabaseStartupPhase, NeutralType, Password, PortError, Route,
+    Value,
 };
 
-fn startup(error: &PortError) -> Option<(StartupPhase, Option<ConnectionAcquisitionReason>)> {
+fn startup(
+    error: &PortError,
+) -> Option<(DatabaseStartupPhase, Option<ConnectionAcquisitionReason>)> {
     match error {
         PortError::Startup(startup) => {
             assert_eq!(startup.route(), Route::Writer);
@@ -50,7 +53,7 @@ async fn a_refusing_credential_source_fails_on_demand_readiness_at_once() {
     assert_eq!(
         refused.as_ref().and_then(startup),
         Some((
-            StartupPhase::Acquire,
+            DatabaseStartupPhase::Acquire,
             Some(ConnectionAcquisitionReason::CredentialsRefused)
         ))
     );
@@ -79,7 +82,7 @@ async fn a_wrong_password_fails_readiness_as_refused_authentication() {
     assert_eq!(
         refused.as_ref().and_then(startup),
         Some((
-            StartupPhase::Acquire,
+            DatabaseStartupPhase::Acquire,
             Some(ConnectionAcquisitionReason::AuthenticationRefused)
         ))
     );
@@ -108,7 +111,7 @@ async fn a_missing_database_fails_readiness_as_failed_preparation() {
     assert_eq!(
         refused.as_ref().and_then(startup),
         Some((
-            StartupPhase::Acquire,
+            DatabaseStartupPhase::Acquire,
             Some(ConnectionAcquisitionReason::PreparationFailed)
         ))
     );
@@ -132,7 +135,7 @@ async fn a_credential_slower_than_the_budget_fails_readiness_as_a_timeout() {
     assert_eq!(
         refused.as_ref().and_then(startup),
         Some((
-            StartupPhase::Acquire,
+            DatabaseStartupPhase::Acquire,
             Some(ConnectionAcquisitionReason::Timeout)
         ))
     );
@@ -163,7 +166,7 @@ async fn a_pool_that_keeps_a_minimum_retries_a_refusal_until_the_budget_is_spent
         let refused = open_within(endpoint, budget).await.err();
         assert_eq!(
             refused.as_ref().and_then(startup),
-            Some((StartupPhase::Acquire, Some(reason)))
+            Some((DatabaseStartupPhase::Acquire, Some(reason)))
         );
         assert!(started.elapsed() >= budget, "{reason:?}");
     }

@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use parallax_core::{
-    AccessMode, AcquisitionError, ConnectionAcquisitionReason, DatabaseBinding, DatabaseErrorKind,
-    Dialect, Error, ErrorKind, FailedAcquisition, IsolationLevel, Location, ModelEdition,
-    ModelSelection, ObjectQuery, PortError, Predicate, ReadPlan, ReadPolicy, ReadPurpose,
-    RetryPolicy, Route, Runtime, ServingModel, StandaloneRead, TransactionEnd, TransactionError,
-    TransactionOptions, TxnAttempt,
+    AccessMode, ConnectionAcquisitionError, ConnectionAcquisitionReason, DatabaseBinding,
+    DatabaseErrorKind, DatabaseLocation, DatabaseRuntime, Dialect, Error, ErrorKind,
+    IsolationLevel, ModelEdition, ModelSelection, ObjectQuery, PortError, Predicate, ReadPlan,
+    ReadPolicy, ReadPurpose, RetryPolicy, Route, RoutedConnectionFailure, ServingModel,
+    StandaloneRead, TransactionAttempt, TransactionEnd, TransactionError, TransactionOptions,
 };
 use scripted_port::{Answer, Bare, PortCall, ScriptedPort, WALLET, model, run, sqlstate};
 
@@ -30,7 +30,9 @@ fn unreached() -> Answer {
 }
 
 fn unacquired(reason: ConnectionAcquisitionReason) -> Answer {
-    Answer::Failure(PortError::Acquisition(AcquisitionError::new(reason, None)))
+    Answer::Failure(PortError::Acquisition(ConnectionAcquisitionError::new(
+        reason, None,
+    )))
 }
 
 /// The answers of an attempt that executes nothing and whose commit fails
@@ -39,17 +41,17 @@ fn failing_at_commit(code: &str) -> [Answer; 3] {
     [Answer::Proceed, Answer::Proceed, sqlstate(code)]
 }
 
-fn runtime(port: &ScriptedPort) -> Arc<Runtime<()>> {
+fn runtime(port: &ScriptedPort) -> Arc<DatabaseRuntime<()>> {
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],
     );
     let selection = ModelSelection::prepare(model(&[]), &binding, "scripted", ()).unwrap();
-    let opening = Runtime::open(
+    let opening = DatabaseRuntime::open(
         port,
         Arc::new(ServingModel::new(selection)),
         1,
@@ -66,7 +68,7 @@ fn retrying(max_retries: u32) -> TransactionOptions {
 /// Runs a transaction whose closure returns `Ok` under the root's default
 /// policy, answering how many times it ran and what the transaction returned.
 fn committing(
-    runtime: &Arc<Runtime<()>>,
+    runtime: &Arc<DatabaseRuntime<()>>,
     access: AccessMode,
     options: &TransactionOptions,
 ) -> (usize, Result<(), Error>) {
@@ -77,25 +79,22 @@ fn committing(
 /// As [`committing`], under `policy`.
 fn committing_under(
     policy: ReadPolicy,
-    runtime: &Arc<Runtime<()>>,
+    runtime: &Arc<DatabaseRuntime<()>>,
     access: AccessMode,
     options: &TransactionOptions,
 ) -> (usize, Result<(), Error>) {
     let runs = AtomicUsize::new(0);
-    let outcome = run(runtime.using_database_login().run_txn::<Bare, _, _>(
-        access,
-        policy,
-        options,
-        async |_| {
+    let outcome = run(runtime
+        .using_database_login()
+        .run_transaction::<Bare, _, _>(access, policy, options, async |_| {
             runs.fetch_add(1, Ordering::SeqCst);
             Ok::<_, Error>(())
-        },
-    ));
+        }));
     (runs.into_inner(), outcome)
 }
 
 /// Reads `plan` in `attempt`, publishing nothing.
-async fn read(attempt: &TxnAttempt<()>, plan: &ReadPlan) -> Result<(), Error> {
+async fn read(attempt: &TransactionAttempt<()>, plan: &ReadPlan) -> Result<(), Error> {
     let publish = |_, _| Ok(());
     attempt.read(plan, ReadPurpose::Wire, publish).await
 }
@@ -108,7 +107,7 @@ fn edition(error: &Error) -> Option<&str> {
 /// The route of the failed acquisition that caused `error`.
 fn failed_on(error: &Error) -> Option<Route> {
     std::error::Error::source(error)?
-        .downcast_ref::<FailedAcquisition>()
+        .downcast_ref::<RoutedConnectionFailure>()
         .map(|failed| failed.selection.route)
 }
 
@@ -138,8 +137,8 @@ fn deriving_the_login_s_scope_acquires_nothing_and_shows_who_it_runs_as() {
     assert_eq!(scope.authority().actor().to_string(), "db-login:scripted");
     assert_eq!(
         format!("{scope:?}"),
-        "ScopedRuntime { authority: ExecutionAuthority { actor: db-login:scripted, .. }, \
-         runtime: Runtime { dialect: \"postgres\", serving: ModelEdition(\"scripted\"), .. } }"
+        "ScopedDatabaseRuntime { authority: ExecutionAuthority { actor: db-login:scripted, .. }, \
+         runtime: DatabaseRuntime { dialect: \"postgres\", serving: ModelEdition(\"scripted\"), .. } }"
     );
     assert_eq!(port.calls(), []);
 }
@@ -379,15 +378,17 @@ fn a_deadlock_whose_rollback_fails_ends_the_invocation() {
     )
     .unwrap();
     let runs = AtomicUsize::new(0);
-    let outcome = run(runtime.using_database_login().run_txn::<Bare, _, _>(
-        AccessMode::ReadOnly,
-        ReadPolicy::WriterOnly,
-        &retrying(3),
-        async |attempt| {
-            runs.fetch_add(1, Ordering::SeqCst);
-            read(attempt, &plan).await
-        },
-    ));
+    let outcome = run(runtime
+        .using_database_login()
+        .run_transaction::<Bare, _, _>(
+            AccessMode::ReadOnly,
+            ReadPolicy::WriterOnly,
+            &retrying(3),
+            async |attempt| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                read(attempt, &plan).await
+            },
+        ));
     assert!(is_deadlock(&outcome.unwrap_err()));
     assert_eq!(runs.into_inner(), 1);
     let calls = port.calls();
@@ -454,16 +455,18 @@ fn propagating_the_first_failure_preserves_replay_when_a_concurrent_read_also_fa
     )
     .unwrap();
     let runs = AtomicUsize::new(0);
-    let outcome = run(runtime.using_database_login().run_txn::<Bare, _, _>(
-        AccessMode::ReadWrite,
-        ReadPolicy::WriterOnly,
-        &retrying(3),
-        async |attempt| {
-            runs.fetch_add(1, Ordering::SeqCst);
-            let (first, second) = both(read(attempt, &plan), read(attempt, &plan)).await;
-            first.and(second)
-        },
-    ));
+    let outcome = run(runtime
+        .using_database_login()
+        .run_transaction::<Bare, _, _>(
+            AccessMode::ReadWrite,
+            ReadPolicy::WriterOnly,
+            &retrying(3),
+            async |attempt| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                let (first, second) = both(read(attempt, &plan), read(attempt, &plan)).await;
+                first.and(second)
+            },
+        ));
     let failure = outcome.unwrap_err();
     assert_eq!(
         (failure.kind(), edition(&failure)),
@@ -511,21 +514,23 @@ fn a_failure_the_closure_wraps_replays_as_the_failure_that_doomed_its_attempt() 
     )
     .unwrap();
     let editions = Mutex::new(Vec::new());
-    let outcome = run(runtime.using_database_login().run_txn::<Bare, _, _>(
-        AccessMode::ReadOnly,
-        ReadPolicy::WriterOnly,
-        &retrying(3),
-        async |attempt| {
-            let read = read(attempt, &plan).await.map_err(Wrapped);
-            if let Err(Wrapped(failure)) = &read {
-                editions
-                    .lock()
-                    .unwrap()
-                    .push(edition(failure).map(str::to_owned));
-            }
-            read
-        },
-    ));
+    let outcome = run(runtime
+        .using_database_login()
+        .run_transaction::<Bare, _, _>(
+            AccessMode::ReadOnly,
+            ReadPolicy::WriterOnly,
+            &retrying(3),
+            async |attempt| {
+                let read = read(attempt, &plan).await.map_err(Wrapped);
+                if let Err(Wrapped(failure)) = &read {
+                    editions
+                        .lock()
+                        .unwrap()
+                        .push(edition(failure).map(str::to_owned));
+                }
+                read
+            },
+        ));
     let Wrapped(last) = outcome.unwrap_err();
     assert_eq!(
         last.as_database_error().unwrap().native_code(),
@@ -546,7 +551,7 @@ fn dropping_a_transaction_while_it_waits_abandons_nothing_and_runs_nothing_again
     let runs = AtomicUsize::new(0);
     {
         let scope = runtime.using_database_login();
-        let mut transaction = pin!(scope.run_txn::<Bare, _, _>(
+        let mut transaction = pin!(scope.run_transaction::<Bare, _, _>(
             AccessMode::ReadWrite,
             ReadPolicy::WriterOnly,
             &options,

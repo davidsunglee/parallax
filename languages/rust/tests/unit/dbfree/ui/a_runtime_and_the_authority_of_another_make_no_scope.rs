@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
-use parallax_core::{Runtime, ScopedRuntime};
+use parallax_core::{DatabaseRuntime, ScopedDatabaseRuntime};
 
-fn cross(runtime: &Arc<Runtime<()>>, other: &ScopedRuntime<()>) -> ScopedRuntime<()> {
-    ScopedRuntime {
+fn cross(
+    runtime: &Arc<DatabaseRuntime<()>>,
+    other: &ScopedDatabaseRuntime<()>,
+) -> ScopedDatabaseRuntime<()> {
+    ScopedDatabaseRuntime {
         runtime: Arc::clone(runtime),
         authority: other.authority().clone(),
     }

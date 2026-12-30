@@ -12,9 +12,9 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use parallax_core::{
-    IncludePath, IncludeSegment, Literal, NodeKind, NullPlacement, ObjectQuery, Path, Predicate,
-    Quantifier, ScalarInput, SortDirection, SortKey, SubtypeSelection, TemporalSelections,
-    is_entity_spelling,
+    FieldPath, IncludePath, IncludeSegment, Literal, NullPlacement, ObjectQuery, Predicate,
+    PredicateNodeKind, Quantifier, ScalarInput, SortDirection, SortKey, SubtypeSelection,
+    TemporalSelections, is_entity_name,
 };
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
@@ -132,7 +132,7 @@ struct Segments {
 #[serde(deny_unknown_fields)]
 struct Segment {
     #[serde(deserialize_with = "relationship")]
-    rel: Path,
+    rel: FieldPath,
     #[serde(rename = "narrowTo", default, deserialize_with = "present")]
     narrow_to: Option<Selection>,
 }
@@ -147,7 +147,7 @@ impl<'de> Deserialize<'de> for Selection {
         if entities.is_empty() {
             return Err(de::Error::custom("a Subtype Selection names no entity"));
         }
-        if let Some(entity) = entities.iter().find(|entity| !is_entity_spelling(entity)) {
+        if let Some(entity) = entities.iter().find(|entity| !is_entity_name(entity)) {
             return Err(de::Error::custom(format_args!(
                 "`{entity}` is no entity name"
             )));
@@ -310,7 +310,7 @@ impl<'de> Deserialize<'de> for Key {
 #[serde(deny_unknown_fields)]
 struct Spelled {
     #[serde(deserialize_with = "attribute")]
-    attr: Path,
+    attr: FieldPath,
     #[serde(default, deserialize_with = "direction")]
     direction: Option<SortDirection>,
     #[serde(default, deserialize_with = "nulls")]
@@ -358,18 +358,18 @@ impl<'de> Visitor<'de> for NodeVisitor {
         let key: String = node
             .next_key()?
             .ok_or_else(|| de::Error::custom("a predicate node names no kind"))?;
-        let kind = NodeKind::from_key(&key).ok_or_else(|| {
+        let kind = PredicateNodeKind::from_key(&key).ok_or_else(|| {
             de::Error::custom(format_args!(
                 "`{key}` is no predicate node Parallax reads; it reads {}",
-                NodeKind::keys().collect::<Vec<_>>().join(", ")
+                PredicateNodeKind::keys().collect::<Vec<_>>().join(", ")
             ))
         })?;
         let read = match kind {
-            NodeKind::Constant(constant) => {
+            PredicateNodeKind::Constant(constant) => {
                 node.next_value::<Object<Empty>>()?;
                 Node(Predicate::Constant(constant))
             }
-            NodeKind::Compare(operator) => {
+            PredicateNodeKind::Compare(operator) => {
                 let Object(Comparison { path, value }) = node.next_value()?;
                 Node(Predicate::Compare {
                     operator,
@@ -377,7 +377,7 @@ impl<'de> Visitor<'de> for NodeVisitor {
                     operand: ScalarInput::Literal(value),
                 })
             }
-            NodeKind::Between => {
+            PredicateNodeKind::Between => {
                 let Object(Range { path, lower, upper }) = node.next_value()?;
                 Node(Predicate::Between {
                     subject: subject(path),
@@ -385,14 +385,14 @@ impl<'de> Visitor<'de> for NodeVisitor {
                     upper: ScalarInput::Literal(upper),
                 })
             }
-            NodeKind::NullCheck { is_null } => {
+            PredicateNodeKind::NullCheck { is_null } => {
                 let Object(NullCheck { path }) = node.next_value()?;
                 Node(Predicate::NullCheck {
                     subject: path,
                     is_null,
                 })
             }
-            NodeKind::Match(operator) => {
+            PredicateNodeKind::Match(operator) => {
                 let Object(Match {
                     path,
                     value,
@@ -405,12 +405,18 @@ impl<'de> Visitor<'de> for NodeVisitor {
                     case_insensitive,
                 })
             }
-            NodeKind::Membership { negated } => Node(membership(negated, node.next_value()?)),
-            NodeKind::And | NodeKind::Or => junction(&key, kind, node.next_value()?)?,
-            NodeKind::Not | NodeKind::Group => unary(kind, node.next_value()?),
-            NodeKind::Quantified(quantifier) => quantified(quantifier, node.next_value()?)?,
-            NodeKind::Presence { negated } => presence(negated, node.next_value()?),
-            NodeKind::Narrow => {
+            PredicateNodeKind::Membership { negated } => {
+                Node(membership(negated, node.next_value()?))
+            }
+            PredicateNodeKind::And | PredicateNodeKind::Or => {
+                junction(&key, kind, node.next_value()?)?
+            }
+            PredicateNodeKind::Not | PredicateNodeKind::Group => unary(kind, node.next_value()?),
+            PredicateNodeKind::Quantified(quantifier) => {
+                quantified(quantifier, node.next_value()?)?
+            }
+            PredicateNodeKind::Presence { negated } => presence(negated, node.next_value()?),
+            PredicateNodeKind::Narrow => {
                 let Object(Narrowing { path, to, operand }) = node.next_value()?;
                 Node(Predicate::Narrow {
                     path,
@@ -432,7 +438,7 @@ impl<'de> Visitor<'de> for NodeVisitor {
 /// joins at least two operands.
 fn junction<E: de::Error>(
     key: &str,
-    kind: NodeKind,
+    kind: PredicateNodeKind,
     Object(Junction { operands }): Object<Junction>,
 ) -> Result<Node, E> {
     if operands.len() < 2 {
@@ -442,7 +448,7 @@ fn junction<E: de::Error>(
         )));
     }
     let operands = operands.into_iter().map(|Node(operand)| operand).collect();
-    Ok(Node(if kind == NodeKind::And {
+    Ok(Node(if kind == PredicateNodeKind::And {
         Predicate::And(operands)
     } else {
         Predicate::Or(operands)
@@ -451,12 +457,12 @@ fn junction<E: de::Error>(
 
 /// `not` or `group`, as `kind` names it, over the body `unary` holds.
 fn unary(
-    kind: NodeKind,
+    kind: PredicateNodeKind,
     Object(Unary {
         operand: Node(operand),
     }): Object<Unary>,
 ) -> Node {
-    Node(if kind == NodeKind::Not {
+    Node(if kind == PredicateNodeKind::Not {
         Predicate::Not(Box::new(operand))
     } else {
         Predicate::Group(Box::new(operand))
@@ -510,7 +516,7 @@ struct Empty {}
 #[serde(deny_unknown_fields)]
 struct Comparison {
     #[serde(default, deserialize_with = "optional_path")]
-    path: Option<Path>,
+    path: Option<FieldPath>,
     value: Literal,
 }
 
@@ -518,7 +524,7 @@ struct Comparison {
 #[serde(deny_unknown_fields)]
 struct Range {
     #[serde(default, deserialize_with = "optional_path")]
-    path: Option<Path>,
+    path: Option<FieldPath>,
     lower: Literal,
     upper: Literal,
 }
@@ -528,14 +534,14 @@ struct Range {
 #[serde(deny_unknown_fields)]
 struct NullCheck {
     #[serde(deserialize_with = "path")]
-    path: Path,
+    path: FieldPath,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Match {
     #[serde(default, deserialize_with = "optional_path")]
-    path: Option<Path>,
+    path: Option<FieldPath>,
     value: String,
     #[serde(rename = "caseInsensitive", default, deserialize_with = "present")]
     case_insensitive: Option<bool>,
@@ -545,7 +551,7 @@ struct Match {
 #[serde(deny_unknown_fields)]
 struct Membership {
     #[serde(default, deserialize_with = "optional_path")]
-    path: Option<Path>,
+    path: Option<FieldPath>,
     values: Vec<Literal>,
 }
 
@@ -567,7 +573,7 @@ struct Unary {
 #[serde(deny_unknown_fields)]
 struct Related {
     #[serde(deserialize_with = "path")]
-    path: Path,
+    path: FieldPath,
     #[serde(rename = "where", default, deserialize_with = "present")]
     condition: Option<Node>,
 }
@@ -587,21 +593,21 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[serde(deny_unknown_fields)]
 struct Narrowing {
     #[serde(default, deserialize_with = "optional_path")]
-    path: Option<Path>,
+    path: Option<FieldPath>,
     to: Selection,
     operand: Node,
 }
 
 /// An operation's subject: the field its path names, or the bound scalar
 /// element where it names none.
-fn subject(path: Option<Path>) -> Path {
-    path.unwrap_or_else(Path::element)
+fn subject(path: Option<FieldPath>) -> FieldPath {
+    path.unwrap_or_else(FieldPath::element)
 }
 
 /// The queried Entity as a document spells it, bare or canonical.
 fn target<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let text = String::deserialize(deserializer)?;
-    if is_entity_spelling(&text) {
+    if is_entity_name(&text) {
         Ok(text)
     } else {
         Err(de::Error::custom(format_args!(
@@ -623,26 +629,28 @@ fn limit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::E
 }
 
 /// A segment's relationship: an Entity, bare or canonical, and one field.
-fn relationship<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Path, D::Error> {
+fn relationship<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FieldPath, D::Error> {
     let text = String::deserialize(deserializer)?;
-    Path::parse_attribute(&text)
+    FieldPath::parse_attribute(&text)
         .ok_or_else(|| de::Error::custom(format_args!("`{text}` is no relationship reference")))
 }
 
 /// A Sort Key's attribute: an Entity, bare or canonical, and one field.
-fn attribute<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Path, D::Error> {
+fn attribute<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FieldPath, D::Error> {
     let text = String::deserialize(deserializer)?;
-    Path::parse_attribute(&text)
+    FieldPath::parse_attribute(&text)
         .ok_or_else(|| de::Error::custom(format_args!("`{text}` is no attribute reference")))
 }
 
-fn optional_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Path>, D::Error> {
+fn optional_path<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FieldPath>, D::Error> {
     path(deserializer).map(Some)
 }
 
 /// A path as a document spells it, Entity-qualified or relative.
-fn path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Path, D::Error> {
+fn path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FieldPath, D::Error> {
     let text = String::deserialize(deserializer)?;
-    Path::parse(&text)
+    FieldPath::parse(&text)
         .ok_or_else(|| de::Error::custom(format_args!("`{text}` is no predicate path")))
 }

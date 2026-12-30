@@ -6,13 +6,13 @@
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, Assignments, AttributeDeclaration, AuthoredPayload, DatabaseBinding, Dialect,
-    DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, IncludePath,
-    KeySequence, LifecycleProvider, Location, ModelSelection, NeutralType, ObjectQuery, Path,
-    Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipCardinality,
-    RelationshipDeclaration, Runtime, ServingModel, StandaloneRead, StatedKey, StatedRevision,
-    StreamAfterPage, StreamRead, Timestamp, TransactionError, TransactionOptions, TxnAttempt,
-    Value, Version, WireInputs, WriteEvidence, WriteIntent, form_model,
+    AccessMode, Assignments, AttributeDeclaration, AuthoredPayload, DatabaseBinding,
+    DatabaseLocation, DatabaseRuntime, Dialect, DomainModel, EntityDeclaration, EntityIdentity,
+    EntityReference, Error, FieldPath, IncludePath, KeySequence, LifecycleProvider, ModelSelection,
+    NeutralType, ObjectQuery, Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose,
+    RelationshipCardinality, RelationshipDeclaration, ServingModel, StandaloneRead, StatedKey,
+    StatedRevision, StreamAfterPage, StreamRead, Timestamp, TransactionAttempt, TransactionError,
+    TransactionOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent, form_model,
 };
 
 use crate::scripted_port::{Answer, Bare, ScriptedPort, ScriptedRows, run};
@@ -85,7 +85,7 @@ fn model() -> DomainModel {
 pub fn runtime(
     port: &ScriptedPort,
     providers: Vec<Box<dyn LifecycleProvider>>,
-) -> Arc<Runtime<()>> {
+) -> Arc<DatabaseRuntime<()>> {
     serving("scripted", port, providers)
 }
 
@@ -94,17 +94,17 @@ pub fn serving(
     edition: &'static str,
     port: &ScriptedPort,
     providers: Vec<Box<dyn LifecycleProvider>>,
-) -> Arc<Runtime<()>> {
+) -> Arc<DatabaseRuntime<()>> {
     let binding = DatabaseBinding::new(
         &Dialect::POSTGRES,
         "schema",
-        Some(Location::new(vec!["px".to_owned()])),
+        Some(DatabaseLocation::new(vec!["px".to_owned()])),
         [],
         [],
         [],
     );
     let selection = ModelSelection::prepare(model(), &binding, edition, ()).unwrap();
-    let opening = Runtime::open(
+    let opening = DatabaseRuntime::open(
         port,
         Arc::new(ServingModel::new(selection)),
         8,
@@ -115,13 +115,13 @@ pub fn serving(
 }
 
 /// Every order, with what `included` reaches from each.
-pub fn orders(runtime: &Runtime<()>, included: &[&'static str]) -> ReadPlan {
+pub fn orders(runtime: &DatabaseRuntime<()>, included: &[&'static str]) -> ReadPlan {
     let query = ObjectQuery {
         includes: included
             .iter()
             .map(|name| IncludePath {
                 applies_to: None,
-                segments: vec![Path::field(name).into()],
+                segments: vec![FieldPath::field(name).into()],
             })
             .collect(),
         ..ObjectQuery::filtered(Predicate::Constant(true))
@@ -130,14 +130,14 @@ pub fn orders(runtime: &Runtime<()>, included: &[&'static str]) -> ReadPlan {
 }
 
 /// Reads every order alone, publishing nothing.
-pub async fn read_orders(runtime: &Arc<Runtime<()>>) -> Result<(), Error> {
+pub async fn read_orders(runtime: &Arc<DatabaseRuntime<()>>) -> Result<(), Error> {
     read(runtime, &[], || Ok(())).await
 }
 
 /// Reads every order with what `included` reaches, publishing as `publish`
 /// does.
 pub async fn read(
-    runtime: &Arc<Runtime<()>>,
+    runtime: &Arc<DatabaseRuntime<()>>,
     included: &[&'static str],
     publish: impl FnOnce() -> Result<(), Error>,
 ) -> Result<(), Error> {
@@ -149,7 +149,7 @@ pub async fn read(
 }
 
 /// Streams every order alone, in pages of `size`, to the stream's end.
-pub async fn stream_orders(runtime: &Arc<Runtime<()>>, size: u64) -> Result<(), Error> {
+pub async fn stream_orders(runtime: &Arc<DatabaseRuntime<()>>, size: u64) -> Result<(), Error> {
     let read = StandaloneRead::begin(&runtime.using_database_login(), ReadPolicy::WriterOnly)?;
     let (stream, first) = read.stream(orders(runtime, &[]), size, ReadPurpose::Wire)?;
     drained(stream, first).await
@@ -178,19 +178,23 @@ pub async fn drained(stream: StreamRead<'_, ()>, first: ReadPlan) -> Result<(), 
 
 /// Runs `body` in each attempt of a transaction in `access` mode.
 pub async fn transact<E: TransactionError>(
-    runtime: &Arc<Runtime<()>>,
+    runtime: &Arc<DatabaseRuntime<()>>,
     access: AccessMode,
     options: &TransactionOptions,
-    body: impl AsyncFn(&TxnAttempt<()>) -> Result<(), E>,
+    body: impl AsyncFn(&TransactionAttempt<()>) -> Result<(), E>,
 ) -> Result<(), E> {
     let scope = runtime.using_database_login();
     scope
-        .run_txn::<Bare, _, _>(access, ReadPolicy::WriterOnly, options, body)
+        .run_transaction::<Bare, _, _>(access, ReadPolicy::WriterOnly, options, body)
         .await
 }
 
 /// Assigns `field` of account `id`, stated at version 1, in `attempt`.
-pub async fn amend(attempt: &TxnAttempt<()>, id: i64, field: &'static str) -> Result<(), Error> {
+pub async fn amend(
+    attempt: &TransactionAttempt<()>,
+    id: i64,
+    field: &'static str,
+) -> Result<(), Error> {
     let evidence = WriteEvidence::Stated {
         entity: attempt
             .adopted_selection()

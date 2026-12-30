@@ -10,7 +10,7 @@ use parallax::{
     ValueObjectMetadata, WireQuery,
 };
 use parallax_core::{
-    DocumentPath, IncludePath, ObjectQuery, Path, Predicate, SortKey, SubtypeSelection,
+    DocumentPath, FieldPath, IncludePath, ObjectQuery, Predicate, SortKey, SubtypeSelection,
     TemporalSelection, TemporalSelections,
 };
 use parallax_yaml_json::{JsonValue, to_value};
@@ -180,7 +180,7 @@ impl<'m> Scope<'m> {
     }
 
     /// The text of `path` and what it reaches.
-    fn path(&self, path: &Path) -> Result<(String, Place<'m>), Unassembled> {
+    fn path(&self, path: &FieldPath) -> Result<(String, Place<'m>), Unassembled> {
         let names = path.to_string();
         let mut fields = names.split('.');
         let first = fields.next().and_then(|name| self.place.field(name));
@@ -197,7 +197,7 @@ impl<'m> Scope<'m> {
 
     /// The text of the subject `path` and what it reaches. The scalar element a
     /// quantifier binds has no text.
-    fn subject(&self, path: &Path) -> Result<(Option<String>, Place<'m>), Unassembled> {
+    fn subject(&self, path: &FieldPath) -> Result<(Option<String>, Place<'m>), Unassembled> {
         match (path.document(), &self.place) {
             (Some(DocumentPath::BoundElement), Place::Scalar(_)) => Ok((None, self.place.clone())),
             _ => self.path(path).map(|(text, place)| (Some(text), place)),
