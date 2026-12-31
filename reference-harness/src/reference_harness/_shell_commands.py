@@ -93,6 +93,7 @@ class UvRun(NamedTuple):
     project: Path
     executable: str | None
     module: str | None
+    arguments: tuple[str, ...]
 
 
 def _python_module(arguments: Iterator[str]) -> str | None:
@@ -108,7 +109,8 @@ def _python_module(arguments: Iterator[str]) -> str | None:
 
 def uv_run(words: Sequence[str]) -> UvRun | None:
     """The project directory, executable, and module a ``uv run`` command
-    resolves to, or ``None`` when *words* is not one."""
+    resolves to, with the words that follow them, or ``None`` when *words* is not
+    one."""
     if list(words[:2]) != ["uv", "run"]:
         return None
     project = Path()
@@ -118,14 +120,14 @@ def uv_run(words: Sequence[str]) -> UvRun | None:
         if option in _UV_PROJECT_OPTIONS:
             project = Path(attached or next(arguments, ""))
         elif option in _UV_MODULE_OPTIONS:
-            return UvRun(project, None, attached or next(arguments, None))
+            module = attached or next(arguments, None)
+            return UvRun(project, None, module, tuple(arguments))
         elif option in _UV_VALUE_OPTIONS and not attached:
             next(arguments, None)
         elif not word.startswith("-"):
             name = Path(word).name
-            if _PYTHON_EXECUTABLE_RE.fullmatch(name):
-                return UvRun(project, name, _python_module(arguments))
-            return UvRun(project, name, None)
+            module = _python_module(arguments) if _PYTHON_EXECUTABLE_RE.fullmatch(name) else None
+            return UvRun(project, name, module, tuple(arguments))
     return None
 
 

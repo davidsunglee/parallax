@@ -59,10 +59,15 @@ class RunnerConfiguration:
 @dataclass(frozen=True)
 class BuildDirectory:
     """Where a runner's toolchain puts a build: the environment variable naming
-    the directory, and the one it uses without it, relative to the module."""
+    the directory, the option overriding that variable, and the directory used
+    without either, relative to the module. ``nested`` maps each subcommand that
+    builds into a subdirectory of that one to the subdirectory."""
 
+    tool: str
     variable: str
+    option: str
     default: str
+    nested: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -210,7 +215,13 @@ NEXTEST = RunnerProfile(
     root_files=frozenset(),
     selection_overrides=frozenset({"--ignore-default-filter"}),
     build_options=frozenset({"--all-features", "--features", "--no-default-features"}),
-    build_directory=BuildDirectory(variable="CARGO_TARGET_DIR", default="target"),
+    build_directory=BuildDirectory(
+        tool="cargo",
+        variable="CARGO_TARGET_DIR",
+        option="--target-dir",
+        default="target",
+        nested={"llvm-cov": "llvm-cov-target"},
+    ),
     reader=_read_nextest,
 )
 """The Rust runner, selecting a class by profile name. nextest refuses a
