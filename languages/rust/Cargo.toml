@@ -68,6 +68,10 @@ trybuild = "1.0.126"
 uuid = { version = "1.29.3", default-features = false }
 xtask = { path = "xtask" }
 
+# The database tests spend much of their time in dependency code.
+[profile.dev.package."*"]
+opt-level = 3
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
