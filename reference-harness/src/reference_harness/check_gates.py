@@ -161,15 +161,13 @@ _CITED_COMMAND_RE = re.compile(r"^just (?P<recipe>[a-z][a-z0-9-]*)(?:\s.*)?$")
 # absent from this table says nothing about the operation performed with it —
 # §7 decides that by what an invocation does, which is why a body running
 # `sql_lint` over the corpus is still one `check`. A Cargo subcommand may follow a
-# `+toolchain` override and global options. `cargo hack` and `cargo llvm-cov` run
-# the subcommand they are given, so that subcommand names the operation.
-_CARGO = r"\bcargo (?:\+\S+ )?(?:(?:--color|--config|-C|-Z) \S+ |-\S+ )*"
-_CARGO_WRAPPED = _CARGO + r"(?:(?:hack|llvm-cov) (?:\S+ )*)?"
+# `+toolchain` override and ends at a space, so `cargo test` does not match the
+# alias `cargo test-surface`.
 _RUNNER_OPERATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bruff format --check\b"), "format-check"),
     (re.compile(r"\bruff format\b"), "format"),
-    (re.compile(_CARGO + r"fmt(?: \S+)* --check(?![\w-])"), "format-check"),
-    (re.compile(_CARGO + r"fmt(?![\w-])"), "format"),
+    (re.compile(r"\bcargo (?:\+\S+ )?fmt(?: \S+)* --check(?![\w-])"), "format-check"),
+    (re.compile(r"\bcargo (?:\+\S+ )?fmt(?![\w-])"), "format"),
     (re.compile(r"\bprettier (?:\S+ )*--check\b"), "format-check"),
     (re.compile(r"\bprettier (?:\S+ )*--write\b"), "format"),
     (re.compile(r"\bruff check\b"), "lint"),
@@ -178,22 +176,39 @@ _RUNNER_OPERATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bjscpd\b"), "lint"),
     (re.compile(r"\b(?:based)?pyright\b"), "typecheck"),
     (re.compile(r"\btsc (?:\S+ )*--noEmit\b"), "typecheck"),
-    (re.compile(_CARGO_WRAPPED + r"clippy(?![\w-])"), "lint"),
+    (re.compile(r"\bcargo (?:\+\S+ )?clippy(?![\w-])"), "lint"),
     (re.compile(r"\bpytest\b"), "test"),
     (re.compile(r"\bvitest\b"), "test"),
-    (re.compile(_CARGO_WRAPPED + r"(?:nextest|test)(?![\w-])"), "test"),
-    (re.compile(_CARGO + r"xtask test-surface(?![\w-])"), "test"),
+    (re.compile(r"\bcargo (?:\+\S+ )?(?:llvm-cov (?:\S+ )*)?nextest(?![\w-])"), "test"),
+    (re.compile(r"\bcargo (?:\+\S+ )?test(?![\w-])"), "test"),
     (re.compile(r"\buv build\b"), "build"),
     (re.compile(r"\bpip-audit\b"), "audit"),
     (re.compile(r"\bdeptry\b"), "audit"),
-    (re.compile(_CARGO + r"deny(?![\w-])"), "audit"),
+    (re.compile(r"\bcargo (?:\+\S+ )?deny(?![\w-])"), "audit"),
     (re.compile(r"\bdiff-cover\b"), "coverage"),
+)
+
+# The same table with more spellings of a Cargo operation: behind global options,
+# through the repository's own test alias, or under `cargo hack` and
+# `cargo llvm-cov`, which run the subcommand they are given. A `test` command is
+# read by the narrower table alone, since what counts as its test-runner
+# invocation decides its class selection and its build.
+_CARGO = r"\bcargo (?:\+\S+ )?(?:(?:--color|--config|-C|-Z) \S+ |-\S+ )*"
+_CARGO_WRAPPED = _CARGO + r"(?:(?:hack|llvm-cov) (?:\S+ )*)?"
+_NON_TEST_COMMAND_OPERATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    *_RUNNER_OPERATIONS,
+    (re.compile(_CARGO + r"fmt(?: \S+)* --check(?![\w-])"), "format-check"),
+    (re.compile(_CARGO + r"fmt(?![\w-])"), "format"),
+    (re.compile(_CARGO_WRAPPED + r"clippy(?![\w-])"), "lint"),
+    (re.compile(_CARGO_WRAPPED + r"(?:nextest|test)(?![\w-])"), "test"),
+    (re.compile(_CARGO + r"xtask test-surface(?![\w-])"), "test"),
+    (re.compile(_CARGO + r"deny(?![\w-])"), "audit"),
 )
 
 # A test invocation selecting only the documentation examples, which §7 admits
 # beside a language's `dbfree` test-runner invocation because that runner cannot
 # reach them.
-_DOC_TEST_RE = re.compile(_CARGO + r"test(?: \S+)* --doc(?![\w-])")
+_DOC_TEST_RE = re.compile(r"\bcargo (?:\+\S+ )?test(?: \S+)* --doc(?![\w-])")
 
 _FEATURE_POWERSET = "--feature-powerset"
 """cargo-hack's option building a package under every combination of its features,
@@ -290,8 +305,10 @@ class _Repository:
         return path.relative_to(self.root)
 
 
-def _runner_operation(command: str) -> str | None:
-    for pattern, operation in _RUNNER_OPERATIONS:
+def _runner_operation(
+    command: str, operations: Sequence[tuple[re.Pattern[str], str]]
+) -> str | None:
+    for pattern, operation in operations:
         if pattern.search(command):
             return operation
     return None
@@ -300,13 +317,13 @@ def _runner_operation(command: str) -> str | None:
 _COMMAND_SEPARATOR_RE = re.compile(r"&&|\|\||[;|&]")
 
 
-def _runner_operations(line: str) -> list[str]:
+def _runner_operations(line: str, operations: Sequence[tuple[re.Pattern[str], str]]) -> list[str]:
     """The operation of each recognized command *line* runs: a line chaining
     commands runs every one of them."""
     return [
         operation
         for command in _COMMAND_SEPARATOR_RE.split(line)
-        if (operation := _runner_operation(command)) is not None
+        if (operation := _runner_operation(command, operations)) is not None
     ]
 
 
@@ -488,8 +505,11 @@ def _check_roles(repository: _Repository) -> Iterator[Diagnostic]:
             )
         if recipe.role != "execution":
             continue
+        operations = (
+            _RUNNER_OPERATIONS if recipe.operation == "test" else _NON_TEST_COMMAND_OPERATIONS
+        )
         for line in recipe.body:
-            for performed in _runner_operations(line):
+            for performed in _runner_operations(line, operations):
                 if performed != recipe.operation:
                     yield Diagnostic(
                         "inlined-operation",
@@ -508,7 +528,7 @@ def _check_class_invocations(repository: _Repository, recipe: Recipe) -> Iterato
         command
         for line in recipe.body
         for command in _COMMAND_SEPARATOR_RE.split(line)
-        if _runner_operation(command) == "test"
+        if _runner_operation(command, _RUNNER_OPERATIONS) == "test"
     ]
     examples = [command for command in tests if _DOC_TEST_RE.search(command)]
     runs = len(tests) - len(examples)
@@ -747,7 +767,8 @@ def _build_invocations(repository: _Repository, recipe: Recipe) -> list[list[str
                     variables[name] = value
             elif (
                 not _BUILD_TOOLS.isdisjoint(tokens)
-                and _runner_operation(command) in (None, recipe.operation)
+                and _runner_operation(command, _NON_TEST_COMMAND_OPERATIONS)
+                in (None, recipe.operation)
                 and not _CARGO_RESOLUTION_RE.search(command)
             ):
                 invocations.append(tokens)
@@ -1137,7 +1158,7 @@ def _test_invocations(repository: _Repository, recipe: Recipe) -> list[list[str]
     return [
         _shell_tokens(repository.graph.expand(line))
         for line in recipe.body
-        if "test" in _runner_operations(line)
+        if "test" in _runner_operations(line, _RUNNER_OPERATIONS)
     ]
 
 
@@ -1578,7 +1599,7 @@ def _check_ci_job(
     and embeds no gate of its own; ``resolved`` is what it invokes that the graph
     declares."""
     for command in job.commands:
-        for performed in _runner_operations(command):
+        for performed in _runner_operations(command, _NON_TEST_COMMAND_OPERATIONS):
             yield Diagnostic(
                 "ci-embedded-gate",
                 f"job `{job.identifier}` runs `{command.strip()}`, embedding a "

@@ -369,6 +369,14 @@
   message: "`python-test-dbfree-pydantic-floor` runs a variant of a scheduling class and makes 2 test-runner invocations"
   problems: 1
 
+- name: test-variant-running-nextest-behind-a-global-option
+  file: justfile
+  old: "cargo nextest run --profile dbfree --locked --package parallax-test-unit-dbfree"
+  new: "cargo --quiet nextest run --profile dbfree --locked --package parallax-test-unit-dbfree"
+  code: multiple-test-invocations
+  message: "`rust-test-dbfree-log-bridge` runs a variant of a scheduling class and makes 0 test-runner invocations"
+  problems: 4
+
 - name: lint-variant-named-for-another-variant
   file: justfile
   old: '[metadata("runtime:medium", "variant:feature-powerset")]'
