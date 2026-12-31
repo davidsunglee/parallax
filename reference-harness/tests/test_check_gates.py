@@ -178,6 +178,30 @@ def test_only_running_a_blocking_command_in_the_complete_aggregate_is_reported(
     assert f"[incomplete-merge-gate] `check` does not run `{owner}`" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("prerequisite", ["", " rust-lint"], ids=["unreached", "prerequisite"])
+def test_a_base_the_complete_aggregate_reaches_only_through_variants_is_reported(
+    conforming_repository: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    prerequisite: str,
+) -> None:
+    root = _copy(conforming_repository, tmp_path / "base-behind-variants")
+    for old, new in (
+        (
+            "rust-check-static: rust-format-check rust-lint ",
+            "rust-check-static: rust-format-check ",
+        ),
+        ("\nrust-lint-feature-powerset:\n", f"\nrust-lint-feature-powerset:{prerequisite}\n"),
+    ):
+        _mutate(root, {"name": new, "file": "justfile", "old": old, "new": new})
+
+    assert main([str(root)]) == 1
+    assert (
+        "[variant-without-a-base] `rust-lint-feature-powerset` has no base in `rust-lint`"
+        in capsys.readouterr().err
+    )
+
+
 def test_a_renamed_surface_directory_is_reported(
     conforming_repository: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -369,6 +369,141 @@
   message: "`python-test-dbfree-pydantic-floor` runs a variant of a scheduling class and makes 2 test-runner invocations"
   problems: 1
 
+- name: lint-variant-named-for-another-variant
+  file: justfile
+  old: '[metadata("runtime:medium", "variant:feature-powerset")]'
+  new: '[metadata("runtime:medium", "variant:features")]'
+  code: variant-name-mismatch
+  message: "`rust-lint-feature-powerset` declares the variant features; a variant command runs one variant of one base"
+  problems: 1
+
+- name: lint-variant-of-two-builds
+  file: justfile
+  old: '[metadata("runtime:medium", "variant:feature-powerset")]'
+  new: '[metadata("runtime:medium", "variant:feature-powerset", "variant:powerset")]'
+  code: variant-name-mismatch
+  message: "`rust-lint-feature-powerset` declares the variant feature-powerset, powerset"
+  problems: 1
+
+- name: lint-variant-without-its-metadata
+  file: justfile
+  old: '[metadata("runtime:medium", "variant:feature-powerset")]'
+  new: '[metadata("runtime:medium")]'
+  code: incomplete-merge-gate
+  message: "`check` does not run `rust-lint-feature-powerset`"
+
+- name: lint-variant-described-as-something-else
+  file: justfile
+  old: '[doc("Variant: Clippy'
+  new: '[doc("Clippy'
+  code: unmarked-variant
+  message: "`rust-lint-feature-powerset` has a doc line that does not start `Variant:`"
+  problems: 1
+
+- name: lint-variant-declaring-a-class
+  file: justfile
+  old: '[metadata("runtime:medium", "variant:feature-powerset")]'
+  new: '[metadata("runtime:medium", "scheduling:dbfree", "variant:feature-powerset")]'
+  code: misplaced-scheduling-class
+  message: "`rust-lint-feature-powerset` declares the scheduling class `dbfree`; only a test variant"
+  problems: 1
+
+- name: lint-variant-running-tests
+  file: justfile
+  old: "cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings"
+  new: "cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings && cargo nextest run --all-features"
+  code: inlined-operation
+  message: "`rust-lint-feature-powerset` performs `test`"
+  problems: 1
+
+- name: lint-variant-without-its-powerset
+  file: justfile
+  old: "cargo hack clippy --feature-powerset --workspace"
+  new: "cargo hack clippy --workspace"
+  code: variant-of-no-build
+  message: "`rust-lint-feature-powerset` builds what its base `rust-lint` builds"
+  problems: 1
+
+- name: lint-variant-repeating-its-base-beside-its-own-build
+  file: justfile
+  old: "cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings"
+  new: "cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings && CARGO_TARGET_DIR=target/feature-powerset cargo clippy --workspace"
+  code: variant-of-no-build
+  message: "`rust-lint-feature-powerset` builds what its base `rust-lint` builds"
+  problems: 1
+
+- name: lint-variant-in-the-default-build-directory
+  file: justfile
+  old: "CARGO_TARGET_DIR=target/feature-powerset "
+  new: ""
+  code: shared-build-directory
+  message: "`rust-lint-feature-powerset` builds into the default one"
+  problems: 1
+
+- name: lint-variant-in-a-class-command-s-build-directory
+  file: justfile
+  old: "CARGO_TARGET_DIR=target/feature-powerset"
+  new: "CARGO_TARGET_DIR=target/db"
+  code: shared-build-directory
+  message: "`rust-lint-feature-powerset` builds into the CARGO_TARGET_DIR of `rust-test-db`"
+  problems: 1
+
+- name: lint-variant-in-a-test-variant-s-build-directory
+  file: justfile
+  old: "CARGO_TARGET_DIR=target/feature-powerset"
+  new: "CARGO_TARGET_DIR=target/db-log-bridge"
+  code: shared-build-directory
+  message: "`rust-lint-feature-powerset` builds into the CARGO_TARGET_DIR of `rust-test-db-log-bridge`"
+  problems: 1
+
+- name: lint-variant-in-another-command-s-build-directory
+  file: justfile
+  old: "CARGO_TARGET_DIR=target/feature-powerset"
+  new: 'CARGO_TARGET_DIR="$floor/target"'
+  code: shared-build-directory
+  message: "`rust-lint-feature-powerset` builds into the CARGO_TARGET_DIR of `rust-check-dependency-floor`"
+  problems: 1
+
+- name: variant-whose-base-does-not-exist
+  file: justfile
+  old: '[metadata("runtime:medium", "variant:feature-powerset")]'
+  new: '[metadata("runtime:medium", "variant:powerset")]'
+  code: variant-without-a-base
+  message: "`rust-lint-feature-powerset` has no base in `rust-lint-feature`"
+  problems: 1
+
+- name: variant-whose-base-performs-another-operation
+  file: justfile
+  old: |-
+    [metadata("runtime:fast")]
+    [doc("Rust formatting is deterministic and already applied.")]
+  new: |-
+    [metadata("runtime:fast", "variant:check")]
+    [doc("Variant: Rust formatting is deterministic and already applied.")]
+  code: variant-without-a-base
+  message: "`rust-format-check` has no base in `rust-format`"
+
+- name: variant-whose-base-is-an-aggregate
+  file: justfile
+  old: "--feature-powerset --workspace --all-targets --locked -- -D warnings\n"
+  new: "--feature-powerset --workspace --all-targets --locked -- -D warnings\n\n[metadata(\"runtime:fast\", \"variant:floor\")]\n[doc(\"Variant: floor.\")]\nrust-check-static-floor:\n    cd {{rust}} && CARGO_TARGET_DIR=target/floor cargo check --all-features\n"
+  code: variant-without-a-base
+  message: "`rust-check-static-floor` has no base in `rust-check-static`"
+
+- name: variant-whose-base-is-a-variant
+  file: justfile
+  old: "--feature-powerset --workspace --all-targets --locked -- -D warnings\n"
+  new: "--feature-powerset --workspace --all-targets --locked -- -D warnings\n\n[metadata(\"runtime:fast\", \"variant:floor\")]\n[doc(\"Variant: floor.\")]\nrust-lint-feature-powerset-floor:\n    cd {{rust}} && CARGO_TARGET_DIR=target/floor cargo clippy --all-features\n"
+  code: variant-without-a-base
+  message: "`rust-lint-feature-powerset-floor` has no base in `rust-lint-feature-powerset`"
+
+- name: variant-whose-base-is-not-blocking
+  file: justfile
+  old: "--feature-powerset --workspace --all-targets --locked -- -D warnings\n"
+  new: "--feature-powerset --workspace --all-targets --locked -- -D warnings\n\n[metadata(\"runtime:fast\", \"variant:floor\")]\n[doc(\"Variant: floor.\")]\nrust-format-floor:\n    cd {{rust}} && CARGO_TARGET_DIR=target/floor cargo fmt --all-features\n"
+  code: variant-without-a-base
+  message: "`rust-format-floor` has no base in `rust-format`"
+
 - name: variant-its-scope-aggregate-omits
   file: justfile
   old: "rust-check-variants: rust-test-dbfree-arbitrary-precision"
@@ -418,7 +553,7 @@
   old: "rust-check: rust-check-dbfree rust-check-db rust-check-coverage"
   new: "rust-check: rust-check-variants rust-check-dbfree rust-check-db rust-check-coverage"
   code: variant-in-merge-gate
-  message: "`rust-check` runs rust-test-db-log-bridge, "
+  message: "`rust-check` runs rust-lint-feature-powerset, rust-test-db-log-bridge, "
 
 - name: variant-in-a-class-aggregate
   file: justfile
@@ -475,15 +610,15 @@
 
 - name: language-variants-aggregate-with-a-body
   file: justfile
-  old: "rust-test-dbfree-log-bridge rust-test-db-log-bridge\n"
-  new: "rust-test-dbfree-log-bridge rust-test-db-log-bridge\n    @echo drift\n"
+  old: "rust-test-db-log-bridge rust-lint-feature-powerset\n"
+  new: "rust-test-db-log-bridge rust-lint-feature-powerset\n    @echo drift\n"
   code: aggregate-with-body
   message: "`rust-check-variants` composes other commands and carries a command body"
 
 - name: variant-declared-before-its-class-command
   file: justfile
-  old: "rust-check-variants: rust-test-dbfree-arbitrary-precision rust-test-dbfree-log-bridge rust-test-db-log-bridge\n"
-  new: "rust-check-variants: rust-test-dbfree-arbitrary-precision rust-test-dbfree-log-bridge rust-test-db-log-bridge rust-test-dbfree-early\n\n[metadata(\"runtime:fast\", \"scheduling:dbfree\", \"variant:early\")]\n[doc(\"Variant: early.\")]\nrust-test-dbfree-early:\n    cd {{rust}} && cargo nextest run --profile dbfree\n"
+  old: "rust-check-variants: rust-test-dbfree-arbitrary-precision rust-test-dbfree-log-bridge rust-test-db-log-bridge rust-lint-feature-powerset\n"
+  new: "rust-check-variants: rust-test-dbfree-arbitrary-precision rust-test-dbfree-log-bridge rust-test-db-log-bridge rust-lint-feature-powerset rust-test-dbfree-early\n\n[metadata(\"runtime:fast\", \"scheduling:dbfree\", \"variant:early\")]\n[doc(\"Variant: early.\")]\nrust-test-dbfree-early:\n    cd {{rust}} && cargo nextest run --profile dbfree\n"
   code: scope-order
   message: "is declared after `rust-test-dbfree-early`"
 

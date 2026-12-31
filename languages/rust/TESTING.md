@@ -227,10 +227,11 @@ named `replication`, which is what that scheduling selects.
 - `just rust-test-db` runs every test that reaches a database, in a target
   directory of its own so it can run beside the `dbfree` class, and leaves an
   lcov report named for the tree it measured.
-- Three [build variants](../../TESTING.md#build-variants) build with a feature the
-  classes leave off, through a feature of the test packages that hold tests for that
-  build and into a target directory each has to itself. `just rust-check` runs none, so
-  a change to what one covers runs it by hand.
+- Four [build variants](../../TESTING.md#build-variants) build with features their base
+  commands leave as they are, each into a target directory it has to itself. The three
+  that run tests turn a feature on through one of the test packages that hold tests for
+  that build. `just rust-check` runs none, so a change to what one covers runs it by
+  hand.
   - `just rust-test-dbfree-arbitrary-precision` runs the `dbfree` class again with
     serde_json's `arbitrary_precision` on, as Cargo builds Parallax for an application
     that enables it. A test whose oracle is serde_json without the feature carries
@@ -239,6 +240,13 @@ named `replication`, which is what that scheduling selects.
     telemetry tests of one test package each with the `log` feature of
     `parallax-telemetry` on, those that only this build compiles among them. The second
     needs Docker.
+  - `just rust-lint-feature-powerset` lints every crate alone under every combination of
+    its features. A change to code under a `cfg(feature …)`, to a `[features]` table, or
+    to an optional dependency runs it.
+- `just rust-lint` lints the workspace as a whole, then each production crate that
+  declares features alone with them off. That second step is what fails, before CI,
+  when ungated code starts to use an item a feature gates. The crates are
+  `rust_feature_crates` in the justfile: add one there when it gains its first feature.
 - `just rust-check-coverage` grades changed lines and the production line
   floor from both reports, so run it after both classes on the same tree.
   Stage every new source, ignored or not, before any of them: diff-cover's
@@ -269,9 +277,10 @@ rustup toolchain install "$(just --evaluate rust_nightly)" --profile minimal
 
 The Postgres adapter's TLS compiles C, so a build needs a C compiler too.
 
-The gates also need `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`,
-`cargo-hack` and `cargo-public-api` on the host, and `just check` runs those gates, so every
-host that runs it needs them. `cargo-expand` prints what a derive generates.
+The gates also need `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny` and
+`cargo-public-api` on the host, and `just check` runs those gates, so every
+host that runs it needs them. `just rust-lint-feature-powerset` needs `cargo-hack`.
+`cargo-expand` prints what a derive generates.
 Homebrew has a formula of each name and of `rustup`. The
 [CI workflow](../../.github/workflows/ci.yml) pins the versions CI's verdict
 rests on; a local run uses whatever the host has.

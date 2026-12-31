@@ -35,9 +35,10 @@ While changing memory instruments or a suite that reads a whole interpreter,
 
 ### Build variants
 
-A build variant runs tests of one class under a build or a resolution that the
-class command does not use, such as a dependency at its declared floor. A change
-can pass `just check` and fail a variant in CI, so a change that touches a
+A build variant repeats what its base command validates under a build or a
+resolution the base does not use: a class's tests with a dependency at its
+declared floor, or a lint under every combination of a package's features. A
+change can pass `just check` and fail a variant in CI, so a change that touches a
 variant's subject, or tests that only its build compiles, runs that variant's
 command by hand. `just show-gates check-variants` lists them, and
 [the testing contract](core/spec/language-testing.md#build-variants) defines the

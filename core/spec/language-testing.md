@@ -21,8 +21,9 @@ Every public verification command MUST read:
   `infra`, or a language name.
 - **operation** — exactly one entry from the closed vocabulary in [§2](#2-operation-vocabulary).
 - **qualifier** — a scheduling class ([§5](#5-scheduling-classification)), a
-  class followed by a [build variant](#build-variants), a semantic surface ([§3](#3-primary-semantic-surfaces)), or the subject the
-  operation acts on.
+  semantic surface ([§3](#3-primary-semantic-surfaces)), or the subject the
+  operation acts on. A [build variant](#build-variants) adds its name after
+  its base command's.
 
 Language scopes ship implementations. Tooling scopes (`core`, `harness`,
 `infra`) validate shared artifacts or maintain tooling. Unscoped commands
@@ -118,8 +119,8 @@ into exactly one class each. Scopes without tests declare no class.
 - Each class execution owner MUST declare its class as structured
   data in the [runtime carrier](#6-runtime-classification). Focused
   selectors MUST NOT declare one.
-- A [build variant](#build-variants) declares the class whose tests it
-  runs and does not own it. Tests that only its build compiles are outside
+- A [test variant](#build-variants) declares the class of its base command
+  and does not own it. Tests that only its build compiles are outside
   the class owner's collection, and the variant owns them.
 - A blocking check MUST confine each class's defining resource to the
   scope's designated entry points.
@@ -199,7 +200,7 @@ command and the runner cannot reach those examples.
 A language MUST expose `<scope>-check` as its merge gate for changes confined to its
 directory. Aggregate the same local classes as `check`, their coverage
 commands and all other blocking checks reading the language's files,
-excluding the classes `check` omits. If the scope declares any excluded
+excluding the classes and the build variants `check` omits. If the scope declares any excluded
 class or any build variant, it MUST expose the aggregate `<scope>-check-all` composing
 `<scope>-check`, those class aggregates and `<scope>-check-variants`. Repository aggregates reach language classes
 through class aggregates, never through either language gate.
@@ -233,28 +234,40 @@ as dependencies, never as adjacent lines in a body.
 
 ### Build variants
 
-A **build variant** is a named build or dependency resolution that the class
-command does not use: a feature switched on, a dependency at its declared floor,
-another build of a driver. A variant command runs tests of exactly one scheduling
-class under one variant.
+A **build variant** is a named build or dependency resolution, or a named set
+of them, that its base command does not use: a feature switched on, a
+dependency at its declared floor, another build of a driver, every combination
+of a package's features. A variant command repeats the validation its **base**
+performs, on the same subject, under one variant. Its base MUST be a blocking
+execution command of the same scope that is not itself a variant and that the
+repository's complete aggregate reaches independently of `check-variants`.
 
-- It is named `<scope>-test-<class>-<variant>`. The class vocabulary is closed, so
-  what follows a class in a `test` command's name is always a variant.
-- It declares its class and `variant:<name>` in the
-  [runtime carrier](#6-runtime-classification), which is what identifies it, and
-  its description starts `Variant:`.
-- Its scope declares a class command for the class. The variant MAY select a
-  subset of the class, MUST select no other class, and holds one test-runner
-  invocation.
+- It is named `<base>-<variant>` and performs the operation its base performs.
+- It declares `variant:<name>` in the
+  [runtime carrier](#6-runtime-classification), which is what identifies it,
+  and its description starts `Variant:`.
+- It has a build directory of its own where the toolchain would otherwise
+  rebuild or overwrite what another command built.
+
+A **test variant** is one whose base is a class command, so it is named
+`<scope>-test-<class>-<variant>`. The class vocabulary is closed, so what
+follows a class in a `test` command's name is always a variant.
+
+- It declares its base's class beside its variant.
+- It MAY select a subset of the class, MUST select no other class, and holds
+  one test-runner invocation.
 - It MAY own tests that only its build compiles.
-- It has a build directory of its own where the toolchain would otherwise rebuild
-  or overwrite what another command built.
+
+Any other variant declares no scheduling class and invokes no test runner.
+
+A command without an eligible base MUST NOT declare a variant. A scope that
+declares no scheduling class declares no variant.
 
 `<scope>-check-variants` is a dependency-only aggregate over every variant of the
 scope and nothing else, and `check-variants` one over every scope's. `check-all`
 and `<scope>-check-all` compose them. No other command composes a variant: the
 merge gates and the class aggregates leave variants out, since each costs another
-build of what the class command already ran. A change can therefore pass its merge
+build of what its base already ran. A change can therefore pass its merge
 gate and fail a variant in CI. A change to what a variant builds differently, or
 to tests that only it compiles, MUST run that variant directly before it is called
 ready.
