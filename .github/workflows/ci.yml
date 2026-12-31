@@ -620,7 +620,7 @@ jobs:
           echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny@0.22.3,cargo-hack@0.6.47,cargo-public-api@0.53.0
+          tool: cargo-deny@0.22.3,cargo-public-api@0.53.0
       - uses: actions/cache@v6
         with:
           path: |
@@ -743,6 +743,31 @@ jobs:
           key: rust-test-db-log-bridge-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/Cargo.toml', 'languages/rust/rust-toolchain.toml') }}
       - name: just rust-test-db-log-bridge
         run: just rust-test-db-log-bridge
+
+  # Clippy over every crate under every combination of its features, which
+  # rust-check-static lints with the features the workspace unifies and, where a
+  # production crate declares any, with them off.
+  rust-lint-feature-powerset:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: extractions/setup-just@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: languages/rust
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack@0.6.47
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            languages/rust/target
+          key: rust-lint-feature-powerset-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/Cargo.toml', 'languages/rust/rust-toolchain.toml') }}
+      - name: just rust-lint-feature-powerset
+        run: just rust-lint-feature-powerset
 
   # Every Rust test that reaches a database, instrumented once in a target
   # directory of its own. The fixture crate starts the pinned server on the

@@ -98,6 +98,12 @@ rust_nightly := "nightly-2026-12-07"
 # Every other crate there is a production crate with a public API listing.
 rust_development_crates := "parallax-case-runner parallax-conformance parallax-lifecycle-recorder parallax-telemetry-capture"
 
+# The production crates that declare features. An application gets each with only the
+# features it asks for, a build the workspace-wide commands never make. A crate left
+# out loses the lint of it with its features off, and the powerset variant still
+# lints it.
+rust_feature_crates := "parallax parallax-core parallax-telemetry"
+
 # The environment every infrastructure command runs in: no AWS credential, profile,
 # or role can reach it, and the instance metadata service is never asked, so no
 # verification of the infrastructure can authenticate to an account or look
@@ -152,7 +158,7 @@ check-cost: python-check-cost
 [doc("Every blocking check needing resources a provider hosts.")]
 check-cloud: python-check-cloud
 
-[doc("Every build variant: tests of one class under a build or resolution its class command does not use.")]
+[doc("Every build variant: a base command's validation repeated under a build or resolution it does not use.")]
 check-variants: python-check-variants rust-check-variants
 
 [doc("Duplicated-code scans, one per codebase, each against its own threshold.")]
@@ -769,10 +775,10 @@ rust-check-dbfree: rust-check-static rust-test-dbfree
 rust-check-db: rust-test-db
 
 [doc("Every Rust build variant.")]
-rust-check-variants: rust-test-dbfree-arbitrary-precision rust-test-dbfree-log-bridge rust-test-db-log-bridge
+rust-check-variants: rust-test-dbfree-arbitrary-precision rust-test-dbfree-log-bridge rust-test-db-log-bridge rust-lint-feature-powerset
 
 [doc("Independent Rust source, dependency, and documentation validation.")]
-rust-check-static: rust-format-check rust-lint rust-check-features rust-check-dependency-floor rust-check-topology rust-check-database-access rust-check-guide rust-check-toolchain rust-check-rustdoc rust-check-public-api rust-check-lock rust-audit
+rust-check-static: rust-format-check rust-lint rust-check-dependency-floor rust-check-topology rust-check-database-access rust-check-guide rust-check-toolchain rust-check-rustdoc rust-check-public-api rust-check-lock rust-audit
 
 [doc("Changed-line coverage, the line floor, and the source inventory they rely on.")]
 rust-check-coverage: rust-coverage-diff
@@ -797,7 +803,7 @@ rust-test-dbfree:
 rust-test-db:
     cd {{rust}} && rm -rf {{rust_coverage}}/db && mkdir -p {{rust_coverage}}/db && CARGO_TARGET_DIR=target/db cargo llvm-cov nextest --profile db --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--ignore-filename-regex '/tests\.rs$' --lcov --output-path {{rust_coverage}}/db/$({{rust_tree_id}}).lcov
 
-# Cargo unifies a feature across an application's graph, so each variant forwards one
+# Cargo unifies a feature across an application's graph, so each test variant forwards one
 # through a feature of the test packages and builds into a target directory of its own,
 # where it cannot change what the class commands build. The directory is absolute
 # because trybuild reads it from the package directory it runs in.
@@ -815,6 +821,14 @@ rust-test-dbfree-log-bridge:
 [doc("Variant: the Rust telemetry tests that reach a database with parallax-telemetry's log feature on (Docker).")]
 rust-test-db-log-bridge:
     cd {{rust}} && CARGO_TARGET_DIR="$(pwd)/target/db-log-bridge" cargo nextest run --profile db --locked --package parallax-test-api-db --features parallax-test-api-db/log-bridge --filterset 'binary(/^telemetry/)'
+
+# Each crate is linted alone under every combination of its features, so code
+# that compiles only beside another feature, or only without one, fails here
+# rather than in an application.
+[metadata("runtime:medium", "variant:feature-powerset")]
+[doc("Variant: Clippy over every Rust crate under every combination of its features, warnings denied.")]
+rust-lint-feature-powerset:
+    cd {{rust}} && CARGO_TARGET_DIR=target/feature-powerset cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings
 
 # The six semantic surfaces are focused selectors for iteration, and deliberately
 # no gate's dependencies: each cuts across the scheduling partition, so an
@@ -867,17 +881,10 @@ rust-format-check:
     cd {{rust}} && cargo fmt --all --check
 
 [metadata("runtime:medium")]
-[doc("Clippy over every Rust target, compiler warnings, unused dependencies, and the branch-count and nesting ceilings included.")]
+[doc("Clippy over every Rust target, compiler warnings, unused dependencies, and the branch-count and nesting ceilings included, then over each crate declaring features with them off.")]
 rust-lint:
     cd {{rust}} && cargo clippy --workspace --all-targets --locked -- -D warnings
-
-# Each crate is linted alone under every combination of its features, so code
-# that compiles only beside another feature, or only without one, fails here
-# rather than in an application.
-[metadata("runtime:medium")]
-[doc("Clippy over every Rust crate under every combination of its features, warnings denied.")]
-rust-check-features:
-    cd {{rust}} && cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings
+    cd {{rust}} && for crate in {{rust_feature_crates}}; do cargo clippy --package "$crate" --no-default-features --all-targets --locked -- -D warnings || exit 1; done
 
 # Only a nightly resolves direct dependencies to their lowest admitted versions.
 # It resolves a copy of the workspace as it stands on disk, build output left

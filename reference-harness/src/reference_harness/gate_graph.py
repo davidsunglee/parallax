@@ -197,9 +197,10 @@ class Recipe:
 
     @property
     def declared_variants(self) -> frozenset[str]:
-        """The build variants this recipe declares. A test recipe declaring one
-        runs tests of its scheduling class under that build or resolution, and
-        does not own the class."""
+        """The build variants this recipe declares, which repeats its base's
+        validation under one. A test recipe declaring one runs tests of its
+        scheduling class and does not own the class; any other declares no
+        class."""
         return _declared_classes(self.metadata, _VARIANT_PREFIX)
 
 
