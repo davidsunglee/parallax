@@ -279,17 +279,25 @@ def test_stubs_for_a_module_nothing_imports_are_unclassified(tree: _Tree) -> Non
     assert _codes(tree.audit()) == ["dev-dependency-unclassified"]
 
 
-def _pytest_recipe(arguments: str) -> str:
-    return f"t:\n    cd {_PROJECT} && uv run pytest {arguments}\n"
+def _run_recipe(command: str) -> str:
+    return f"t:\n    cd {_PROJECT} && uv run {command}\n"
 
 
-@pytest.mark.parametrize("arguments", ["-m dbfree -n auto", "--numprocesses=4", "--dist load"])
-def test_a_pytest_plugin_is_classified_by_an_option_a_run_passes(
-    tree: _Tree, arguments: str
-) -> None:
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -m dbfree -n auto",
+        "pytest -n4",
+        "pytest --numprocesses=4",
+        "pytest --dist load",
+        "python -m pytest -n auto",
+        "python -mpytest -n auto",
+    ],
+)
+def test_a_pytest_plugin_is_classified_by_an_option_a_run_passes(tree: _Tree, command: str) -> None:
     tree.declare("pytest-xdist>=3")
     tree.install("pytest-xdist", ["xdist/__init__.py"], pytest_plugins=["xdist"])
-    tree.recipes(_pytest_recipe(arguments))
+    tree.recipes(_run_recipe(command))
 
     inventory = tree.audit()
 
@@ -297,10 +305,11 @@ def test_a_pytest_plugin_is_classified_by_an_option_a_run_passes(
     assert _evidence(inventory, "pytest-xdist") == {"pytest-plugin"}
 
 
-def test_a_pytest_plugin_no_run_uses_is_unclassified(tree: _Tree) -> None:
+@pytest.mark.parametrize("command", ["pytest -m dbfree", "rg pytest -n"])
+def test_a_pytest_plugin_no_run_uses_is_unclassified(tree: _Tree, command: str) -> None:
     tree.declare("pytest-xdist>=3")
     tree.install("pytest-xdist", ["xdist/__init__.py"], pytest_plugins=["xdist"])
-    tree.recipes(_pytest_recipe("-m dbfree"))
+    tree.recipes(_run_recipe(command))
 
     assert _codes(tree.audit()) == ["dev-dependency-unclassified"]
 
@@ -308,7 +317,7 @@ def test_a_pytest_plugin_no_run_uses_is_unclassified(tree: _Tree) -> None:
 def test_a_plugin_option_does_not_classify_what_registers_no_plugin(tree: _Tree) -> None:
     tree.declare("pytest-xdist>=3")
     tree.install("pytest-xdist", ["xdist/__init__.py"])
-    tree.recipes(_pytest_recipe("-n auto"))
+    tree.recipes(_run_recipe("pytest -n auto"))
 
     assert _codes(tree.audit()) == ["dev-dependency-unclassified"]
 

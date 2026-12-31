@@ -161,14 +161,15 @@ _CITED_COMMAND_RE = re.compile(r"^just (?P<recipe>[a-z][a-z0-9-]*)(?:\s.*)?$")
 # absent from this table says nothing about the operation performed with it —
 # §7 decides that by what an invocation does, which is why a body running
 # `sql_lint` over the corpus is still one `check`. A Cargo subcommand may follow a
-# `+toolchain` override and ends at a space, so `cargo test` does not match the
-# alias `cargo test-surface`. `cargo hack` runs the subcommand it is given over
-# many feature sets, so the subcommand names the operation.
+# `+toolchain` override and global options. `cargo hack` and `cargo llvm-cov` run
+# the subcommand they are given, so that subcommand names the operation.
+_CARGO = r"\bcargo (?:\+\S+ )?(?:(?:--color|--config|-C|-Z) \S+ |-\S+ )*"
+_CARGO_WRAPPED = _CARGO + r"(?:(?:hack|llvm-cov) (?:\S+ )*)?"
 _RUNNER_OPERATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bruff format --check\b"), "format-check"),
     (re.compile(r"\bruff format\b"), "format"),
-    (re.compile(r"\bcargo (?:\+\S+ )?fmt(?: \S+)* --check(?![\w-])"), "format-check"),
-    (re.compile(r"\bcargo (?:\+\S+ )?fmt(?![\w-])"), "format"),
+    (re.compile(_CARGO + r"fmt(?: \S+)* --check(?![\w-])"), "format-check"),
+    (re.compile(_CARGO + r"fmt(?![\w-])"), "format"),
     (re.compile(r"\bprettier (?:\S+ )*--check\b"), "format-check"),
     (re.compile(r"\bprettier (?:\S+ )*--write\b"), "format"),
     (re.compile(r"\bruff check\b"), "lint"),
@@ -177,26 +178,34 @@ _RUNNER_OPERATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bjscpd\b"), "lint"),
     (re.compile(r"\b(?:based)?pyright\b"), "typecheck"),
     (re.compile(r"\btsc (?:\S+ )*--noEmit\b"), "typecheck"),
-    (re.compile(r"\bcargo (?:\+\S+ )?(?:hack (?:\S+ )*)?clippy(?![\w-])"), "lint"),
+    (re.compile(_CARGO_WRAPPED + r"clippy(?![\w-])"), "lint"),
     (re.compile(r"\bpytest\b"), "test"),
     (re.compile(r"\bvitest\b"), "test"),
-    (re.compile(r"\bcargo (?:\+\S+ )?(?:llvm-cov (?:\S+ )*)?nextest(?![\w-])"), "test"),
-    (re.compile(r"\bcargo (?:\+\S+ )?test(?![\w-])"), "test"),
+    (re.compile(_CARGO_WRAPPED + r"(?:nextest|test)(?![\w-])"), "test"),
+    (re.compile(_CARGO + r"xtask test-surface(?![\w-])"), "test"),
     (re.compile(r"\buv build\b"), "build"),
     (re.compile(r"\bpip-audit\b"), "audit"),
     (re.compile(r"\bdeptry\b"), "audit"),
-    (re.compile(r"\bcargo (?:\+\S+ )?deny(?![\w-])"), "audit"),
+    (re.compile(_CARGO + r"deny(?![\w-])"), "audit"),
     (re.compile(r"\bdiff-cover\b"), "coverage"),
 )
 
 # A test invocation selecting only the documentation examples, which §7 admits
 # beside a language's `dbfree` test-runner invocation because that runner cannot
 # reach them.
-_DOC_TEST_RE = re.compile(r"\bcargo (?:\+\S+ )?test(?: \S+)* --doc(?![\w-])")
+_DOC_TEST_RE = re.compile(_CARGO + r"test(?: \S+)* --doc(?![\w-])")
 
 _FEATURE_POWERSET = "--feature-powerset"
 """cargo-hack's option building a package under every combination of its features,
 which gives a command a build of its own as a runner's `build_options` do."""
+
+_VALUELESS_BUILD_OPTIONS = frozenset({"--all-features", _FEATURE_POWERSET, "--no-default-features"})
+
+_BUILD_TOOLS = frozenset({"cargo", "uv"})
+"""The programs whose invocations build or resolve what a recipe validates."""
+
+_CARGO_RESOLUTION_RE = re.compile(_CARGO + r"(?:fetch|generate-lockfile|metadata|update)(?![\w-])")
+"""A Cargo command that prepares a build without making one."""
 
 _AGGREGATE_RANK = 0
 _SCHEDULING_TEST_RANK = 1
@@ -705,9 +714,11 @@ def _check_non_test_variant_build(
     options = frozenset({_FEATURE_POWERSET})
     if config is not None:
         options |= config.profile.build_options
-    of_base = {build for run in _invocations(repository, base) for build in _built(run, options)}
-    runs = _invocations(repository, recipe)
-    if not runs or any(_built(run, options) <= of_base for run in runs):
+    of_base = {
+        build for run in _build_invocations(repository, base) for build in _passed(run, options)
+    }
+    runs = _build_invocations(repository, recipe)
+    if not runs or any(of_base.issuperset(_passed(run, options)) for run in runs):
         yield Diagnostic(
             "variant-of-no-build",
             f"`{recipe.name}` builds what its base `{base.name}` builds; each invocation of a "
@@ -715,17 +726,49 @@ def _check_non_test_variant_build(
         )
 
 
-def _invocations(repository: _Repository, recipe: Recipe) -> list[list[str]]:
-    """The words of each command of *recipe* that a recognized runner performs its
-    operation with, or of each line when no runner is recognized in any."""
-    lines = [repository.graph.expand(line) for line in recipe.body]
-    recognized = [
-        command
-        for line in lines
-        for command in _COMMAND_SEPARATOR_RE.split(line)
-        if _runner_operation(command) == recipe.operation
-    ]
-    return [_shell_tokens(command) for command in recognized or lines]
+_MODULE_DIRECTORY = "$(pwd)"
+"""How a body spells the directory its opening ``cd`` entered."""
+
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=")
+_VARIABLE_RE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+
+
+def _build_invocations(repository: _Repository, recipe: Recipe) -> list[list[str]]:
+    """The words of each build *recipe* makes, with the shell variables its line
+    assigned substituted. A command recognized as another operation is left out,
+    since the role rule reports it."""
+    invocations: list[list[str]] = []
+    for line in recipe.body:
+        variables = {"PWD": _MODULE_DIRECTORY}
+        for command in _COMMAND_SEPARATOR_RE.split(repository.graph.expand(line)):
+            tokens = [_substitute(token, variables) for token in _shell_tokens(command)]
+            if all(_ASSIGNMENT_RE.match(token) for token in tokens):
+                for name, _, value in (token.partition("=") for token in tokens):
+                    variables[name] = value
+            elif (
+                not _BUILD_TOOLS.isdisjoint(tokens)
+                and _runner_operation(command) in (None, recipe.operation)
+                and not _CARGO_RESOLUTION_RE.search(command)
+            ):
+                invocations.append(tokens)
+    return invocations
+
+
+def _substitute(token: str, variables: Mapping[str, str]) -> str:
+    return _VARIABLE_RE.sub(
+        lambda match: variables.get(match.group(1) or match.group(2), match.group(0)), token
+    )
+
+
+def _passed(tokens: Sequence[str], options: frozenset[str]) -> list[tuple[str, str]]:
+    """Each of *options* that *tokens* give, with its value, attached or not."""
+    passed: list[tuple[str, str]] = []
+    for token, following in itertools.pairwise([*tokens, ""]):
+        option, attached, value = token.partition("=")
+        if option in options:
+            valueless = option in _VALUELESS_BUILD_OPTIONS
+            passed.append((option, value if attached or valueless else following))
+    return passed
 
 
 def _check_variant_build(
@@ -786,23 +829,27 @@ def _check_build_directories(repository: _Repository, scope: str) -> Iterator[Di
         if directory in owners:
             yield _shared_build_directory(recipe, owners[directory])
         owners.setdefault(directory, f"the {placed.variable} of `{recipe.name}`")
-    yield from _check_non_test_build_directories(repository, scope, placed, owners)
+    yield from _check_non_test_build_directories(repository, scope, placed)
 
 
 def _check_non_test_build_directories(
-    repository: _Repository,
-    scope: str,
-    placed: runner_config.BuildDirectory,
-    owners: Mapping[str, str],
+    repository: _Repository, scope: str, placed: runner_config.BuildDirectory
 ) -> Iterator[Diagnostic]:
-    """*owners* holds the directories of the scope's class commands and test
-    variants; every other command's is taken before any of these variants' is."""
-    taken = dict(owners)
-    others = [recipe for recipe in repository.public if recipe.scope == scope]
-    others.sort(key=lambda recipe: bool(recipe.declared_variants))
-    for recipe in others:
-        directories = {_directory_of(run, placed) for run in _invocations(repository, recipe)}
-        if recipe.declared_variants and recipe.operation != "test":
+    """Every other command's directories are taken before any of these variants'
+    are."""
+
+    def is_judged(recipe: Recipe) -> bool:
+        return bool(recipe.declared_variants) and recipe.operation != "test"
+
+    taken = {placed.default: "the default one"}
+    for recipe in sorted((r for r in repository.public if r.scope == scope), key=is_judged):
+        directories = {
+            directory
+            for run in _build_invocations(repository, recipe)
+            if placed.tool in run
+            for directory in _directories_of(run, placed)
+        }
+        if is_judged(recipe):
             for directory in sorted(directories & taken.keys()):
                 yield _shared_build_directory(recipe, taken[directory])
         for directory in directories:
@@ -817,20 +864,28 @@ def _shared_build_directory(recipe: Recipe, owner: str) -> Diagnostic:
     )
 
 
+def _directories_of(tokens: Sequence[str], placed: runner_config.BuildDirectory) -> set[str]:
+    """Every directory a build writes, relative to the module it runs in, in one
+    spelling whichever the recipe uses."""
+    named = dict(_passed(tokens, frozenset({placed.variable, placed.option})))
+    directory = named.get(placed.option) or named.get(placed.variable) or placed.default
+    directory = posixpath.normpath(directory.removeprefix(f"{_MODULE_DIRECTORY}/"))
+    return {directory} | {
+        posixpath.join(directory, nested)
+        for subcommand, nested in placed.nested.items()
+        if subcommand in tokens
+    }
+
+
 def _build_directory(
     repository: _Repository, recipe: Recipe, placed: runner_config.BuildDirectory
 ) -> str:
-    return _directory_of(
-        [token for tokens in _test_invocations(repository, recipe) for token in tokens], placed
-    )
-
-
-def _directory_of(tokens: Sequence[str], placed: runner_config.BuildDirectory) -> str:
-    """The directory an invocation builds into, relative to the module it runs in,
-    in one spelling whichever the recipe uses."""
+    """The directory *recipe*'s test invocation builds into, relative to the module
+    it runs in, in one spelling whichever the recipe uses."""
     assignment = f"{placed.variable}="
     assigned = (
-        token.removeprefix(assignment).removeprefix("$(pwd)/")
+        token.removeprefix(assignment).removeprefix(f"{_MODULE_DIRECTORY}/")
+        for tokens in _test_invocations(repository, recipe)
         for token in tokens
         if token.startswith(assignment)
     )

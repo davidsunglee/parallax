@@ -416,6 +416,30 @@
   message: "`rust-lint-feature-powerset` performs `test`"
   problems: 1
 
+- name: lint-variant-running-tests-over-its-powerset
+  file: justfile
+  old: 'cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings'
+  new: 'cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings && CARGO_TARGET_DIR=target/feature-powerset cargo hack test --feature-powerset --package parallax-core --lib'
+  code: inlined-operation
+  message: '`rust-lint-feature-powerset` performs `test`'
+  problems: 1
+
+- name: lint-variant-running-nextest-over-its-powerset
+  file: justfile
+  old: 'cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings'
+  new: 'cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings && CARGO_TARGET_DIR=target/feature-powerset cargo hack nextest run --feature-powerset'
+  code: inlined-operation
+  message: '`rust-lint-feature-powerset` performs `test`'
+  problems: 1
+
+- name: lint-variant-running-a-test-surface
+  file: justfile
+  old: 'cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings'
+  new: 'cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings && CARGO_TARGET_DIR=target/feature-powerset cargo xtask test-surface tests/unit'
+  code: inlined-operation
+  message: '`rust-lint-feature-powerset` performs `test`'
+  problems: 1
+
 - name: lint-variant-without-its-powerset
   file: justfile
   old: "cargo hack clippy --feature-powerset --workspace"
@@ -431,6 +455,29 @@
   code: variant-of-no-build
   message: "`rust-lint-feature-powerset` builds what its base `rust-lint` builds"
   problems: 1
+
+- name: lint-variant-reordering-its-base-s-flags
+  file: justfile
+  old: 'cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings'
+  new: 'cargo clippy --package parallax-core --all-targets --no-default-features --locked -- -D warnings'
+  code: variant-of-no-build
+  message: '`rust-lint-feature-powerset` builds what its base `rust-lint` builds'
+  problems: 1
+
+- name: lint-variant-repeating-its-base-behind-a-global-option
+  file: justfile
+  old: 'cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings'
+  new: 'cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings && CARGO_TARGET_DIR=target/feature-powerset cargo --quiet clippy --workspace --all-targets --locked -- -D warnings'
+  code: variant-of-no-build
+  message: '`rust-lint-feature-powerset` builds what its base `rust-lint` builds'
+  problems: 1
+
+- name: documentation-variant-repeating-its-base-beside-its-own-build
+  file: justfile
+  old: "--feature-powerset --workspace --all-targets --locked -- -D warnings\n"
+  new: "--feature-powerset --workspace --all-targets --locked -- -D warnings\n\n[metadata(\"runtime:fast\", \"variant:features\")]\n[doc(\"Variant: features.\")]\nrust-check-rustdoc-features:\n    cd {{rust}} && CARGO_TARGET_DIR=target/features cargo doc --all-features && CARGO_TARGET_DIR=target/features cargo doc\n"
+  code: variant-of-no-build
+  message: "`rust-check-rustdoc-features` builds what its base `rust-check-rustdoc` builds"
 
 - name: lint-variant-in-the-default-build-directory
   file: justfile
@@ -459,9 +506,33 @@
 - name: lint-variant-in-another-command-s-build-directory
   file: justfile
   old: "CARGO_TARGET_DIR=target/feature-powerset"
-  new: 'CARGO_TARGET_DIR="$floor/target"'
+  new: 'CARGO_TARGET_DIR=target/dependency-floor/target'
   code: shared-build-directory
   message: "`rust-lint-feature-powerset` builds into the CARGO_TARGET_DIR of `rust-check-dependency-floor`"
+  problems: 1
+
+- name: lint-variant-in-a-class-command-s-coverage-build-directory
+  file: justfile
+  old: 'CARGO_TARGET_DIR=target/feature-powerset'
+  new: 'CARGO_TARGET_DIR=target/db/llvm-cov-target'
+  code: shared-build-directory
+  message: '`rust-lint-feature-powerset` builds into the CARGO_TARGET_DIR of `rust-test-db`'
+  problems: 1
+
+- name: lint-variant-spelling-a-shared-build-directory-through-a-variable
+  file: justfile
+  old: 'CARGO_TARGET_DIR=target/feature-powerset'
+  new: 'CARGO_TARGET_DIR="$PWD/target/db-log-bridge"'
+  code: shared-build-directory
+  message: '`rust-lint-feature-powerset` builds into the CARGO_TARGET_DIR of `rust-test-db-log-bridge`'
+  problems: 1
+
+- name: lint-variant-overriding-its-own-build-directory
+  file: justfile
+  old: 'cargo hack clippy --feature-powerset --workspace'
+  new: 'cargo hack clippy --feature-powerset --target-dir target/db-log-bridge --workspace'
+  code: shared-build-directory
+  message: '`rust-lint-feature-powerset` builds into the CARGO_TARGET_DIR of `rust-test-db-log-bridge`'
   problems: 1
 
 - name: variant-whose-base-does-not-exist

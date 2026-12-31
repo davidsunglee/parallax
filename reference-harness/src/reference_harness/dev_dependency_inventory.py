@@ -67,7 +67,7 @@ _SCRIPT_ENTRY_POINT_GROUPS = frozenset({"console_scripts", "gui_scripts"})
 _PYTEST_ENTRY_POINT_GROUP = "pytest11"
 # A plugin is used through options, which its installed metadata does not name.
 _PYTEST_PLUGIN_OPTIONS: Mapping[str, re.Pattern[str]] = {
-    "pytest-xdist": re.compile(r"-n|--numprocesses(=.*)?|--dist(=.*)?"),
+    "pytest-xdist": re.compile(r"-n.*|--numprocesses(=.*)?|--dist(=.*)?"),
 }
 _SCRIPT_DIRECTORIES = frozenset({"bin", "Scripts"})
 _REQUIREMENT_NAME_RE = re.compile(r"\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
@@ -111,7 +111,7 @@ class _Installed:
 class _Invocation:
     executable: str | None
     module: str | None
-    pytest_arguments: tuple[str, ...]
+    arguments: tuple[str, ...]
     witness: str
 
 
@@ -252,19 +252,14 @@ def _project_invocations(
         resolved = uv_run(words)
         if resolved is None:
             continue
-        target, executable, module = resolved
+        target, executable, module, arguments = resolved
         if (current / target).resolve().is_relative_to(project):
             yield _Invocation(
                 executable,
                 None if module is None else module.partition(".")[0],
-                _pytest_arguments(words),
+                arguments,
                 witness,
             )
-
-
-def _pytest_arguments(words: Sequence[str]) -> tuple[str, ...]:
-    names = [Path(word).name for word in words]
-    return tuple(words[names.index("pytest") + 1 :]) if "pytest" in names else ()
 
 
 def _scripts(repository: Path) -> Iterator[tuple[str, Path, str]]:
@@ -355,7 +350,8 @@ def _evidence(
         found.extend(
             Evidence("pytest-plugin", f"`{argument}` by {invocation.witness}")
             for invocation in invocations
-            for argument in invocation.pytest_arguments
+            if "pytest" in (invocation.executable, invocation.module)
+            for argument in invocation.arguments
             if options.fullmatch(argument)
         )
     return tuple(dict.fromkeys(found))
