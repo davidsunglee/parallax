@@ -598,7 +598,8 @@ jobs:
   # Rust static validation runs beside the tests, on the toolchain
   # languages/rust/rust-toolchain.toml pins, the public API check and the
   # dependency floor's resolution aside. Every
-  # Rust job keys its Cargo cache to the lockfile and the pins it installs.
+  # Rust job keys its Cargo cache to the lockfile, the workspace manifest, whose
+  # profiles decide how a dependency is built, and the pins it installs.
   rust-check-static:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -626,7 +627,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             languages/rust/target
-          key: rust-check-static-${{ runner.os }}-${{ steps.nightly.outputs.toolchain }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+          key: rust-check-static-${{ runner.os }}-${{ steps.nightly.outputs.toolchain }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/Cargo.toml', 'languages/rust/rust-toolchain.toml') }}
       - name: just rust-check-static
         run: just rust-check-static
 
@@ -656,7 +657,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             languages/rust/target
-          key: rust-test-dbfree-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+          key: rust-test-dbfree-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/Cargo.toml', 'languages/rust/rust-toolchain.toml') }}
       - name: just rust-test-dbfree
         run: just rust-test-dbfree
       # The artifact keeps the class directory, so it lands where the class
@@ -691,7 +692,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             languages/rust/target
-          key: rust-test-dbfree-arbitrary-precision-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+          key: rust-test-dbfree-arbitrary-precision-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/Cargo.toml', 'languages/rust/rust-toolchain.toml') }}
       - name: just rust-test-dbfree-arbitrary-precision
         run: just rust-test-dbfree-arbitrary-precision
 
@@ -715,7 +716,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             languages/rust/target
-          key: rust-test-dbfree-log-bridge-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+          key: rust-test-dbfree-log-bridge-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/Cargo.toml', 'languages/rust/rust-toolchain.toml') }}
       - name: just rust-test-dbfree-log-bridge
         run: just rust-test-dbfree-log-bridge
 
@@ -739,7 +740,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             languages/rust/target
-          key: rust-test-db-log-bridge-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+          key: rust-test-db-log-bridge-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/Cargo.toml', 'languages/rust/rust-toolchain.toml') }}
       - name: just rust-test-db-log-bridge
         run: just rust-test-db-log-bridge
 
@@ -770,7 +771,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             languages/rust/target
-          key: rust-check-db-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+          key: rust-check-db-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/Cargo.toml', 'languages/rust/rust-toolchain.toml') }}
       - name: just rust-check-db
         run: just rust-check-db
       - name: Retain coverage data
@@ -815,7 +816,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             languages/rust/target
-          key: rust-check-coverage-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+          key: rust-check-coverage-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/Cargo.toml', 'languages/rust/rust-toolchain.toml') }}
       - name: Fetch coverage data
         uses: actions/download-artifact@v8
         with:
