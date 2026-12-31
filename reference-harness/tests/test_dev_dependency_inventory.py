@@ -49,6 +49,7 @@ class _Tree:
         files: Sequence[str] = (),
         *,
         console_scripts: Sequence[str] = (),
+        pytest_plugins: Sequence[str] = (),
         top_level: Sequence[str] = (),
     ) -> None:
         info = self.site / f"{name.replace('-', '_')}-1.0.dist-info"
@@ -62,11 +63,14 @@ class _Tree:
             installed.touch()
         record = [*files, f"{info.name}/METADATA", f"{info.name}/RECORD"]
         (info / "RECORD").write_text("".join(f"{file},,\n" for file in record), encoding="utf-8")
-        if console_scripts:
-            entries = "".join(f"{script} = tool:main\n" for script in console_scripts)
-            (info / "entry_points.txt").write_text(
-                f"[console_scripts]\n{entries}", encoding="utf-8"
-            )
+        groups = {"console_scripts": console_scripts, "pytest11": pytest_plugins}
+        entries = "".join(
+            f"[{group}]\n" + "".join(f"{name} = tool:main\n" for name in names)
+            for group, names in groups.items()
+            if names
+        )
+        if entries:
+            (info / "entry_points.txt").write_text(entries, encoding="utf-8")
         if top_level:
             (info / "top_level.txt").write_text("\n".join(top_level) + "\n", encoding="utf-8")
 
@@ -119,6 +123,7 @@ def test_the_harness_classifies_every_development_dependency(repo_root: Path) ->
         "deptry",
         "diff-cover",
         "pytest",
+        "pytest-xdist",
         "ruff",
     }
 
@@ -270,6 +275,40 @@ def test_stubs_for_a_module_nothing_imports_are_unclassified(tree: _Tree) -> Non
     tree.declare("types-thing")
     tree.install("types-thing", ["thing-stubs/__init__.pyi"])
     tree.source("src/project/reader.py", "import other\n")
+
+    assert _codes(tree.audit()) == ["dev-dependency-unclassified"]
+
+
+def _pytest_recipe(arguments: str) -> str:
+    return f"t:\n    cd {_PROJECT} && uv run pytest {arguments}\n"
+
+
+@pytest.mark.parametrize("arguments", ["-m dbfree -n auto", "--numprocesses=4", "--dist load"])
+def test_a_pytest_plugin_is_classified_by_an_option_a_run_passes(
+    tree: _Tree, arguments: str
+) -> None:
+    tree.declare("pytest-xdist>=3")
+    tree.install("pytest-xdist", ["xdist/__init__.py"], pytest_plugins=["xdist"])
+    tree.recipes(_pytest_recipe(arguments))
+
+    inventory = tree.audit()
+
+    assert inventory.diagnostics == ()
+    assert _evidence(inventory, "pytest-xdist") == {"pytest-plugin"}
+
+
+def test_a_pytest_plugin_no_run_uses_is_unclassified(tree: _Tree) -> None:
+    tree.declare("pytest-xdist>=3")
+    tree.install("pytest-xdist", ["xdist/__init__.py"], pytest_plugins=["xdist"])
+    tree.recipes(_pytest_recipe("-m dbfree"))
+
+    assert _codes(tree.audit()) == ["dev-dependency-unclassified"]
+
+
+def test_a_plugin_option_does_not_classify_what_registers_no_plugin(tree: _Tree) -> None:
+    tree.declare("pytest-xdist>=3")
+    tree.install("pytest-xdist", ["xdist/__init__.py"])
+    tree.recipes(_pytest_recipe("-n auto"))
 
     assert _codes(tree.audit()) == ["dev-dependency-unclassified"]
 

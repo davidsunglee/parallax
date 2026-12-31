@@ -77,8 +77,8 @@
 
 - name: scheduling-class-selected-twice
   file: justfile
-  old: "harness-test-dbfree:\n    cd {{harness}} && uv run pytest -m dbfree"
-  new: "harness-test-dbfree:\n    cd {{harness}} && uv run pytest -m dbfree\n    cd {{harness}} && uv run pytest -m dbfree tests/contract_tools"
+  old: "harness-test-dbfree:\n    cd {{harness}} && uv run pytest -m dbfree -n auto"
+  new: "harness-test-dbfree:\n    cd {{harness}} && uv run pytest -m dbfree -n auto\n    cd {{harness}} && uv run pytest -m dbfree tests/contract_tools"
   code: multiple-test-invocations
   message: "`harness-test-dbfree` owns a scheduling class and makes 2 test-runner invocations"
 
@@ -1116,8 +1116,8 @@
 
 - name: documentation-examples-in-a-tooling-class-command
   file: justfile
-  old: "harness-test-dbfree:\n    cd {{harness}} && uv run pytest -m dbfree\n"
-  new: "harness-test-dbfree:\n    cd {{harness}} && uv run pytest -m dbfree\n    cd {{harness}} && cargo test --doc\n"
+  old: "harness-test-dbfree:\n    cd {{harness}} && uv run pytest -m dbfree -n auto\n"
+  new: "harness-test-dbfree:\n    cd {{harness}} && uv run pytest -m dbfree -n auto\n    cd {{harness}} && cargo test --doc\n"
   code: misplaced-documentation-examples
   message: "`harness-test-dbfree` runs documentation examples; only a language scope's `dbfree` class command"
   problems: 1

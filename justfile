@@ -275,7 +275,7 @@ harness-check-db: harness-test-db
 [metadata("runtime:medium", "scheduling:dbfree")]
 [doc("Every harness test whose fixture closure reaches no database provider.")]
 harness-test-dbfree:
-    cd {{harness}} && uv run pytest -m dbfree
+    cd {{harness}} && uv run pytest -m dbfree -n auto
 
 [metadata("runtime:slow", "scheduling:db")]
 [doc("The compatibility corpus against every selected provider (Testcontainers; Docker).")]

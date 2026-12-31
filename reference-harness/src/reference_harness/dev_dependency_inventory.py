@@ -15,7 +15,9 @@ it:
   run through ``uv run`` against the project by a ``justfile`` recipe or a
   ``.github/workflows`` step;
 - ``type-stubs`` — it ships ``<module>-stubs`` for a module a project source
-  imports.
+  imports;
+- ``pytest-plugin`` — it registers a ``pytest11`` entry point, and a ``pytest``
+  run through ``uv run`` against the project passes an option recorded for it.
 
 A dependency with no classification is a failure, as is one that is not
 installed. Development dependencies are read from both
@@ -53,7 +55,7 @@ from reference_harness.gate_graph import GateGraphError, load_graph
 
 __all__ = ["Classification", "Evidence", "EvidenceKind", "Inventory", "audit", "main"]
 
-EvidenceKind = Literal["imported", "invoked", "type-stubs"]
+EvidenceKind = Literal["imported", "invoked", "pytest-plugin", "type-stubs"]
 
 _DEV_GROUP = "dev"
 _JUST_LINE_PREFIXES = "@-"
@@ -62,6 +64,11 @@ _WORKFLOW_SUFFIXES = (".yml", ".yaml")
 _STUBS_SUFFIX = "-stubs"
 _IMPORT_FUNCTIONS = frozenset({"import_module", "__import__"})
 _SCRIPT_ENTRY_POINT_GROUPS = frozenset({"console_scripts", "gui_scripts"})
+_PYTEST_ENTRY_POINT_GROUP = "pytest11"
+# A plugin is used through options, which its installed metadata does not name.
+_PYTEST_PLUGIN_OPTIONS: Mapping[str, re.Pattern[str]] = {
+    "pytest-xdist": re.compile(r"-n|--numprocesses(=.*)?|--dist(=.*)?"),
+}
 _SCRIPT_DIRECTORIES = frozenset({"bin", "Scripts"})
 _REQUIREMENT_NAME_RE = re.compile(r"\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 _EXTRAS_RE = re.compile(r"\s*\[([^\]]*)\]")
@@ -97,12 +104,14 @@ class Inventory:
 class _Installed:
     top_level: frozenset[str]
     executables: frozenset[str]
+    pytest_plugin: bool
 
 
 @dataclass(frozen=True)
 class _Invocation:
     executable: str | None
     module: str | None
+    pytest_arguments: tuple[str, ...]
     witness: str
 
 
@@ -246,8 +255,16 @@ def _project_invocations(
         target, executable, module = resolved
         if (current / target).resolve().is_relative_to(project):
             yield _Invocation(
-                executable, None if module is None else module.partition(".")[0], witness
+                executable,
+                None if module is None else module.partition(".")[0],
+                _pytest_arguments(words),
+                witness,
             )
+
+
+def _pytest_arguments(words: Sequence[str]) -> tuple[str, ...]:
+    names = [Path(word).name for word in words]
+    return tuple(words[names.index("pytest") + 1 :]) if "pytest" in names else ()
 
 
 def _scripts(repository: Path) -> Iterator[tuple[str, Path, str]]:
@@ -307,11 +324,17 @@ def _installed(name: str, site_paths: Sequence[str]) -> _Installed | None:
         if entry_point.group in _SCRIPT_ENTRY_POINT_GROUPS
     }
     executables.update(found for file in files if (found := _script_name(file)) is not None)
-    return _Installed(frozenset(top_level), frozenset(executables))
+    pytest_plugin = any(
+        entry_point.group == _PYTEST_ENTRY_POINT_GROUP for entry_point in distribution.entry_points
+    )
+    return _Installed(frozenset(top_level), frozenset(executables), pytest_plugin)
 
 
 def _evidence(
-    installed: _Installed, imports: Mapping[str, str], invocations: Sequence[_Invocation]
+    name: str,
+    installed: _Installed,
+    imports: Mapping[str, str],
+    invocations: Sequence[_Invocation],
 ) -> tuple[Evidence, ...]:
     found: list[Evidence] = [
         Evidence("imported", f"`{module}` by {imports[module]}")
@@ -322,10 +345,19 @@ def _evidence(
             found.append(Evidence("invoked", f"`{invocation.executable}` by {invocation.witness}"))
         elif invocation.module in installed.top_level:
             found.append(Evidence("invoked", f"`-m {invocation.module}` by {invocation.witness}"))
-    for name in sorted(installed.top_level):
-        stubbed = name.removesuffix(_STUBS_SUFFIX)
-        if name.endswith(_STUBS_SUFFIX) and stubbed in imports:
-            found.append(Evidence("type-stubs", f"`{name}` for `{stubbed}` in {imports[stubbed]}"))
+    for package in sorted(installed.top_level):
+        stubbed = package.removesuffix(_STUBS_SUFFIX)
+        if package.endswith(_STUBS_SUFFIX) and stubbed in imports:
+            found.append(
+                Evidence("type-stubs", f"`{package}` for `{stubbed}` in {imports[stubbed]}")
+            )
+    if installed.pytest_plugin and (options := _PYTEST_PLUGIN_OPTIONS.get(name)) is not None:
+        found.extend(
+            Evidence("pytest-plugin", f"`{argument}` by {invocation.witness}")
+            for invocation in invocations
+            for argument in invocation.pytest_arguments
+            if options.fullmatch(argument)
+        )
     return tuple(dict.fromkeys(found))
 
 
@@ -356,13 +388,13 @@ def audit(project: Path, repository: Path, site_paths: Sequence[str]) -> Invento
                 )
             )
             continue
-        evidence = _evidence(installed, imports, invocations)
+        evidence = _evidence(name, installed, imports, invocations)
         if not evidence:
             diagnostics.append(
                 Diagnostic(
                     "dev-dependency-unclassified",
-                    f"`{name}` is neither imported, invoked through `uv run`, nor a provider "
-                    f"of type stubs for an imported module",
+                    f"`{name}` is neither imported, invoked through `uv run`, a provider of "
+                    f"type stubs for an imported module, nor a pytest plugin a run uses",
                 )
             )
         classifications.append(Classification(name, evidence))
