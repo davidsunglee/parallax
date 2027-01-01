@@ -298,7 +298,7 @@ harness-test-dbfree:
 [metadata("runtime:slow", "scheduling:db")]
 [doc("The compatibility corpus against every selected provider (Testcontainers; Docker).")]
 harness-test-db:
-    cd {{harness}} && uv run pytest -m db
+    cd {{harness}} && uv run pytest -m db -n 4
 
 # A focused selector for iterating on the language-contract diagnostics, and
 # deliberately no gate's dependency: it cuts across the scheduling partition, so

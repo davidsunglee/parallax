@@ -1,8 +1,8 @@
 """Discover every compatibility case and run it through the layered assertions.
 
 For each available database provider (selected by ``PARALLAX_DATABASES``,
-default: all registered), one container is booted for the whole session and
-every case whose outcome depends on the dialect is run against it. This is the
+default: all registered), each test process boots one container and runs its
+share of the cases whose outcome depends on the dialect against it. This is the
 m-case-format runner exercising the suite end-to-end: schema conformance, triple
 equivalence, normalization determinism, and serde round-trip — against real
 Postgres.
