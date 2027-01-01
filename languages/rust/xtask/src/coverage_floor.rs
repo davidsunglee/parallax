@@ -1,9 +1,9 @@
 //! `coverage-floor`: the production line coverage the test classes measured
 //! together, against a floor.
 //!
-//! Each class instruments its own build and writes its own lcov report, so a
-//! line one class leaves unrun may be run by the other. A line counts as
-//! covered when any report saw it run.
+//! Each class runs its own tests and writes its own lcov report, so a line one
+//! class leaves unrun may be run by the other. A line counts as covered when any
+//! report saw it run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;

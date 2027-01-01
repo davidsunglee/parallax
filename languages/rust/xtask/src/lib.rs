@@ -2,6 +2,7 @@
 //! workspace as `cargo xtask <command>`.
 
 pub mod application;
+pub mod coverage_build;
 pub mod coverage_floor;
 pub mod database_access;
 pub mod guide;

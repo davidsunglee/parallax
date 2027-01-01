@@ -104,6 +104,18 @@ rust_development_crates := "parallax-case-runner parallax-conformance parallax-l
 # lints it.
 rust_feature_crates := "parallax parallax-core parallax-telemetry"
 
+# The build both test classes instrument and share, and what points cargo-llvm-cov
+# at it. Cargo locks the build, so of two classes started together one compiles and
+# the other waits. cargo-llvm-cov reads its own build directory only where Cargo's is
+# set, and `target` is Cargo's default.
+rust_coverage_build := "target/coverage-build"
+rust_coverage_environment := 'CARGO_BUILD_BUILD_DIR=target CARGO_LLVM_COV_BUILD_DIR=' + rust_coverage_build + ' RUSTC_WRAPPER="$(pwd)/xtask/keep-macro-profile.sh"'
+
+# What no coverage report lists: the development-only crates, as Python's leaves out
+# its tools, and every in-crate test module, which lives in a `tests.rs` of its own.
+# cargo-llvm-cov leaves the test root out by default.
+rust_unreported := '/languages/rust/(xtask|crates/(' + replace(rust_development_crates, " ", "|") + '))/|/tests\.rs$'
+
 # The environment every infrastructure command runs in: no AWS credential, profile,
 # or role can reach it, and the instance metadata service is never asked, so no
 # verification of the infrastructure can authenticate to an account or look
@@ -783,25 +795,29 @@ rust-check-static: rust-format-check rust-lint rust-check-dependency-floor rust-
 [doc("Changed-line coverage, the line floor, and the source inventory they rely on.")]
 rust-check-coverage: rust-coverage-diff
 
-# cargo-llvm-cov leaves the test root out of its report by default; the report
-# also leaves out the development-only crates, as Python's leaves out its tools,
-# and every in-crate test module, which lives in a `tests.rs` of its own.
+# Each class runs the shared build, keeps what its own tests measured in a directory
+# of its own, and reports that with the profiles the build kept, so the two can run at
+# once and a run that compiles nothing reports what one that compiles everything does.
 # The documentation examples are a selection nextest cannot run, so they are the
 # second step the testing contract admits, and measuring them would need a nightly.
 # The line floor is graded once both classes have measured, by the coverage gate.
 [metadata("runtime:medium", "scheduling:dbfree")]
 [doc("Every Rust test of the default build that reaches no database, measuring the production crates' coverage, then the documentation examples.")]
 rust-test-dbfree:
-    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--ignore-filename-regex '/tests\.rs$' --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
+    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree target/coverage-dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo xtask prepare-coverage-build {{rust_coverage_build}}
+    cd {{rust}} && {{rust_coverage_environment}} CARGO_LLVM_COV_TARGET_DIR=target/coverage-dbfree cargo llvm-cov nextest --profile dbfree --locked --no-report
+    cd {{rust}} && find {{rust_coverage_build}} -name '*.profraw' -exec ln {} target/coverage-dbfree \;
+    cd {{rust}} && {{rust_coverage_environment}} CARGO_LLVM_COV_TARGET_DIR=target/coverage-dbfree cargo llvm-cov report --ignore-filename-regex '{{rust_unreported}}' --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
     cd {{rust}} && cargo test --doc --workspace --locked
 
-# The class builds into a target directory of its own, so it can run beside the
-# database-free class without either erasing the other's instrumentation. The
-# fixture crate finds or starts the shared server itself.
+# The fixture crate finds or starts the shared server itself.
 [metadata("runtime:slow", "scheduling:db")]
 [doc("Every Rust test of the default build that reaches a database (Docker), measuring the production crates' coverage.")]
 rust-test-db:
-    cd {{rust}} && rm -rf {{rust_coverage}}/db && mkdir -p {{rust_coverage}}/db && CARGO_TARGET_DIR=target/db cargo llvm-cov nextest --profile db --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--ignore-filename-regex '/tests\.rs$' --lcov --output-path {{rust_coverage}}/db/$({{rust_tree_id}}).lcov
+    cd {{rust}} && rm -rf {{rust_coverage}}/db target/coverage-db && mkdir -p {{rust_coverage}}/db && cargo xtask prepare-coverage-build {{rust_coverage_build}}
+    cd {{rust}} && CARGO_TARGET_DIR=target/db {{rust_coverage_environment}} CARGO_LLVM_COV_TARGET_DIR=target/coverage-db cargo llvm-cov nextest --profile db --locked --no-report
+    cd {{rust}} && find {{rust_coverage_build}} -name '*.profraw' -exec ln {} target/coverage-db \;
+    cd {{rust}} && CARGO_TARGET_DIR=target/db {{rust_coverage_environment}} CARGO_LLVM_COV_TARGET_DIR=target/coverage-db cargo llvm-cov report --ignore-filename-regex '{{rust_unreported}}' --lcov --output-path {{rust_coverage}}/db/$({{rust_tree_id}}).lcov
 
 # Cargo unifies a feature across an application's graph, so each test variant forwards one
 # through a feature of the test packages and builds into a target directory of its own,
