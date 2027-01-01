@@ -769,10 +769,9 @@ jobs:
       - name: just rust-lint-feature-powerset
         run: just rust-lint-feature-powerset
 
-  # Every Rust test that reaches a database, instrumented once in a target
-  # directory of its own. The fixture crate starts the pinned server on the
-  # runner's Docker. Its lcov report is named for the tree it measured, as the
-  # database-free class's is.
+  # Every Rust test that reaches a database, instrumented once. The fixture crate
+  # starts the pinned server on the runner's Docker. Its lcov report is named for
+  # the tree it measured, as the database-free class's is.
   rust-check-db:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
