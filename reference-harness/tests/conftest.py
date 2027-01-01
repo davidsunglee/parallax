@@ -23,7 +23,7 @@ _DATABASE_FIXTURES = frozenset({"provider"})
 
 # The dialects this run selects (`PARALLAX_DATABASES`, else every registered
 # provider). Read once, because it parametrizes the session-scoped fixture below
-# and so decides how many containers the whole run boots.
+# and so decides how many containers each test process boots.
 DIALECTS = available_dialects()
 
 
@@ -32,10 +32,11 @@ def provider(request: pytest.FixtureRequest):
     """The one live database every case-executing test runs against.
 
     Session-scoped and parametrized by dialect, so each selected backend boots
-    exactly one container for the whole run. It lives here rather than beside any
-    one runner because more than one module executes against a database — the
-    dialect-parametrized corpus run and the evolution runner's delta cells — and
-    a second definition would be a second way into a container.
+    exactly one container for each test process, which shares it with no other. It
+    lives here rather than beside any one runner because more than one module
+    executes against a database — the dialect-parametrized corpus run and the
+    evolution runner's delta cells — and a second definition would be a second way
+    into a container.
     """
     with provider_for(request.param) as db:
         yield db

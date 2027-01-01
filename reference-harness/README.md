@@ -47,7 +47,7 @@ uv run ruff check .
 uv run basedpyright
 uv run python -m reference_harness.check_database_access
 uv run pytest -m dbfree   # no database provider is reached
-uv run pytest -m db       # boots every selected provider via Testcontainers (Docker required)
+uv run pytest -m db -n 4  # boots every selected provider via Testcontainers, once per worker (Docker required)
 uv run python -m reference_harness.matrix ../core/compatibility
 uv run python -m reference_harness.show_gates ..
 uv run python -m reference_harness.check_gates ..
