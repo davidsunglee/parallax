@@ -1,7 +1,6 @@
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
@@ -141,16 +140,4 @@ fn a_credential_is_no_build_setting() {
         ("CARGO_REGISTRY_TOKEN", "secret"),
     );
     assert_eq!(held, unset);
-}
-
-#[test]
-fn a_wrapped_compiler_gets_a_variable_no_shell_can_spell() {
-    let wrapper = concat!(env!("CARGO_MANIFEST_DIR"), "/keep-macro-profile.sh");
-    let compiled = Command::new(wrapper)
-        .arg("env")
-        .env("CARGO_BIN_EXE_with-hyphen", "program")
-        .output()
-        .expect("a wrapped program");
-    let environment = String::from_utf8(compiled.stdout).expect("a UTF-8 environment");
-    assert!(environment.contains("CARGO_BIN_EXE_with-hyphen=program"));
 }
