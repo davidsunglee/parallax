@@ -228,7 +228,8 @@ named `replication`, which is what that scheduling selects.
   report named for the tree it measured.
 - The two classes share one instrumented build, in `target/coverage-build/`, so the
   second to run compiles nothing, and they can run at once. A change to a manifest, to
-  the lockfile, to a tool or to the list of targets makes the next run rebuild the
+  the lockfile, to a tool, to the list of targets or to a build setting in Cargo's
+  environment variables or configuration files makes the next run rebuild the
   workspace's crates.
 - Four [build variants](../../TESTING.md#build-variants) build with features their base
   commands leave as they are, each into a target directory it has to itself. The three

@@ -6,11 +6,13 @@
 //! from. A build that outlives a change to what the workspace builds would
 //! therefore report lines that no source has.
 
+use std::collections::BTreeMap;
+use std::env;
 use std::error::Error;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::workspace::cargo;
@@ -18,6 +20,19 @@ use crate::workspace::cargo;
 /// The files at the workspace root that change what Cargo builds without
 /// showing in its metadata.
 const BUILD_INPUTS: [&str; 2] = ["Cargo.lock", "Cargo.toml"];
+
+/// The tables of a Cargo configuration file that change what Cargo builds.
+const BUILD_TABLES: [&str; 3] = ["build", "profile", "target"];
+
+/// How the environment variables that change what Cargo builds start.
+const BUILD_VARIABLES: [&str; 6] = [
+    "CARGO_BUILD_",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_INCREMENTAL",
+    "CARGO_PROFILE_",
+    "CARGO_TARGET_",
+    "RUSTFLAGS",
+];
 
 /// Removes what the shared build in `build` made for the workspace, unless it was
 /// made for `described`. `clean` removes the workspace's artifacts and leaves its
@@ -34,6 +49,8 @@ fn prepare(
     if fs::read_to_string(&description).is_ok_and(|built| built == described) {
         return Ok(());
     }
+    // A clean that is cut short leaves a build made for no description.
+    fs::write(&description, "")?;
     remove_profiles(build)?;
     clean()?;
     fs::write(description, described)?;
@@ -71,8 +88,45 @@ fn printed(command: &mut Command) -> Result<String, String> {
     }
 }
 
+/// The settings among `variables`, and in the Cargo configuration files that
+/// `directory` is subject to, that change what Cargo builds. Only these are
+/// read out, because either source can also hold credentials.
+fn settings(
+    variables: impl IntoIterator<Item = (OsString, OsString)>,
+    directory: &Path,
+    cargo_home: Option<PathBuf>,
+) -> Result<String, Box<dyn Error>> {
+    let variables: BTreeMap<_, _> = variables
+        .into_iter()
+        .filter(|(name, _)| {
+            let name = name.to_string_lossy();
+            BUILD_VARIABLES.iter().any(|start| name.starts_with(start))
+        })
+        .collect();
+    let files = directory
+        .ancestors()
+        .map(|ancestor| ancestor.join(".cargo"))
+        .chain(cargo_home)
+        .map(|directory| configured(&directory.join("config.toml")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(format!("{variables:?}{files:?}"))
+}
+
+/// The build tables of the Cargo configuration in `file`, none if it is absent.
+fn configured(file: &Path) -> Result<toml::Table, Box<dyn Error>> {
+    if !file.exists() {
+        return Ok(toml::Table::new());
+    }
+    let configuration: toml::Table = fs::read_to_string(file)?.parse()?;
+    Ok(configuration
+        .into_iter()
+        .filter(|(table, _)| BUILD_TABLES.contains(&table.as_str()))
+        .collect())
+}
+
 /// Everything that decides which artifacts the workspace has: its packages,
-/// targets and features, the versions and profiles it builds with, and the tools.
+/// targets and features, the versions, profiles and settings it builds with, and
+/// the tools.
 fn describe() -> Result<String, Box<dyn Error>> {
     let tools = [
         printed(Command::new(cargo()).args([
@@ -89,7 +143,11 @@ fn describe() -> Result<String, Box<dyn Error>> {
         .iter()
         .map(fs::read_to_string)
         .collect::<io::Result<Vec<_>>>()?;
-    Ok([tools.concat(), inputs.concat()].concat())
+    let cargo_home = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(env::home_dir()?.join(".cargo")));
+    let settings = settings(env::vars_os(), &env::current_dir()?, cargo_home)?;
+    Ok([tools.concat(), inputs.concat(), settings].concat())
 }
 
 /// Prepares the shared build in `build`, relative to the workspace root, which is
