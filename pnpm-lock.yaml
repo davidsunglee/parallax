@@ -70,6 +70,8 @@ catalogs:
 overrides:
   re2js: 2.8.7
 
+packageExtensionsChecksum: sha256-g0U2/rp6g1Uw4s8/eTKVLbUszT2QAnNvvTCzYTLaQvI=
+
 importers:
 
   .:
@@ -109,7 +111,7 @@ importers:
         version: 2.1152.0
       dependency-cruiser:
         specifier: 'catalog:'
-        version: 18.9.1
+        version: 18.9.1(typescript@6.0.3)
       eslint:
         specifier: 'catalog:'
         version: 10.17.0(jiti@2.7.0)
@@ -1297,6 +1299,8 @@ packages:
     resolution: {integrity: sha512-lZMYHa2KCOL5HH6meS+MDiyhfjQmx2eDh3zx//QEjkiAEwbmS4lu0gfklRuHy1vUXMR2/IqfaZ+6FFuGC5gU6Q==}
     engines: {node: ^22||^24||>=26}
     hasBin: true
+    peerDependencies:
+      typescript: '*'
 
   dequal@2.0.3:
     resolution: {integrity: sha512-0je+qPKHEMohvfRTCEo3CrPG6cAzAYgmzKyxRiYSSDkS6eGJdyVJm7WaYA5ECaAD9wLB2T4EEeymA5aFVcYXCA==}
@@ -3385,7 +3389,7 @@ snapshots:
 
   deep-is@0.1.4: {}
 
-  dependency-cruiser@18.9.1:
+  dependency-cruiser@18.9.1(typescript@6.0.3):
     dependencies:
       acorn: 8.19.0
       acorn-jsx: 5.3.2(acorn@8.19.0)
@@ -3404,6 +3408,7 @@ snapshots:
       safe-regex: 2.1.1
       semver: 7.8.6
       tsconfig-paths-webpack-plugin: 4.2.0
+      typescript: 6.0.3
       watskeburt: 6.0.0
 
   dequal@2.0.3: {}

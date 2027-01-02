@@ -26,6 +26,12 @@ catalog:
   vitest: 5.1.2
   yaml: 2.9.1
 
+# Without a peer, dependency-cruiser can load a hoisted TypeScript 7.0 and skip every TypeScript file.
+packageExtensions:
+  dependency-cruiser:
+    peerDependencies:
+      typescript: "*"
+
 # markdownlint pins re2js 2.8.6, which GHSA-gg6h-894w-4m9c affects.
 overrides:
   re2js: 2.8.7
